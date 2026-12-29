@@ -13,6 +13,7 @@ import type { AgentState, SessionPermissionMode } from '@/api/types'
 import { MuseaiRemoteLauncher } from './museaiRemoteLauncher'
 import { MuseaiSession } from './session'
 import { museaiModeForPreference, type MuseaiMode } from './types'
+import { enqueueMuseaiUserMessage } from './museaiUserMessageQueue'
 import { museaiImageAttachmentsFor, formatMuseaiUserMessage } from './utils/museaiPromptContent'
 
 export async function runMuseai(opts: {
@@ -154,7 +155,8 @@ export async function runMuseai(opts: {
     }
 
     session.onUserMessage((message, localId) => {
-        queue.push(
+        enqueueMuseaiUserMessage(
+            queue,
             // Non-image attachments keep the @path text form; inline-capable
             // images ride the mode and become ACP image content blocks at
             // prompt time (utils/museaiPromptContent).
