@@ -59,6 +59,8 @@ export class SharedCodexProjection {
     private readonly turns = new Map<string, string>();
     private readonly firstUserByTurn = new Map<string, string>();
     private readonly historyPoints = new Set<string>();
+    /** Turns an earlier run already stored in this session. */
+    private readonly recordedTurns = new Set<string>();
     private historyUpdateQueued = false;
     private readonly turnModels = new Map<string, string>();
     // Unlike transcript emission, title side effects survive reset/replay.
@@ -79,6 +81,7 @@ export class SharedCodexProjection {
             const metadata = session.getMetadata();
             for (const [id, turn] of Object.entries(metadata?.conversationHistoryTurns ?? {})) {
                 this.turns.set(id, turn);
+                this.recordedTurns.add(turn);
                 if (!this.firstUserByTurn.has(turn)) this.firstUserByTurn.set(turn, id);
             }
             for (const [id, enabled] of Object.entries(metadata?.conversationHistoryPoints ?? {})) {
@@ -278,6 +281,9 @@ export class SharedCodexProjection {
         if (this.parentThreadId && (method === 'turn/started' || method === 'turn/completed')) {
             this.projectChildLifecycle(method, record(p.turn), turnId, fromHistory);
         }
+        // Older versions stored no web searches. The hub appends new rows, so
+        // replaying a stored turn would put its searches after later messages.
+        if (fromHistory && item.type === 'webSearch' && turnId && this.recordedTurns.has(turnId)) return;
         const events = this.converter.handleNotification(method, params);
         // Only a live root-turn feed reaches the generation ledger: history
         // replays re-project old items, and child threads summarize nowhere.

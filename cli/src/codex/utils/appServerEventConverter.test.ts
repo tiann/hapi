@@ -1322,6 +1322,74 @@ describe('AppServerEventConverter', () => {
         })).toEqual([{ type: 'viewed_image', call_id: 'call-view-2', path: '/tmp/a b.png' }]);
     });
 
+    it('converts a completed web search into a WebSearch call with its result links', () => {
+        const converter = new AppServerEventConverter();
+        const item = { id: 'exec-search-1', type: 'webSearch' };
+        const ids = { threadId: 'thread-1', turnId: 'turn-1' };
+
+        expect(converter.handleNotification('item/started', {
+            ...ids, item: { ...item, query: '', action: null, results: null, startedAtMs: 1_000, completedAtMs: null }
+        })).toEqual([]);
+        expect(converter.handleNotification('item/completed', {
+            ...ids,
+            item: {
+                ...item,
+                query: 'vitest fake timers ...',
+                action: { type: 'search', query: null, queries: ['vitest fake timers', 'vitest mock date'] },
+                results: [
+                    { type: 'text_result', title: 'Timers [guide]\n| Vitest', url: 'https://example.com/a_(b)', snippet: 'not shown' },
+                    { type: 'text_result', title: 'No link' },
+                    { type: 'text_result', title: 'Bad link', url: 'javascript:alert(1)' },
+                    { type: 'text_result', url: 'https://example.com/untitled' },
+                    { type: 'text_result' }
+                ],
+                startedAtMs: 1_000,
+                completedAtMs: 3_000
+            }
+        })).toEqual([{
+            type: 'codex_tool_call_begin',
+            thread_id: 'thread-1',
+            turn_id: 'turn-1',
+            call_id: 'exec-search-1',
+            name: 'WebSearch',
+            started_at_ms: 1_000,
+            input: { query: 'vitest fake timers ...', queries: ['vitest fake timers', 'vitest mock date'] }
+        }, {
+            type: 'codex_tool_call_end',
+            thread_id: 'thread-1',
+            turn_id: 'turn-1',
+            call_id: 'exec-search-1',
+            name: 'WebSearch',
+            completed_at_ms: 3_000,
+            output: [
+                '- [Timers \\[guide\\] | Vitest](https://example.com/a_%28b%29)',
+                '- No link',
+                '- Bad link',
+                '- [https://example.com/untitled](https://example.com/untitled)'
+            ].join('\n'),
+            is_error: false
+        }]);
+    });
+
+    it.each([
+        [{ type: 'search', query: 'only in action', queries: null }, 'WebSearch', { query: 'only in action' }],
+        [{ type: 'search', query: null, queries: ['only in queries'] }, 'WebSearch', { query: 'only in queries' }],
+        [{ type: 'openPage', url: 'https://example.com/page' }, 'WebFetch', { url: 'https://example.com/page' }],
+        [{ type: 'findInPage', url: 'https://example.com/page', pattern: 'timers' }, 'WebFetch', { url: 'https://example.com/page', pattern: 'timers' }],
+        [{ type: 'openPage', url: null }, 'WebSearch', {}],
+        [{ type: 'other' }, 'WebSearch', {}],
+        [null, 'WebSearch', {}]
+    ])('maps web search action %j to %s', (action, name, input) => {
+        const events = new AppServerEventConverter().handleNotification('item/completed', {
+            item: { id: 'exec-search-1', type: 'webSearch', query: '', action, results: null }
+        });
+
+        expect(events).toEqual([
+            { type: 'codex_tool_call_begin', call_id: 'exec-search-1', name, input },
+            { type: 'codex_tool_call_end', call_id: 'exec-search-1', name, output: null, is_error: false }
+        ]);
+    });
+
     it('truncates large unhandled notification payloads before logging', () => {
         const converter = new AppServerEventConverter();
         const debug = vi.spyOn(logger, 'debug').mockImplementation(() => undefined);

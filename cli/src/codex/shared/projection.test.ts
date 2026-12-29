@@ -288,6 +288,30 @@ describe('shared history projection', () => {
             await rm(dir, { recursive: true, force: true });
         }
     });
+    it('projects web searches live and from unseen history, but not into turns an earlier run stored', async () => {
+        const send = vi.fn();
+        const session = {
+            getMetadata: () => ({ conversationHistoryTurns: { prompt: 'stored' } }), sendAgentMessage: send, updateMetadata: vi.fn()
+        } as unknown as ApiSessionClient;
+        const search = (id: string) => ({
+            id, type: 'webSearch', query: 'example', action: { type: 'search', query: 'example', queries: null },
+            results: [{ type: 'text_result', title: 'Example', url: 'https://example.com/' }]
+        });
+        const call = { type: 'tool-call', name: 'WebSearch', callId: 'live', input: { query: 'example' } };
+        const result = { type: 'tool-call-result', callId: 'live', output: '- [Example](https://example.com/)', is_error: false };
+        const projection = new SharedCodexProjection(session, 'thread', async () => {});
+        await projection.notification('item/completed', { threadId: 'thread', turnId: 'new', item: search('live') });
+        expect(send.mock.calls.map(([body]) => body)).toEqual([expect.objectContaining(call), expect.objectContaining(result)]);
+
+        const live = send.mock.calls.slice();
+        projection.resetAfterHubReconnect(); send.mockClear();
+        await projection.history({ id: 'thread', turns: [
+            { id: 'stored', status: 'completed', items: [search('old'), { id: 'answer', type: 'agentMessage', text: 'Stored answer' }] },
+            { id: 'new', status: 'completed', items: [search('live')] }
+        ] });
+        expect(send.mock.calls[0][0]).toMatchObject({ type: 'message', message: 'Stored answer' });
+        expect(send.mock.calls.slice(1)).toEqual(live);
+    });
     it.each([undefined, 'root'])('projects command outcomes for live output and replay (parent: %s)', async parentThreadId => {
         const send = vi.fn();
         const session = { getMetadata: () => ({}), sendAgentMessage: send } as unknown as ApiSessionClient;
