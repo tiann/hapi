@@ -94,7 +94,7 @@ Rows strictly newer than the cursor, bounded by an **inclusive snapshot head** =
 
 Client contract:
 
-- **Tail sync (`after` with `epoch`)** — always send your cached `epoch`. On mismatch the server answers with the latest page and `reset: true`; **discard the entire local window** and replace it with that page.
+- **Tail sync (`after` with `epoch`)** — always send your cached `epoch`. On mismatch the server answers with the latest page and `reset: true`; **discard the entire local window** and replace it with that page. While the user is reading history, do that only if your cached epoch lies outside `rewriteEpoch…epoch`. Otherwise only out-of-order inserts happened, and replacing the window would throw the reader to the end of the chat: repeat the request without `epoch`, so that the next insert causes no other reset, and check the epochs of its responses as for a `before` request. After the loop, upsert the latest page, because it holds the rows that were just inserted. Keep the cached epoch, because the tail sync after the return to tail mode needs it to find older ones. That sync must not join one that is already running, which can have read its latest page before.
 - **`before` request** — the response's `page.epoch` may differ from your cached one. If your cached epoch lies in `rewriteEpoch…epoch`, only out-of-order inserts happened since: your cursors still hold, so merge the page, and keep the cached epoch, because the next tail sync needs it to find a late row you never received. Otherwise your cursors are meaningless: drop cursor state, flag the window for a latest reset, and run a fresh tail sync (web: `fetchOlderMessages` → `epoch-reset` outcome).
 - **Paging forward from a search result (`after` without `epoch`)** — leave `epoch` out and compare the response's epochs with your cached one as for a `before` request. If you send it, a single late row brings the latest page and the reader loses their place (web: `fetchNewerMessages`).
 - A structural change is also announced live via the `messages-invalidated` SSE event — on the open session, clear the window and tail-sync from scratch.
@@ -105,14 +105,14 @@ Client contract:
 
 Run after connect, after an SSE `resume: 'gap'` handshake, on session open, and when told to (`messages-invalidated`). Reference: `runTailSync` in `web/src/lib/message-window-store.ts`.
 
-1. **No usable state** (no newest cursor, no cached epoch, or a reset is pending):
+1. **No usable state** (no newest cursor, no cached epoch, or a reset is pending in tail mode):
    - For a genuinely cold window with no cursor and no pending structural reset, request `GET …/messages?limit=20` (latest) so the newest usable conversation content can paint quickly.
    - For a pending structural reset, request the normal full latest page with `limit=200`.
    - Replace/merge into the window, store `page.epoch`, `nextBefore*` (older-page cursor) and `snapshotHead*` (newest cursor). Done.
 2. **Cached re-entry with a usable cursor**: `GET …/messages?limit=20` (latest), replace the stale server window while preserving queued/concurrent rows, then expose `nextBefore*` for older-history loading. Done.
 3. **Have cursor + epoch outside activation**: loop
    - `GET …/messages?afterSeq&afterAt&epoch[&untilSeq&untilAt]&limit=200`, where `after` starts at your newest cursor and `until` is the `snapshotHead*` captured from the **first** response of the loop (fixes the target so the loop terminates).
-   - `page.reset` or `direction: 'latest'` ⇒ replace the window with this page; stop.
+   - `page.reset` or `direction: 'latest'` ⇒ replace the window with this page; stop. In history mode, first check whether you have to (see [Epoch](#epoch)).
    - Otherwise merge the rows, advance `after = nextAfter*`, update the newest cursor to `max(current, nextAfter)`; stop when `hasMore` is false.
    - Guard: if `nextAfter` did not advance past the previous cursor, abort with an error (protocol violation, do not spin).
 
@@ -137,7 +137,7 @@ Constants from the web reference (`web/src/lib/message-window-store.ts`):
 Rules:
 
 - **Tail mode** trims from the top (oldest dropped). Dropping rows ⇒ set `hasMore: true` and recompute the older-page cursor from the oldest kept row.
-- **History mode** trims from the bottom (newest dropped). Dropping newest rows means your window no longer reaches the tail ⇒ flag "latest reset required": on returning to tail mode, discard cursors and fetch a fresh latest page rather than trusting stale ones.
+- **History mode** trims from the bottom (newest dropped). Dropping newest rows means your window no longer reaches the tail ⇒ flag "latest reset required": on returning to tail mode, discard cursors, and fetch a fresh latest page rather than trusting stale ones. Discard the response of any sync request sent before the return, too: it can lack live rows that the window left out. Until then, a tail sync only requests the latest page. If its epochs show that history was rewritten, it replaces the window. If not, take over only queued rows and rows you hold. Nothing newer than the window may join it, because that would hide the gap before it: leave out live rows, and drop a held prompt once it is consumed. Every `resume: 'gap'` needs its own check.
 - **Queued rows are never trimmed** (user messages with `invokedAt === null`, see below) — they are re-merged after every trim.
 - Persist the window (messages + cursors + epoch) per session for instant cold-start rendering; a genuinely cold window and cached re-activation request a small latest page for first paint, while structural resets request the ordinary full latest page and reconcile. Another client may have advanced the session by many pages; cached re-activation keeps the returned older cursor available for on-demand history loading.
 

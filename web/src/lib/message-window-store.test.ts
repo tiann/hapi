@@ -151,6 +151,7 @@ function latestResponse(
     options: {
         limit?: number
         epoch?: number
+        rewriteEpoch?: number
         hasMore?: boolean
         reset?: boolean
         nextBeforeAt?: number | null
@@ -169,6 +170,7 @@ function latestResponse(
             direction: 'latest',
             limit: options.limit ?? 200,
             epoch: options.epoch ?? 0,
+            rewriteEpoch: options.rewriteEpoch,
             reset: options.reset ?? false,
             nextBeforeAt: options.nextBeforeAt ?? null,
             nextBeforeSeq: options.nextBeforeSeq ?? null,
@@ -3135,7 +3137,8 @@ describe('gap recovery', () => {
         const keep = makeUserMessage({ id: 'keep-1', seq: 5, invokedAt: 500, createdAt: 500 })
         const removed = makeUserMessage({ id: 'removed-1', seq: 6, invokedAt: 600, createdAt: 600 })
         const stale = toolCallRow('tool-1', 10, 1_000, 'in_progress')
-        let latestPayload: DecryptedMessage[] = [keep, removed, stale]
+        const stalePayload: DecryptedMessage[] = [keep, removed, stale]
+        let latestPayload = stalePayload
         const api = createApi(async (_sessionId, query) => {
             if (query.afterAt !== undefined) {
                 return afterResponse([], {
@@ -3150,7 +3153,6 @@ describe('gap recovery', () => {
             // page comes back under the new one.
             return latestResponse(latestPayload, { epoch: latestPayload === stalePayload ? 1 : 2 })
         })
-        const stalePayload: DecryptedMessage[] = [keep, removed, stale]
 
         await syncTailMessages(api, id)
         expect(getMessageWindowState(id).messages.map((message) => message.id)).toEqual([
@@ -3589,18 +3591,19 @@ describe('gap recovery', () => {
         // dropped the caught-up 601-800, and marked the window for a reset.
         // The recovery must NOT reconcile the latest page on top of that —
         // rows 601-900 would sit between the two cursors, unreachable from
-        // either — and must not consume the recovery flags.
+        // either.
         await recoverWindowAfterGapResume(api, id)
 
         const overflowed = getMessageWindowState(id)
         expect(overflowed.messages.map((message) => message.id)).toEqual(cached.map((message) => message.id))
         expect(overflowed.requiresLatestReset).toBe(true)
-        expect(overflowed.pendingGapRecovery).toBe(true)
+        expect(overflowed.pendingGapRecovery).toBe(false)
         expect(overflowed.warning).toBeNull()
 
-        // The next sync takes the reset-marked authoritative replacement and
-        // closes the hole: the window becomes the fresh latest page and older
-        // paging resumes from its bound.
+        // Back at the tail, the next sync takes the reset-marked authoritative
+        // replacement and closes the hole: the window becomes the fresh latest
+        // page and older paging resumes from its bound.
+        setMessageViewMode(id, 'tail')
         await syncTailMessages(api, id)
 
         const replaced = getMessageWindowState(id)
@@ -3671,6 +3674,769 @@ describe('gap recovery', () => {
         expect(state.pendingGapRecovery).toBe(false)
         expect(state.warning).toBeNull()
         expect(state.messages).toHaveLength(310)
+    })
+
+    describe('while someone reads older messages', () => {
+        function row(seq: number, at = seq * 10): DecryptedMessage {
+            return makeUserMessage({ id: `r${seq}`, seq, createdAt: at, invokedAt: at })
+        }
+
+        function rows(from: number, to: number): DecryptedMessage[] {
+            return Array.from({ length: to - from + 1 }, (_, index) => row(from + index))
+        }
+
+        function idsOf(messages: DecryptedMessage[]): string[] {
+            return messages.map((message) => message.id)
+        }
+
+        function shownIds(id: string): string[] {
+            return idsOf(getMessageWindowState(id).messages)
+        }
+
+        /** Pages like the hub, which sends the latest page for a cursor of any other epoch. */
+        function createHub(messages: DecryptedMessage[]) {
+            const hub = { messages, epoch: 1, rewriteEpoch: 1 }
+            const at = (message: DecryptedMessage) => message.invokedAt ?? message.createdAt
+            const compare = (message: DecryptedMessage, cursorAt: number, cursorSeq: number) => (
+                at(message) - cursorAt || message.seq! - cursorSeq
+            )
+            const getMessages = vi.fn<ApiClient['getMessages']>(async (_sessionId, query) => {
+                const sorted = [...hub.messages].sort((left, right) => compare(left, at(right), right.seq!))
+                const epochs = { epoch: hub.epoch, rewriteEpoch: hub.rewriteEpoch }
+                const limit = query.limit ?? 50
+                const head = sorted.at(-1)!
+                if (query.afterAt != null && (query.epoch == null || query.epoch === hub.epoch)) {
+                    const newer = sorted.filter((message) => compare(message, query.afterAt!, query.afterSeq!) > 0)
+                    const page = newer.slice(0, limit)
+                    return afterResponse(page, {
+                        ...epochs,
+                        hasMore: newer.length > limit,
+                        nextAfterAt: page.length > 0 ? at(page.at(-1)!) : query.afterAt,
+                        nextAfterSeq: page.length > 0 ? page.at(-1)!.seq! : query.afterSeq!,
+                        snapshotHeadAt: at(head),
+                        snapshotHeadSeq: head.seq!
+                    })
+                }
+                const reachable = query.beforeAt != null
+                    ? sorted.filter((message) => compare(message, query.beforeAt!, query.beforeSeq!) < 0)
+                    : sorted
+                const page = reachable.slice(-limit)
+                const bounds = {
+                    ...epochs,
+                    hasMore: reachable.length > limit,
+                    nextBeforeAt: at(page[0]!),
+                    nextBeforeSeq: page[0]!.seq!
+                }
+                return query.beforeAt != null
+                    ? beforeResponse(page, bounds)
+                    : latestResponse(page, { ...bounds, reset: query.afterAt != null })
+            })
+            const getMessageContext = vi.fn<ApiClient['getMessageContext']>(async (_sessionId, messageId) => (
+                contextResponse(hub.messages.filter((message) => message.id === messageId), {
+                    epoch: hub.epoch,
+                    nextBeforeAt: 0,
+                    nextBeforeSeq: 0,
+                    snapshotHeadAt: 0,
+                    snapshotHeadSeq: 0,
+                    targetMessageId: messageId
+                })
+            ))
+            return Object.assign(hub, { api: createApi(getMessages, getMessageContext), getMessages, getMessageContext })
+        }
+
+        async function readBack(api: ApiClient, id: string, pages: number): Promise<void> {
+            await syncTailMessages(api, id)
+            setMessageViewMode(id, 'history')
+            for (let page = 0; page < pages; page += 1) {
+                await fetchOlderMessages(api, id)
+            }
+        }
+
+        async function reconnect(api: ApiClient, id: string): Promise<void> {
+            await Promise.all([
+                recoverWindowAfterGapResume(api, id),
+                // The queued-state check starts with this one.
+                syncTailMessages(api, id, { ensureAfterCurrent: true })
+            ])
+        }
+
+        async function returnToTail(api: ApiClient, id: string): Promise<void> {
+            setMessageViewMode(id, 'tail')
+            await syncTailMessages(api, id, { ensureAfterCurrent: true })
+        }
+
+        it('keeps a window that lost its newest rows until the reader returns to the tail', async () => {
+            const id = sessionId('gap-reader-trimmed')
+            const hub = createHub(rows(1, 1_400))
+            await readBack(hub.api, id, 5)
+            const held = shownIds(id)
+            expect(held).toEqual(idsOf(rows(381, 1_180)))
+
+            hub.messages.push(...rows(1_401, 1_450))
+            await reconnect(hub.api, id)
+
+            expect(shownIds(id)).toEqual(held)
+            expect(getMessageWindowState(id)).toMatchObject({ hasMore: true, isSyncingTail: false, warning: null })
+            expect(await fetchOlderMessages(hub.api, id)).toMatchObject({ kind: 'applied' })
+            expect(shownIds(id)[0]).toBe('r181')
+
+            await returnToTail(hub.api, id)
+            expect(shownIds(id)).toEqual(idsOf(rows(1_251, 1_450)))
+            expect(getMessageWindowState(id).requiresLatestReset).toBe(false)
+        })
+
+        it.each([
+            { name: 'reconnect', sync: reconnect },
+            { name: 'refresh', sync: syncTailMessages }
+        ])('catches up from its cursor on a $name when rows were only stored late', async ({ name, sync }) => {
+            const id = sessionId(`gap-reader-late-row-${name}`)
+            const hub = createHub(rows(1, 600))
+            hub.messages[399] = toolCallRow('r400', 400, 4_000, 'in_progress')
+            await readBack(hub.api, id, 1)
+            expect(shownIds(id)).toEqual(idsOf(rows(381, 600)))
+
+            hub.messages.push(row(601, 5_955), ...rows(602, 700))
+            hub.epoch = 2
+            await sync(hub.api, id)
+            const caughtUp = [...rows(381, 595), row(601), ...rows(596, 600), ...rows(602, 700)]
+            expect(shownIds(id)).toEqual(idsOf(caughtUp))
+
+            // More than the latest page brings.
+            hub.messages.push(...rows(701, 950))
+            await sync(hub.api, id)
+            expect(shownIds(id)).toEqual(idsOf([...caughtUp, ...rows(701, 950)]))
+            expect(getMessageWindowState(id)).toMatchObject({ requiresLatestReset: false, warning: null })
+
+            // Late rows can also be older than the latest page. The tail finds
+            // them because it still asks with the epoch of the loaded rows.
+            await returnToTail(hub.api, id)
+            expect(hub.getMessages).toHaveBeenLastCalledWith(id, expect.objectContaining({ afterSeq: 950, epoch: 1 }))
+            expect(shownIds(id)).toEqual(idsOf(rows(751, 950)))
+        })
+
+        it.each([
+            {
+                moment: 'during the repeated request',
+                intercept: ({ getMessages }: ReturnType<typeof createHub>, returnNow: () => void) => {
+                    const answer = getMessages.getMockImplementation()!
+                    getMessages.mockImplementationOnce(answer).mockImplementationOnce((session, query) => {
+                        returnNow()
+                        return answer(session, query)
+                    })
+                }
+            },
+            {
+                moment: 'while a tool call is refreshed',
+                intercept: ({ getMessageContext }: ReturnType<typeof createHub>, returnNow: () => void) => {
+                    const answer = getMessageContext.getMockImplementation()!
+                    getMessageContext.mockImplementationOnce((session, messageId) => {
+                        returnNow()
+                        return answer(session, messageId)
+                    })
+                }
+            }
+        ])('still finds an older late row when the reader returns to the tail $moment', async ({ moment, intercept }) => {
+            const id = sessionId(`gap-reader-returns-late-row-${moment}`)
+            const hub = createHub(rows(1, 600))
+            hub.messages[389] = toolCallRow('r390', 390, 3_900, 'in_progress')
+            await readBack(hub.api, id, 1)
+
+            hub.messages.push(row(601, 3_955))
+            hub.epoch = 2
+            intercept(hub, () => void returnToTail(hub.api, id))
+            await reconnect(hub.api, id)
+            expect(shownIds(id)).toEqual(idsOf(rows(401, 600)))
+
+            setMessageViewMode(id, 'history')
+            await fetchOlderMessages(hub.api, id)
+            expect(shownIds(id)).toEqual(idsOf([...rows(202, 395), row(601), ...rows(396, 600)]))
+        })
+
+        it('leaves no gap when the reader only returns to the tail for a moment during a catch-up', async () => {
+            const id = sessionId('gap-reader-short-return')
+            const hub = createHub(rows(1, 600))
+            await readBack(hub.api, id, 1)
+
+            hub.messages.push(...rows(601, 900))
+            hub.epoch = 2
+            const answer = hub.getMessages.getMockImplementation()!
+            hub.getMessages.mockImplementationOnce(answer).mockImplementationOnce((session, query) => {
+                ingestIncomingMessages(id, [row(900)])
+                void returnToTail(hub.api, id)
+                return answer(session, query)
+            }).mockImplementationOnce((session, query) => {
+                setMessageViewMode(id, 'history')
+                return answer(session, query)
+            })
+            await reconnect(hub.api, id)
+            expect(shownIds(id)).toEqual(idsOf(rows(402, 900)))
+        })
+
+        it('keeps the oldest rows of a full window when the latest page adds one that was stored late', async () => {
+            const id = sessionId('gap-reader-oldest-rows')
+            const hub = createHub(rows(1, OLDER_LOAD_WINDOW_SIZE))
+            await readBack(hub.api, id, 4)
+            expect(shownIds(id)).toEqual(idsOf(rows(1, 800)))
+            expect(getMessageWindowState(id).requiresLatestReset).toBe(false)
+
+            hub.messages.push(row(801, 7_955))
+            hub.epoch = 2
+            await reconnect(hub.api, id)
+            expect(shownIds(id)).toEqual(idsOf([...rows(1, 795), row(801), ...rows(796, 799)]))
+
+            await returnToTail(hub.api, id)
+            expect(shownIds(id)).toEqual(idsOf([...rows(602, 795), row(801), ...rows(796, 800)]))
+        })
+
+        it.each([
+            { name: 'someone who reads older messages', mode: 'history', epoch: 2 },
+            { name: 'the tail', mode: 'tail', epoch: 1 }
+        ] as const)('leaves no gap for $name when many rows arrive during the recovery', async ({ mode, epoch }) => {
+            const id = sessionId(`gap-reader-busy-recovery-${mode}`)
+            const hub = createHub(rows(1, 600))
+            await syncTailMessages(hub.api, id)
+            setMessageViewMode(id, mode)
+            hub.getMessages.mockImplementationOnce(async (_sessionId, query) => {
+                const caughtUp = await hub.getMessages(id, query)
+                hub.messages.push(...rows(601, 900))
+                hub.epoch = epoch
+                ingestIncomingMessages(id, [row(900)])
+                return caughtUp
+            })
+            await reconnect(hub.api, id)
+            expect(shownIds(id)).toEqual(idsOf(rows(581, 900)))
+        })
+
+        it('catches up once when no rows arrive during the recovery', async () => {
+            const id = sessionId('gap-reader-single-catch-up')
+            const hub = createHub(rows(1, 600))
+            await syncTailMessages(hub.api, id)
+            hub.messages.push(...rows(601, 900))
+            hub.getMessages.mockClear()
+            await recoverWindowAfterGapResume(hub.api, id)
+            expect(hub.getMessages.mock.calls.map(([, query]) => query.afterSeq)).toEqual([600, 800, undefined])
+        })
+
+        it('does not leave the recovery to a refresh that is already running', async () => {
+            const id = sessionId('gap-reader-running-refresh')
+            const hub = createHub(rows(1, 600))
+            hub.messages[499] = toolCallRow('r500', 500, 5_000, 'in_progress')
+            await readBack(hub.api, id, 1)
+
+            const answer = await hub.getMessages(id, { afterAt: 6_000, afterSeq: 600, epoch: 1, limit: 200 })
+            const refresh = deferred<MessagesResponse>()
+            hub.getMessages.mockImplementationOnce(() => refresh.promise)
+            const refreshing = syncTailMessages(hub.api, id)
+            hub.messages[499] = toolCallRow('r500', 500, 5_000, 'completed')
+            const recovering = recoverWindowAfterGapResume(hub.api, id)
+            refresh.resolve(answer)
+            await Promise.all([refreshing, recovering])
+
+            expect(getMessageWindowState(id).messages.find((message) => message.id === 'r500')).toEqual(hub.messages[499])
+            expect(getMessageWindowState(id).pendingGapRecovery).toBe(false)
+        })
+
+        it('still recovers after the return to the tail if the first attempt failed', async () => {
+            const id = sessionId('gap-reader-returns-failed-recovery')
+            const hub = createHub(rows(1, 600))
+            hub.messages[499] = toolCallRow('r500', 500, 5_000, 'in_progress')
+            await readBack(hub.api, id, 1)
+
+            hub.messages[499] = toolCallRow('r500', 500, 5_000, 'completed')
+            hub.getMessages.mockRejectedValueOnce(new Error('offline'))
+            await recoverWindowAfterGapResume(hub.api, id)
+            await returnToTail(hub.api, id)
+
+            expect(getMessageWindowState(id).messages.find((message) => message.id === 'r500')).toEqual(hub.messages[499])
+        })
+
+        it('stops when the hub never sends the rows before its latest page', async () => {
+            const id = sessionId('gap-reader-inconsistent-hub')
+            const hub = createHub(rows(1, 600))
+            await syncTailMessages(hub.api, id)
+            const caughtUp = await hub.getMessages(id, { afterAt: 6_000, afterSeq: 600, epoch: 1, limit: 200 })
+            const latest = latestResponse(rows(701, 900), { hasMore: true, nextBeforeAt: 7_010, nextBeforeSeq: 701 })
+            hub.getMessages.mockClear()
+            hub.getMessages.mockImplementation(async (_sessionId, query) => query.afterAt != null ? caughtUp : latest)
+            await recoverWindowAfterGapResume(hub.api, id)
+            expect(hub.getMessages).toHaveBeenCalledTimes(4)
+            expect(getMessageWindowState(id).isSyncingTail).toBe(false)
+        })
+
+        it('stops asking again when rows are stored late during every request', async () => {
+            const id = sessionId('gap-reader-constant-late-rows')
+            const hub = createHub(rows(1, 600))
+            await readBack(hub.api, id, 1)
+            const read = shownIds(id)
+            const answer = hub.getMessages.getMockImplementation()!
+            hub.getMessages.mockClear()
+            hub.getMessages.mockImplementation(async (session, query) => {
+                const calls = hub.getMessages.mock.calls.length
+                if (calls <= 20) {
+                    hub.messages.push(row(600 + calls, 5_955))
+                    hub.epoch += 1
+                }
+                return answer(session, query)
+            })
+            await recoverWindowAfterGapResume(hub.api, id)
+
+            expect(hub.getMessages).toHaveBeenCalledTimes(3)
+            expect(shownIds(id)).toEqual([...read.slice(0, -5), 'r601', 'r602', 'r603', ...read.slice(-5)])
+            expect(getMessageWindowState(id).isSyncingTail).toBe(false)
+        })
+
+        it('replaces the window when a rewind follows a row that was stored late', async () => {
+            const id = sessionId('gap-reader-late-row-then-rewind')
+            const hub = createHub(rows(1, 600))
+            await readBack(hub.api, id, 1)
+            hub.messages.push(row(601, 5_955))
+            hub.epoch = 2
+            const answer = hub.getMessages.getMockImplementation()!
+            hub.getMessages
+                .mockImplementationOnce(async (session, query) => {
+                    const page = await answer(session, query)
+                    hub.messages = [...rows(1, 590), ...rows(602, 610)]
+                    hub.epoch = 3
+                    hub.rewriteEpoch = 3
+                    return page
+                })
+                .mockImplementationOnce(answer)
+                .mockRejectedValueOnce(new Error('offline'))
+            await recoverWindowAfterGapResume(hub.api, id)
+            // Nothing from after the rewind joins the messages from before it.
+            expect(shownIds(id)).toEqual(idsOf(rows(381, 600)))
+
+            await recoverWindowAfterGapResume(hub.api, id)
+            expect(shownIds(id)).toEqual(idsOf([...rows(400, 590), ...rows(602, 610)]))
+        })
+
+        it('still catches up after a row was stored late during the refresh of a tool call', async () => {
+            const id = sessionId('gap-reader-late-refresh')
+            const hub = createHub(rows(1, 600))
+            hub.messages[389] = toolCallRow('r390', 390, 3_900, 'in_progress')
+            await readBack(hub.api, id, 1)
+            hub.getMessageContext.mockImplementationOnce(async (_sessionId, messageId) => {
+                hub.messages.push(row(601, 5_955))
+                hub.epoch = 2
+                return await hub.getMessageContext(id, messageId)
+            })
+            await reconnect(hub.api, id)
+
+            hub.messages.push(...rows(602, 700))
+            await reconnect(hub.api, id)
+            expect(shownIds(id)).toEqual(idsOf([
+                ...rows(381, 595), row(601), ...rows(596, 600), ...rows(602, 700)
+            ]))
+        })
+
+        it.each([
+            { name: 'its newest rows were trimmed', pages: 5 },
+            { name: 'it reaches the tail', pages: 1 }
+        ])('replaces the window after a missed rewind when $name', async ({ pages }) => {
+            const id = sessionId(`gap-reader-rewind-${pages}`)
+            const hub = createHub(rows(1, 1_400))
+            await readBack(hub.api, id, pages)
+
+            hub.messages = hub.messages.slice(0, 1_390)
+            hub.epoch = 2
+            hub.rewriteEpoch = 2
+            await reconnect(hub.api, id)
+
+            expect(shownIds(id)).toEqual(idsOf(rows(1_191, 1_390)))
+        })
+
+        it('replaces the window if its reset failed before the reader scrolled back again', async () => {
+            const id = sessionId('gap-reader-failed-reset')
+            const hub = createHub(rows(1, 1_400))
+            await readBack(hub.api, id, 5)
+            hub.getMessages.mockRejectedValueOnce(new Error('offline'))
+            await returnToTail(hub.api, id)
+            hub.messages.push(row(1_401))
+            ingestIncomingMessages(id, [row(1_401)])
+            setMessageViewMode(id, 'history')
+            expect(await fetchOlderMessages(hub.api, id)).toMatchObject({ kind: 'applied' })
+
+            await reconnect(hub.api, id)
+            expect(shownIds(id)).toEqual(idsOf(rows(1_202, 1_401)))
+        })
+
+        it('looks for a rewind again when another gap ends during the check', async () => {
+            const id = sessionId('gap-reader-second-gap')
+            const hub = createHub(rows(1, 1_400))
+            await readBack(hub.api, id, 5)
+            const beforeRewind = await hub.getMessages(id, { limit: 200 })
+            const check = deferred<MessagesResponse>()
+            hub.getMessages.mockImplementationOnce(() => check.promise)
+            const first = recoverWindowAfterGapResume(hub.api, id)
+
+            hub.messages = hub.messages.slice(0, 1_390)
+            hub.epoch = 2
+            hub.rewriteEpoch = 2
+            const second = recoverWindowAfterGapResume(hub.api, id)
+            check.resolve(beforeRewind)
+            await Promise.all([first, second])
+
+            expect(shownIds(id)).toEqual(idsOf(rows(1_191, 1_390)))
+        })
+
+        it('looks for a rewind again when another gap ends after the catch-up overflowed the window', async () => {
+            const id = sessionId('gap-reader-second-gap-overflow')
+            const hub = createHub(rows(1, 1_400))
+            await readBack(hub.api, id, 3)
+            hub.messages.push(...rows(1_401, 1_700))
+            const answer = hub.getMessages.getMockImplementation()!
+            let second: Promise<void> | undefined
+            hub.getMessages.mockImplementationOnce(answer).mockImplementationOnce(async (session, query) => {
+                const beforeRewind = await answer(session, query)
+                hub.messages = hub.messages.slice(0, 1_390)
+                hub.epoch = 2
+                hub.rewriteEpoch = 2
+                second = recoverWindowAfterGapResume(hub.api, id)
+                return beforeRewind
+            })
+            await recoverWindowAfterGapResume(hub.api, id)
+            await second
+
+            expect(shownIds(id)).toEqual(idsOf(rows(1_191, 1_390)))
+        })
+
+        it('shows the tail to a reader who returns to it during the check', async () => {
+            const id = sessionId('gap-reader-returns')
+            const hub = createHub(rows(1, 1_400))
+            await readBack(hub.api, id, 5)
+            const checking = reconnect(hub.api, id)
+            const returning = returnToTail(hub.api, id)
+            await Promise.all([checking, returning])
+
+            expect(shownIds(id)).toEqual(idsOf(rows(1_201, 1_400)))
+            expect(getMessageWindowState(id)).toMatchObject({ viewMode: 'tail', requiresLatestReset: false })
+        })
+
+        const outsideLatestPage = 790
+        const insideLatestPage = 900
+
+        function setCalls(hub: ReturnType<typeof createHub>, status: 'in_progress' | 'completed'): void {
+            for (const seq of [outsideLatestPage, insideLatestPage]) {
+                hub.messages[seq - 1] = toolCallRow(`r${seq}`, seq, seq * 10, status)
+            }
+        }
+
+        async function readBackUntilNewMessageTrims(hub: ReturnType<typeof createHub>, id: string): Promise<string[]> {
+            await readBack(hub.api, id, 3)
+            hub.messages.push(row(1_001))
+            ingestIncomingMessages(id, [row(1_001)])
+            const held = shownIds(id)
+            expect(held).toEqual(idsOf(rows(381, 980)))
+            return held
+        }
+
+        it.each([
+            { name: 'drops live messages behind the gap', missed: rows(1_741, 2_000), end: 1_940 },
+            { name: 'keeps live messages without a gap before them', missed: rows(1_741, 1_940), end: 1_950 }
+        ])('$name when the catch-up overflows the window', async ({ name, missed, end }) => {
+            const id = sessionId(`gap-reader-overflow-${name}`)
+            const hub = createHub(rows(1, 1_570))
+            await readBack(hub.api, id, 1)
+            const seen = rows(1_571, 1_740)
+            hub.messages.push(...seen)
+            ingestIncomingMessages(id, seen)
+            expect(shownIds(id)).toEqual(idsOf(rows(1_351, 1_740)))
+
+            hub.messages.push(...missed)
+            const next = missed.at(-1)!.seq! + 1
+            const live = rows(next, next + 19)
+            const answer = hub.getMessages.getMockImplementation()!
+            hub.getMessages.mockImplementationOnce(async (session, query) => {
+                const page = await answer(session, query)
+                hub.messages.push(...live)
+                ingestIncomingMessages(id, live)
+                return page
+            })
+            await reconnect(hub.api, id)
+            expect(shownIds(id)).toEqual(idsOf(rows(1_351, end)))
+
+            await returnToTail(hub.api, id)
+            expect(shownIds(id)).toEqual(idsOf(rows(next - 180, next + 19)))
+        })
+
+        it('shows the tail to a reader who returns to it after the catch-up overflowed the window', async () => {
+            const id = sessionId('gap-reader-returns-overflow')
+            const hub = createHub(rows(1, 1_400))
+            await readBack(hub.api, id, 3)
+            hub.messages.push(...rows(1_401, 1_700))
+            const recovering = recoverWindowAfterGapResume(hub.api, id)
+            ingestIncomingMessages(id, rows(1_700, 1_700))
+            expect(getMessageWindowState(id).requiresLatestReset).toBe(true)
+            setMessageViewMode(id, 'tail')
+            await recovering
+
+            expect(shownIds(id)).toEqual(idsOf(rows(1_501, 1_700)))
+        })
+
+        it('shows live messages from before and after the return to the tail during the check', async () => {
+            const id = sessionId('gap-reader-returns-live-messages')
+            const hub = createHub(rows(1, 1_400))
+            await readBack(hub.api, id, 3)
+            hub.messages.push(...rows(1_401, 1_700))
+            const answer = hub.getMessages.getMockImplementation()!
+            let returning: Promise<void> | undefined
+            hub.getMessages.mockImplementationOnce(answer).mockImplementationOnce(async (session, query) => {
+                const beforeMessages = await answer(session, query)
+                hub.messages.push(row(1_701))
+                ingestIncomingMessages(id, [row(1_701)])
+                returning = returnToTail(hub.api, id)
+                hub.messages.push(row(1_702))
+                ingestIncomingMessages(id, [row(1_702)])
+                return beforeMessages
+            })
+            await recoverWindowAfterGapResume(hub.api, id)
+            await returning
+
+            expect(shownIds(id)).toEqual(idsOf(rows(1_503, 1_702)))
+        })
+
+        it('shows the tail to a reader who returns to it during a check that fails', async () => {
+            const id = sessionId('gap-reader-returns-failed-check')
+            const hub = createHub(rows(1, 1_400))
+            await readBack(hub.api, id, 3)
+            hub.messages.push(...rows(1_401, 1_700))
+            const answer = hub.getMessages.getMockImplementation()!
+            let returning: Promise<void> | undefined
+            hub.getMessages.mockImplementationOnce(answer).mockImplementationOnce(async () => {
+                returning = returnToTail(hub.api, id)
+                throw new Error('offline')
+            })
+            await recoverWindowAfterGapResume(hub.api, id)
+            await returning
+
+            expect(shownIds(id)).toEqual(idsOf(rows(1_501, 1_700)))
+        })
+
+        it('shows the tail to a reader who returns to it during a catch-up, even if they scroll up again', async () => {
+            const id = sessionId('gap-reader-returns-and-leaves')
+            const hub = createHub(rows(1, 1_400))
+            await readBack(hub.api, id, 3)
+            hub.messages.push(...rows(1_401, 1_450))
+            const answer = await hub.getMessages(id, { afterAt: 14_000, afterSeq: 1_400, epoch: 1, limit: 200 })
+            const catchUp = deferred<MessagesResponse>()
+            const shown = new Set<string>()
+            const sendLatest = hub.getMessages.getMockImplementation()!
+            hub.getMessages.mockImplementationOnce(() => catchUp.promise).mockImplementationOnce((session, query) => {
+                shownIds(id).forEach((messageId) => shown.add(messageId))
+                return sendLatest(session, query)
+            })
+            const recovering = recoverWindowAfterGapResume(hub.api, id)
+            ingestIncomingMessages(id, [row(1_450)])
+            const returning = returnToTail(hub.api, id)
+            setMessageViewMode(id, 'history')
+            catchUp.resolve(answer)
+            await Promise.all([recovering, returning])
+
+            expect(shown.has('r1401')).toBe(false)
+            expect(shownIds(id)).toEqual(idsOf(rows(1_251, 1_450)))
+            expect(getMessageWindowState(id)).toMatchObject({ requiresLatestReset: false, isSyncingTail: false })
+        })
+
+        const prompt = makeUserMessage({
+            id: 'prompt', seq: 1_001, localId: 'sent-prompt', createdAt: 10_010, invokedAt: null
+        })
+        const nextPrompt = makeUserMessage({
+            id: 'next-prompt', seq: 1_002, localId: 'sent-next-prompt', createdAt: 10_020, invokedAt: null
+        })
+
+        async function readBackWithPrompts(hub: ReturnType<typeof createHub>, id: string): Promise<void> {
+            await readBack(hub.api, id, 3)
+            hub.messages.push(row(1_003))
+            ingestIncomingMessages(id, [row(1_003)])
+            expect(shownIds(id)).toEqual([...idsOf(rows(383, 980)), 'prompt', 'next-prompt'])
+        }
+
+        it.each([
+            { name: 'live', learn: (_api: ApiClient, id: string) => markMessagesConsumed(id, ['sent-prompt'], 10_040) },
+            { name: 'after the gap', learn: reconnect }
+        ])('leaves a consumed prompt to the tail when a trimmed window learns of it $name', async ({ name, learn }) => {
+            const id = sessionId(`gap-reader-consumed-prompt-${name}`)
+            const hub = createHub([...rows(1, 1_000), prompt, nextPrompt])
+            await readBackWithPrompts(hub, id)
+
+            const consumed = { ...prompt, invokedAt: 10_040 }
+            hub.messages = [...rows(1, 1_000), nextPrompt, row(1_003), consumed, row(1_005)]
+            await learn(hub.api, id)
+            // The prompt left a free place for an answer or the edit of a trimmed row.
+            ingestIncomingMessages(id, [row(990)])
+            ingestIncomingMessages(id, [row(1_005)])
+            expect(shownIds(id)).toEqual([...idsOf(rows(383, 980)), 'next-prompt'])
+
+            await returnToTail(hub.api, id)
+            expect(shownIds(id)).toEqual(idsOf([
+                ...rows(805, 1_000), nextPrompt, row(1_003), consumed, row(1_005)
+            ]))
+        })
+
+        it('leaves a consumed prompt to the tail that the hub has not returned yet', async () => {
+            const id = sessionId('gap-reader-own-prompt')
+            const hub = createHub(rows(1, 1_000))
+            await readBackUntilNewMessageTrims(hub, id)
+            appendOptimisticMessage(id, makeUserMessage({
+                id: 'own', localId: 'own', createdAt: 10_020, invokedAt: null, status: 'queued'
+            }))
+            expect(shownIds(id)).toEqual([...idsOf(rows(381, 979)), 'own'])
+            markMessagesConsumed(id, ['own'], 10_030)
+            expect(shownIds(id)).toEqual(idsOf(rows(381, 979)))
+        })
+
+        it('does not queue a consumed prompt again when the check was answered before', async () => {
+            const id = sessionId('gap-reader-stale-prompt')
+            const hub = createHub([...rows(1, 1_000), prompt, nextPrompt])
+            await readBackWithPrompts(hub, id)
+            const beforeConsumption = await hub.getMessages(id, { limit: 200 })
+            const check = deferred<MessagesResponse>()
+            hub.getMessages.mockImplementationOnce(() => check.promise)
+            const recovering = recoverWindowAfterGapResume(hub.api, id)
+            markMessagesConsumed(id, ['sent-prompt'], 10_040)
+            check.resolve(beforeConsumption)
+            await recovering
+
+            expect(shownIds(id)).toEqual([...idsOf(rows(383, 980)), 'next-prompt'])
+        })
+
+        it('does not queue a consumed prompt again when the check returns its stored row', async () => {
+            const id = sessionId('gap-reader-stale-own-prompt')
+            const hub = createHub(rows(1, 1_000))
+            await readBackUntilNewMessageTrims(hub, id)
+            appendOptimisticMessage(id, makeUserMessage({
+                id: 'sent-prompt', localId: 'sent-prompt', createdAt: 10_010, invokedAt: null, status: 'queued'
+            }))
+            const held = shownIds(id)
+            hub.messages.push(prompt)
+            const beforeConsumption = await hub.getMessages(id, { limit: 200 })
+            const check = deferred<MessagesResponse>()
+            hub.getMessages.mockImplementationOnce(() => check.promise)
+            const recovering = recoverWindowAfterGapResume(hub.api, id)
+            markMessagesConsumed(id, ['sent-prompt'], 10_040)
+            check.resolve(beforeConsumption)
+            await recovering
+
+            expect(shownIds(id)).toEqual(held.slice(0, -1))
+        })
+
+        it('does not bring back rows that a trimmed window dropped as superseded', async () => {
+            const id = sessionId('gap-reader-superseded')
+            const hub = createHub(rows(1, 1_000))
+            for (const seq of [900, 901, 902]) {
+                hub.messages[seq - 1] = makeReasoningMessage(`r${seq}`, 'thought', seq, seq * 10, seq < 902)
+            }
+            await readBack(hub.api, id, 3)
+            hub.messages.push(row(1_001))
+            ingestIncomingMessages(id, [row(1_001)])
+            const held = shownIds(id)
+            expect(held).toEqual(idsOf([...rows(381, 899), ...rows(902, 982)]))
+
+            await reconnect(hub.api, id)
+            expect(shownIds(id)).toEqual(held)
+        })
+
+        it('still shows live messages below a search result, but no others after a gap', async () => {
+            const id = sessionId('gap-reader-search-result')
+            const hub = createHub(rows(1, 600))
+            expect(await loadMessageContext(hub.api, id, 'r500')).toBe(true)
+            hub.messages.push(row(601))
+            ingestIncomingMessages(id, [row(601)])
+            expect(shownIds(id)).toEqual(['r500', 'r601'])
+
+            await reconnect(hub.api, id)
+            expect(shownIds(id)).toEqual(['r500', 'r601'])
+        })
+
+        it('refreshes tool calls and prompts of a window that lost its newest rows', async () => {
+            const id = sessionId('gap-reader-refresh')
+            const hub = createHub(rows(1, 1_000))
+            setCalls(hub, 'in_progress')
+            const held = await readBackUntilNewMessageTrims(hub, id)
+
+            setCalls(hub, 'completed')
+            hub.messages.push(makeUserMessage({
+                id: 'prompt', seq: 1_002, localId: 'sent-prompt', createdAt: 10_020, invokedAt: null
+            }))
+            await reconnect(hub.api, id)
+
+            const shown = getMessageWindowState(id).messages
+            expect(idsOf(shown)).toEqual([...held, 'prompt'])
+            for (const seq of [outsideLatestPage, insideLatestPage]) {
+                expect(shown.find((message) => message.seq === seq)).toEqual(hub.messages[seq - 1])
+            }
+            expect(hub.getMessageContext).toHaveBeenCalledWith(id, `r${outsideLatestPage}`)
+        })
+
+        it.each(['stays there', 'scrolls up again'])('shows the tail to a reader who returns to it while tool calls are refreshed and %s', async (then) => {
+            const id = sessionId(`gap-reader-returns-refresh-${then}`)
+            const hub = createHub(rows(1, 1_000))
+            for (const seq of [600, 700, 790]) {
+                hub.messages[seq - 1] = toolCallRow(`r${seq}`, seq, seq * 10, 'in_progress')
+            }
+            await readBack(hub.api, id, 3)
+            // Overflows during the recovery, which then still refreshes the calls.
+            hub.messages.push(...rows(1_001, 1_300))
+            const context = deferred<MessageContextResponse>()
+            hub.getMessageContext.mockImplementationOnce(() => context.promise)
+            const recovering = recoverWindowAfterGapResume(hub.api, id)
+            await vi.waitFor(() => expect(hub.getMessageContext).toHaveBeenCalledTimes(1))
+            const returning = returnToTail(hub.api, id)
+            if (then === 'scrolls up again') setMessageViewMode(id, 'history')
+            context.resolve((await hub.getMessageContext(id, 'r790'))!)
+            await Promise.all([recovering, returning])
+
+            expect(shownIds(id)).toEqual(idsOf(rows(1_101, 1_300)))
+            expect(getMessageWindowState(id)).toMatchObject({ requiresLatestReset: false, pendingGapRecovery: false })
+            expect(hub.getMessageContext).toHaveBeenCalledTimes(2)
+        })
+
+        it('does not put a refreshed tool call back after a live message trimmed it', async () => {
+            const id = sessionId('gap-reader-trimmed-call')
+            const hub = createHub(rows(1, 1_400))
+            hub.messages[1_099] = toolCallRow('r1100', 1_100, 11_000, 'in_progress')
+            await readBack(hub.api, id, 5)
+            hub.getMessageContext.mockImplementationOnce(async (_sessionId, messageId) => {
+                ingestIncomingMessages(id, [row(1_401)])
+                return await hub.getMessageContext(id, messageId)
+            })
+            await reconnect(hub.api, id)
+            expect(shownIds(id)).toEqual(idsOf(rows(381, 980)))
+        })
+
+        it('keeps a tool call that completes live while it is refreshed', async () => {
+            const id = sessionId('gap-reader-live-refresh')
+            const hub = createHub(rows(1, 600))
+            hub.messages[389] = toolCallRow('r390', 390, 3_900, 'in_progress')
+            await readBack(hub.api, id, 1)
+            const completed = toolCallRow('r390', 390, 3_900, 'completed')
+            hub.getMessageContext.mockImplementationOnce(async (_sessionId, messageId) => {
+                const beforeChange = await hub.getMessageContext(id, messageId)
+                ingestIncomingMessages(id, [completed])
+                return beforeChange
+            })
+            await recoverWindowAfterGapResume(hub.api, id)
+            expect(getMessageWindowState(id).messages.find((message) => message.id === 'r390')).toEqual(completed)
+        })
+
+        it('keeps a tool call that completes live during the check', async () => {
+            const id = sessionId('gap-reader-live-change')
+            const hub = createHub(rows(1, 1_000))
+            setCalls(hub, 'in_progress')
+            await readBackUntilNewMessageTrims(hub, id)
+            const beforeChange = await hub.getMessages(id, { limit: 200 })
+            const check = deferred<MessagesResponse>()
+            hub.getMessages.mockImplementationOnce(() => check.promise)
+            const recovering = recoverWindowAfterGapResume(hub.api, id)
+
+            setCalls(hub, 'completed')
+            const completed = hub.messages[insideLatestPage - 1]!
+            ingestIncomingMessages(id, [completed])
+            check.resolve(beforeChange)
+            await recovering
+
+            expect(getMessageWindowState(id).messages.find((message) => message.id === completed.id)).toEqual(completed)
+        })
     })
 
     it('bounds retained inactive windows using LRU eviction while protecting active or unconfirmed ones', () => {
