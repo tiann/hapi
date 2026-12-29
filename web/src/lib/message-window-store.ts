@@ -1242,14 +1242,13 @@ async function runTailSync(api: ApiClient, sessionId: string, resumeFrom?: Messa
 
             updateState(sessionId, (previous) => {
                 if (previous.syncGeneration !== generation) return previous
+                // The epoch stays, although a repeated request has a newer one:
+                // only the older one lets the tail find late rows this window lacks.
                 const merged = mergeIntoWindow(previous, response.messages, {
                     advanceTailRevision: true
                 })
                 if (merged.requiresLatestReset) {
-                    return buildState(merged, {
-                        epoch: response.page.epoch,
-                        warning: null
-                    })
+                    return buildState(merged, { warning: null })
                 }
                 const currentNewest = getNewestCursor(merged)
                 const newest = nextAfter && currentNewest
@@ -1258,9 +1257,6 @@ async function runTailSync(api: ApiClient, sessionId: string, resumeFrom?: Messa
                 return buildState(merged, {
                     readThroughRevision: Math.max(merged.readThroughRevision ?? 0, response.page.readThroughRevision ?? 0,
                         ...merged.messages.map(message => message.contentRevision ?? 0)),
-                    // The tail only finds late rows this window still lacks
-                    // with the epoch of the loaded ones.
-                    epoch: keepsReadRows(previous, response.page) ? previous.epoch : response.page.epoch,
                     newestPositionAt: newest?.at ?? null,
                     newestPositionSeq: newest?.seq ?? null,
                     warning: null
@@ -1371,8 +1367,12 @@ async function runTailSync(api: ApiClient, sessionId: string, resumeFrom?: Messa
                         // ordinary or recovery — retries the whole sweep.
                         const context = await api.getMessageContext(sessionId, candidate.id)
                         if (!isCurrentTailSync(sessionId, generation)) return
-                        // The reader returned to the tail, which waits for this run.
-                        if (getState(sessionId).epoch === null) break
+                        const held = getState(sessionId)
+                        if (held.epoch === null || (held.viewMode === 'tail' && held.epoch !== response.page.epoch)) {
+                            // The reader returned to the tail, but this run
+                            // doesn't load the rows that their window lacks.
+                            return await runTailSync(api, sessionId)
+                        }
                         const refreshed = context?.messages.find((message) => message.id === candidate.id)
                         if (!refreshed) {
                             // The row is no longer reachable through the
@@ -1480,9 +1480,6 @@ function enterTailMode(previous: InternalState): InternalState {
         oldestPositionSeq: oldest?.seq ?? null,
         newestPositionAt: forceLatest ? null : previous.newestPositionAt,
         newestPositionSeq: forceLatest ? null : previous.newestPositionSeq,
-        // The reset covers the recovery. Left pending, it would let the reset
-        // join a recovery that has already read its latest page.
-        pendingGapRecovery: !forceLatest && previous.pendingGapRecovery,
         // The context window is being left behind; its forward cursor must not
         // outlive it, or a later hit that is already inside the latest window
         // would page from the old historical position and splice disconnected
@@ -1568,7 +1565,8 @@ export function syncTailMessages(
         return startTailSync(sessionId, controller)
     }
     const state = getState(sessionId)
-    if (state.preferLatestOnActivation || state.pendingGapRecovery) {
+    // Every gap of a trimmed window needs its own check, so none joins a recovery.
+    if (state.preferLatestOnActivation || (state.pendingGapRecovery && !isTrimmedHistory(state))) {
         // A running sync snapshotted its mode at start; a newly requested
         // latest reconciliation (cached re-entry or gap recovery) must not
         // let that older run commit a plain cursor merge or a full
