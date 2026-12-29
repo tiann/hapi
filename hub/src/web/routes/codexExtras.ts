@@ -851,110 +851,88 @@ async function mergeSingleDuplicateCodexSessionGroup(options: {
         )
     }
 
-    // Computed from every duplicate's OWN pre-merge messages, BEFORE any of
-    // them are touched (#1717). The footer and the reply that answers it can
-    // live in two different sessions — a live projection and an import of
-    // the same thread — so deriving this from the merge's OWN output would
-    // need the merge to preserve which row answered which. Computing first
-    // means the merge never has to carry that evidence through: it can
-    // dedupe by plain content key, exactly as it always could, because there
-    // is nothing left here for dropping a duplicate row to lose.
-    //
-    // NOT committed yet — see where `applyReconciledNotifyState` is called
-    // below, after the appended rows are emitted, and why that ordering is
-    // required.
-    //
-    // `sessionStates` is already in the function's required deterministic
-    // order (most messages, newest `updatedAt`, session id — canonical
-    // first); see that function's own doc comment for why this matters.
-    const precomputedNotify = engine
-        ? engine.computeNotifyStateAcrossDuplicateSessions(
-            sessionStates.map((candidate) => candidate.sessionId),
-            canonical.sessionId,
-            options.namespace
-        )
-        : null
+    const notifySnapshot = engine?.snapshotNotifyStateAcrossDuplicateSessions(
+        sessionStates.map((candidate) => candidate.sessionId),
+        options.namespace
+    )
 
-    for (const source of sessionStates.slice(1)) {
-        // Check before touching the source: copies and job transfers are not rolled back.
-        engine?.assertSessionDeletable(source.sessionId)
-        const appendedMessages: StoredMessage[] = []
-        latestActivity = Math.max(latestActivity, source.updatedAt)
-        for (const message of source.storedMessages) {
-            const comparableKey = getComparableStoredMessageKey(message)
-            if (knownKeys.has(comparableKey)) {
-                continue
+    try {
+        for (const source of sessionStates.slice(1)) {
+            // Check before touching the source: copies and job transfers are not rolled back.
+            engine?.assertSessionDeletable(source.sessionId)
+            const appendedMessages: StoredMessage[] = []
+            latestActivity = Math.max(latestActivity, source.updatedAt)
+            for (const message of source.storedMessages) {
+                const comparableKey = getComparableStoredMessageKey(message)
+                if (knownKeys.has(comparableKey)) {
+                    continue
+                }
+
+                const copied = options.store.messages.copyMessageToSession(canonical.sessionId, {
+                    content: message.content,
+                    createdAt: message.createdAt,
+                    localId: message.localId,
+                    invokedAt: message.invokedAt,
+                    scheduledAt: message.scheduledAt,
+                    // Arrival and delivery disposition belong to the original
+                    // event, independent of the row-survival rules above: a
+                    // LATER re-derivation (a rewind, a restart backfill) still
+                    // reads this session's own merged transcript and needs its
+                    // real hub-arrival time, not a copy-time restamp (#1717).
+                    receivedAt: message.receivedAt,
+                    agentDelivered: message.agentDelivered,
+                    joinedTurn: message.joinedTurn
+                })
+                knownKeys.add(comparableKey)
+                appendedMessages.push(copied)
+                latestActivity = Math.max(latestActivity, copied.invokedAt ?? copied.createdAt)
             }
 
-            const copied = options.store.messages.copyMessageToSession(canonical.sessionId, {
-                content: message.content,
-                createdAt: message.createdAt,
-                localId: message.localId,
-                invokedAt: message.invokedAt,
-                scheduledAt: message.scheduledAt,
-                // Arrival and delivery disposition belong to the original
-                // event, independent of the row-survival rules above: a
-                // LATER re-derivation (a rewind, a restart backfill) still
-                // reads this session's own merged transcript and needs its
-                // real hub-arrival time, not a copy-time restamp (#1717).
-                receivedAt: message.receivedAt,
-                agentDelivered: message.agentDelivered,
-                joinedTurn: message.joinedTurn
-            })
-            knownKeys.add(comparableKey)
-            appendedMessages.push(copied)
-            latestActivity = Math.max(latestActivity, copied.invokedAt ?? copied.createdAt)
-        }
+            // Transfer outliving jobs before CASCADE delete (store refuses running jobs).
+            // Without SyncEngine we cannot persist jobsAcceptedFromSessionIds / key remaps,
+            // so refuse rather than orphan a supervisor still holding the source session id.
+            if (engine) {
+                engine.transferAttachedJobs(source.sessionId, canonical.sessionId, options.namespace)
+                await engine.deleteSession(source.sessionId)
+            } else {
+                const deleted = options.store.sessions.deleteSession(source.sessionId, options.namespace)
+                if (!deleted) {
+                    throw new Error(`Failed to delete duplicate Hapi session: ${source.sessionId}`)
+                }
+            }
+            removedSessionIds.push(source.sessionId)
 
-        // Transfer outliving jobs before CASCADE delete (store refuses running jobs).
-        // Without SyncEngine we cannot persist jobsAcceptedFromSessionIds / key remaps,
-        // so refuse rather than orphan a supervisor still holding the source session id.
-        if (engine) {
-            engine.transferAttachedJobs(source.sessionId, canonical.sessionId, options.namespace)
-            await engine.deleteSession(source.sessionId)
-        } else {
-            const deleted = options.store.sessions.deleteSession(source.sessionId, options.namespace)
-            if (!deleted) {
-                throw new Error(`Failed to delete duplicate Hapi session: ${source.sessionId}`)
+            // Publish per source: a later refusal must not hide what is already committed.
+            if (appendedMessages.length > 0) {
+                emitImportedMessageEvents(engine, canonical.sessionId, appendedMessages)
+            }
+
+            if (engine) {
+                engine.recordSessionActivity(canonical.sessionId, latestActivity)
+                // 即使这次只是删除重复分身、没有新增消息，也主动刷新 canonical 会话，确保左侧列表立刻收敛到合并后的状态。
+                engine.handleRealtimeEvent({
+                    type: 'session-updated',
+                    sessionId: canonical.sessionId
+                })
+            } else {
+                options.store.sessions.touchSessionUpdatedAt(canonical.sessionId, latestActivity, options.namespace)
             }
         }
-        removedSessionIds.push(source.sessionId)
-
-        // Publish per source: a later refusal must not hide what is already committed.
-        if (appendedMessages.length > 0) {
-            emitImportedMessageEvents(engine, canonical.sessionId, appendedMessages)
-        }
-
-        if (engine) {
-            engine.recordSessionActivity(canonical.sessionId, latestActivity)
-            // 即使这次只是删除重复分身、没有新增消息，也主动刷新 canonical 会话，确保左侧列表立刻收敛到合并后的状态。
+    } finally {
+        if (engine && notifySnapshot && removedSessionIds.length > 0) {
+            // Replayed footers can overwrite the notify signal. Settle it once,
+            // after replay, using the pre-merge evidence for the completed prefix.
+            const notify = engine.computeNotifyStateAcrossDuplicateSessions(
+                notifySnapshot,
+                canonical.sessionId,
+                removedSessionIds.length
+            )
+            engine.applyReconciledNotifyState(canonical.sessionId, options.namespace, notify)
             engine.handleRealtimeEvent({
                 type: 'session-updated',
                 sessionId: canonical.sessionId
             })
-        } else {
-            options.store.sessions.touchSessionUpdatedAt(canonical.sessionId, latestActivity, options.namespace)
         }
-    }
-
-    // Committed LAST, after every source's appended rows are emitted
-    // (#1717): replaying a copied footer through `emitImportedMessageEvents`
-    // re-derives and overwrites the notify signal via live ingestion, with
-    // no knowledge that the precomputed projection above already accounted
-    // for it correctly — replaying a copied REPLY never undoes that, since
-    // an imported row never goes through the delivery-confirmation callback
-    // a real one does. Applying the precomputed result after the last
-    // per-source replay makes it the final word rather than something a
-    // replay can clobber.
-    if (engine && precomputedNotify) {
-        engine.applyReconciledNotifyState(canonical.sessionId, options.namespace, precomputedNotify)
-        // The per-source refresh above already fired with the pre-correction
-        // notify state; re-fire once more so a client that rendered off that
-        // refresh is not left showing it.
-        engine.handleRealtimeEvent({
-            type: 'session-updated',
-            sessionId: canonical.sessionId
-        })
     }
 
     return {

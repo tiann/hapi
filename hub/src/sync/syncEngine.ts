@@ -1134,70 +1134,36 @@ export class SyncEngine {
     }
 
     /**
-     * Compute the blocked/notify projection across a Codex Desktop
-     * duplicate-session merge group, from every session's OWN untouched
-     * pre-merge messages (#1717). Does NOT commit the result — see
-     * `applyReconciledNotifyState`, which a caller must invoke AFTER the
-     * merge finishes touching the transcript, not before.
-     *
-     * Each session's own signal is derived independently, via the ordinary
-     * SINGLE-session derivation — never combined across sessions on a raw
-     * timestamp. A Codex Desktop import carries NO per-row timestamp at all;
-     * every row of one import batch is stamped with that import's OWN wall
-     * clock moment, which can land arbitrarily far after (or before) a
-     * live session's real activity on the SAME thread. Comparing "latest by
-     * hub arrival" across sessions therefore compares two numbers that do
-     * not mean the same thing, and an import whose own transcript genuinely
-     * ends blocked can beat a live session that already answered the exact
-     * same footer, purely because the import happened to run later in
-     * wall-clock terms than the live reply did.
-     *
-     * What IS sound across sessions is CONTENT: if session A's own
-     * self-consistent timeline shows a reply answering a footer with a given
-     * status+note, that fact holds regardless of what any OTHER session's
-     * copy of the same footer is stamped with. So a session's own blocked
-     * signal is overridden (treated as already answered) when ANY session
-     * in the group — using only ITS OWN clock, full tiebreak included — shows
-     * that same status+note at or before ITS OWN boundary. Dropping the seq
-     * tiebreak here (comparing bare `messageReceivedAt` numbers) reopens
-     * exactly the bug the tiebreak exists to prevent: an untimestamped
-     * import stamps its initiating prompt and its own still-open footer with
-     * the SAME arrival time, so a bare `<=` reads the footer as "at or
-     * before" the prompt's own position and misreads it as answered by it.
-     *
-     * Among whatever's left unresolved, the representative is picked by the
-     * SAME deterministic order the merge already sorts its sessions into
-     * (most messages, then newest `updatedAt`, then session id) — preferring
-     * canonical's own signal, falling back to the first surviving duplicate
-     * in that order. This is the exact order the row-dedup loop in the merge
-     * processes sources in, so the chosen signal and whichever row the
-     * content-dedup happens to keep are never pointing at different events.
-     *
-     * `sessionIds` MUST already be in that order — this function trusts the
-     * caller's sort (`survivors[0]`) rather than re-deriving it, so passing
-     * an arbitrary order silently changes which signal represents the
-     * group, with nothing here to catch it.
-     *
-     * The winner's own dismissal is SNAPSHOTTED here, not transferred
-     * here: when the winner is a source about to be deleted, its ack
-     * keys only exist before the merge removes that session, so there is
-     * no later point left to READ them from — but the WRITE, like
-     * canonical's own strip below, is deferred to
-     * `applyReconciledNotifyState` (returned as `pendingAckTransfer`),
-     * for the same reason: writing it immediately committed the merge
-     * even when the caller's own later steps refused it. Applying the
-     * strip BEFORE the transfer there, in that fixed order, is what
-     * keeps the two from clobbering each other when both apply to the
-     * SAME coincidental key (#1717 cold-review round 36) — see the
-     * comment where `pendingAckTransfer` is computed, below.
+     * Capture each duplicate's own transcript projection and dismissal before
+     * replay can change canonical's transcript or a source can be deleted.
+     */
+    snapshotNotifyStateAcrossDuplicateSessions(sessionIds: string[], namespace: string) {
+        const sessions = sessionIds.map((sessionId) => {
+            const stored = this.store.sessions.getSessionByNamespace(sessionId, namespace)
+            return {
+                sessionId,
+                ackKeys: stored?.blockedAckKeys ?? [],
+                ack: stored && {
+                    blockedAckAt: stored.blockedAckAt,
+                    blockedAckKeys: stored.blockedAckKeys,
+                    blockedAckReason: stored.blockedAckReason
+                },
+                derived: this.deriveNotifyStateFromTranscript(sessionId, null)
+            }
+        })
+        return { sessions, capturedAt: Date.now() }
+    }
+
+    /**
+     * Compute the notify projection for canonical and the sources the merge
+     * completed, using their pre-merge snapshots (#1717). Those sessions form
+     * a prefix of the saved merge order (canonical first), which also breaks ties.
+     * Apply the result after message replay so replay cannot overwrite it.
      */
     computeNotifyStateAcrossDuplicateSessions(
-        // Caller's deterministic merge order (most messages, newest
-        // `updatedAt`, then session id) — canonical first. See the doc
-        // comment above; this function does not re-sort.
-        sessionIds: string[],
+        snapshot: ReturnType<SyncEngine['snapshotNotifyStateAcrossDuplicateSessions']>,
         canonicalSessionId: string,
-        namespace: string
+        completedSourceCount: number
     ): {
         signal: { status: string; at: number; note: string | null; receivedAt?: number | null } | null
         boundaryAt: number | null
@@ -1237,11 +1203,8 @@ export class SyncEngine {
             winningKey: string
             sourceSnapshot: { blockedAckAt: number | null; blockedAckKeys: string[] | null; blockedAckReason: string | null }
         } | null = null
-        const perSession = sessionIds.map((sessionId) => ({
-            sessionId,
-            ackKeys: this.store.sessions.getSessionByNamespace(sessionId, namespace)?.blockedAckKeys ?? [],
-            derived: this.deriveNotifyStateFromTranscript(sessionId, null)
-        }))
+
+        const perSession = snapshot.sessions.slice(0, 1 + completedSourceCount)
 
         // No cross-session "already resolved" check (#1717 cold-review
         // round 31) — there used to be one here, matching a candidate's
@@ -1374,8 +1337,8 @@ export class SyncEngine {
                 && (canonicalEntry?.ackKeys ?? []).includes(winningKey)
             if (staleCollision && canonicalEntry) {
                 const sanitizedKeys = canonicalEntry.ackKeys.filter((key) => key !== winningKey)
-                const canonicalStored = this.store.sessions.getSessionByNamespace(canonicalSessionId, namespace)
-                if (canonicalStored?.blockedAckAt != null) {
+                const canonicalAck = canonicalEntry.ack
+                if (canonicalAck?.blockedAckAt != null) {
                     // Computed here, but NOT written here — see
                     // `pendingCanonicalAckEdit` below and this function's own
                     // "NOT committed yet" convention for `signal` (#1717
@@ -1391,8 +1354,8 @@ export class SyncEngine {
                         ? { kind: 'clear' }
                         : {
                             kind: 'set',
-                            at: canonicalStored.blockedAckAt,
-                            reason: canonicalStored.blockedAckReason ?? '',
+                            at: canonicalAck.blockedAckAt,
+                            reason: canonicalAck.blockedAckReason ?? '',
                             keys: sanitizedKeys
                         }
                 }
@@ -1421,25 +1384,18 @@ export class SyncEngine {
             // transfer in `applyReconciledNotifyState` is what keeps them
             // from clobbering each other regardless of which one (if
             // either) actually has something to do.
-            if (winner.sessionId !== canonicalSessionId && winner.ackKeys.length > 0) {
-                const winnerStored = this.store.sessions.getSessionByNamespace(winner.sessionId, namespace)
-                if (winnerStored) {
-                    pendingAckTransfer = {
-                        fromSessionId: winner.sessionId,
-                        winningKey,
-                        sourceSnapshot: {
-                            blockedAckAt: winnerStored.blockedAckAt,
-                            blockedAckKeys: winnerStored.blockedAckKeys,
-                            blockedAckReason: winnerStored.blockedAckReason
-                        }
-                    }
+            if (winner.sessionId !== canonicalSessionId && winner.ackKeys.length > 0 && winner.ack) {
+                pendingAckTransfer = {
+                    fromSessionId: winner.sessionId,
+                    winningKey,
+                    sourceSnapshot: winner.ack
                 }
             }
         }
 
         return {
             signal: winner?.derived.signal ?? null,
-            boundaryAt: winner?.derived.boundaryAt ?? Date.now(),
+            boundaryAt: winner?.derived.boundaryAt ?? snapshot.capturedAt,
             authorCutoff: winner?.derived.authorCutoff ?? null,
             pendingCanonicalAckEdit,
             pendingAckTransfer
@@ -1465,9 +1421,8 @@ export class SyncEngine {
      * what the replay touched.
      *
      * Also applies `pendingCanonicalAckEdit` when present, for the same
-     * reason and at the same point: a caller must not reach here unless
-     * the merge it was computed for actually succeeded (#1717 cold-review
-     * round 36).
+     * reason and at the same point. The projection includes only completed
+     * sources, even when a later source prevented the full merge.
      */
     applyReconciledNotifyState(
         sessionId: string,

@@ -53,6 +53,7 @@ function createImportSyncEngine(store: Store, machines: Machine[], transcripts?:
         ),
         handleRealtimeEvent: () => {},
         reconcileNotifySignalAfterImport: () => {},
+        snapshotNotifyStateAcrossDuplicateSessions: () => ({ sessions: [], capturedAt: 0 }),
         computeNotifyStateAcrossDuplicateSessions: () => ({ signal: null, boundaryAt: null, authorCutoff: null }),
         applyReconciledNotifyState: () => {},
         recordSessionActivity: (sessionId: string, updatedAt: number) => {
@@ -1094,6 +1095,7 @@ describe('Codex Desktop import routes', () => {
             },
             handleRealtimeEvent: () => {},
             reconcileNotifySignalAfterImport: () => {},
+            snapshotNotifyStateAcrossDuplicateSessions: () => ({ sessions: [], capturedAt: 0 }),
             computeNotifyStateAcrossDuplicateSessions: () => ({ signal: null, boundaryAt: null, authorCutoff: null }),
             applyReconciledNotifyState: () => {},
             recordSessionActivity: () => {}
@@ -2939,6 +2941,7 @@ describe('Codex Desktop import routes', () => {
             },
             handleRealtimeEvent: () => {},
             reconcileNotifySignalAfterImport: () => {},
+            snapshotNotifyStateAcrossDuplicateSessions: () => ({ sessions: [], capturedAt: 0 }),
             computeNotifyStateAcrossDuplicateSessions: () => ({ signal: null, boundaryAt: null, authorCutoff: null }),
             applyReconciledNotifyState: () => {},
             recordSessionActivity: (sessionId: string, updatedAt: number) => {
@@ -2970,7 +2973,7 @@ describe('Codex Desktop import routes', () => {
         }
     })
 
-    it('keeps completed sources merged and leaves a refused source untouched', async () => {
+    it('keeps completed sources and their dismissals merged when a later source is refused', async () => {
         const app = new Hono<WebAppEnv>()
         app.use('*', async (c, next) => {
             c.set('namespace', 'default')
@@ -2990,12 +2993,28 @@ describe('Codex Desktop import routes', () => {
             return session
         }
         // Merge order follows message count: canonical, then removable, then refused.
-        const canonical = createDuplicate('canonical', ['canonical 1', 'canonical 2', 'canonical 3'])
+        const canonical = createDuplicate('canonical', ['canonical 1', 'canonical 2', 'canonical 3', 'canonical 4'])
         const removable = createDuplicate('removable', ['removable 1', 'removable 2'])
         const refused = createDuplicate('refused', ['refused 1'], {
             codexResumePending: { machineId: 'machine', nativeSessionId: 'native-refused' }
         })
-        store.sessionJobs.upsert(refused.id, 'import', { label: 'import', status: 'running', remaining: 5 })
+        const dismissedAt = Date.now() - 60_000
+        const addBlockedFooter = (sessionId: string, note: string, at: number) => {
+            const message = 'Stuck.\n\nAGENT_NOTIFY_SUMMARY '
+                + JSON.stringify({ version: 1, status: 'blocked', summary: note })
+            store.messages.addImportedMessage(sessionId, codexAgentMessage(message, note), note, at)
+        }
+        addBlockedFooter(removable.id, 'already handled', dismissedAt)
+        store.sessions.setSessionBlockedAck(removable.id, {
+            at: dismissedAt,
+            reason: 'handled elsewhere',
+            keys: [notifyBlockerKey(dismissedAt)]
+        }, 'default')
+        addBlockedFooter(refused.id, 'still needs attention', dismissedAt + 1_000)
+        const refusedJobResult = store.sessionJobs.upsert(refused.id, 'import', {
+            label: 'import', status: 'running', remaining: 5
+        })
+        expect(refusedJobResult.outcome).toBe('upserted')
 
         const events: SyncEvent[] = []
         const engine = new SyncEngine(store, {} as never, new RpcRegistry(), {
@@ -3004,6 +3023,9 @@ describe('Codex Desktop import routes', () => {
         app.route('/api', createCodexDesktopRoutes({ store, getSyncEngine: () => engine }))
 
         try {
+            const refusedBefore = store.sessions.getSessionByNamespace(refused.id, 'default')
+            const refusedMessages = store.messages.getAllMessages(refused.id)
+            const refusedJob = store.sessionJobs.getPrimaryRunning(refused.id)
             events.length = 0
             const response = await app.request('/api/codex/merge-duplicate-sessions', {
                 method: 'POST',
@@ -3013,17 +3035,27 @@ describe('Codex Desktop import routes', () => {
 
             const body = await response.json() as { success: false; error: string }
             expect(body.success).toBe(false)
-            expect(body.error).toMatch(/resume startup is unconfirmed/i)
+            expect(body.error).toBe('Codex resume startup is unconfirmed; archive to confirm termination before deleting')
             expect(store.sessions.getSessionByNamespace(removable.id, 'default')).toBeNull()
-            expect(store.sessions.getSessionByNamespace(refused.id, 'default')).not.toBeNull()
-            // Nothing from the refused source moved into the canonical session.
-            expect(store.messages.getAllMessages(canonical.id)).toHaveLength(5)
-            expect(store.messages.getAllMessages(refused.id)).toHaveLength(1)
-            expect(store.sessionJobs.getPrimaryRunning(refused.id)?.key).toBe('import')
+            expect(store.sessions.getSessionByNamespace(refused.id, 'default')).toEqual(refusedBefore)
+            expect(store.messages.getAllMessages(refused.id)).toEqual(refusedMessages)
+            expect(store.sessionJobs.getPrimaryRunning(refused.id)).toEqual(refusedJob)
+            expect(store.sessionJobs.list(canonical.id)).toEqual([])
+            expect(store.messages.getAllMessages(canonical.id).map(({ localId }) => localId)).toEqual([
+                'canonical-0', 'canonical-1', 'canonical-2', 'canonical-3',
+                'removable-0', 'removable-1', 'already handled'
+            ])
             // The completed source is still announced to connected clients.
             expect(events.filter((event) => (
                 event.type === 'message-received' && event.sessionId === canonical.id
-            ))).toHaveLength(2)
+            ))).toHaveLength(3)
+
+            const merged = store.sessions.getSessionByNamespace(canonical.id, 'default')
+            expect(merged?.lastNotifyStatus).toBe('blocked')
+            expect(merged?.lastNotifyNote).toBe('already handled')
+            expect(merged?.lastNotifyAt).toBe(dismissedAt)
+            expect(merged?.blockedAckKeys).toEqual([notifyBlockerKey(dismissedAt)])
+            expect(merged?.blockedAckReason).toBe('handled elsewhere')
         } finally {
             engine.stop()
             store.close()
