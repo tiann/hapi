@@ -937,9 +937,12 @@ function refreshTrimmedHistory(
     requestBaseline: Map<string, DecryptedMessage>
 ): InternalState {
     const held = new Map(previous.messages.map((message) => [message.id, message]))
+    const unchanged = (id: string) => held.get(id) === requestBaseline.get(id)
     const refreshed = incoming.filter((message) => (
         (held.has(message.id) || isQueuedForInvocation(message))
-        && held.get(message.id) === requestBaseline.get(message.id)
+        && unchanged(message.id)
+        // Until the hub returns it, a prompt sent from here has its local id.
+        && (message.localId === null || unchanged(message.localId))
     ))
     return buildState(previous, {
         messages: withoutRowsBehindGap(previous, mergeMessages(previous.messages, refreshed)),

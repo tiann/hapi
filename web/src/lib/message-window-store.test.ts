@@ -4300,6 +4300,26 @@ describe('gap recovery', () => {
             expect(shownIds(id)).toEqual([...idsOf(rows(383, 980)), 'next-prompt'])
         })
 
+        it('does not queue a consumed prompt again when the check returns its stored row', async () => {
+            const id = sessionId('gap-reader-stale-own-prompt')
+            const hub = createHub(rows(1, 1_000))
+            await readBackUntilNewMessageTrims(hub, id)
+            appendOptimisticMessage(id, makeUserMessage({
+                id: 'sent-prompt', localId: 'sent-prompt', createdAt: 10_010, invokedAt: null, status: 'queued'
+            }))
+            const held = shownIds(id)
+            hub.messages.push(prompt)
+            const beforeConsumption = await hub.getMessages(id, { limit: 200 })
+            const check = deferred<MessagesResponse>()
+            hub.getMessages.mockImplementationOnce(() => check.promise)
+            const recovering = recoverWindowAfterGapResume(hub.api, id)
+            markMessagesConsumed(id, ['sent-prompt'], 10_040)
+            check.resolve(beforeConsumption)
+            await recovering
+
+            expect(shownIds(id)).toEqual(held.slice(0, -1))
+        })
+
         it('does not bring back rows that a trimmed window dropped as superseded', async () => {
             const id = sessionId('gap-reader-superseded')
             const hub = createHub(rows(1, 1_000))
