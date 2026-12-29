@@ -24,6 +24,7 @@ import {
     loadMessageContext,
     markMessagesConsumed,
     reconcileQueuedLocalIds,
+    removeCancelledMessage,
     removeOptimisticMessage,
     rewindMessageWindow,
     setMessageWindowTargetLock,
@@ -3937,6 +3938,10 @@ describe('a session stream that connects while a sync is running', () => {
                 ingestIncomingMessages(id, [changed])
             },
             hold: () => { holding = true },
+            answerFirstPage: async () => {
+                held.shift()?.()
+                await vi.waitFor(() => expect(asked.at(-1)).toMatch(/^after/))
+            },
             answerCatchUp: async () => {
                 held.shift()?.()
                 await vi.waitFor(() => expect(asked.at(-1)).toBe('latest'))
@@ -3952,8 +3957,8 @@ describe('a session stream that connects while a sync is running', () => {
             setOffline: (value: boolean) => { offline = value },
             startNewEpoch: () => { rewriteEpoch = ++epoch },
             storeLate: () => { epoch += 1 },
-            cancelNewest: (id: string) => {
-                removeOptimisticMessage(id, rows.pop()!.id)
+            cancelNewest: (id: string, by: 'id' | 'localId' = 'id') => {
+                removeCancelledMessage(id, rows.pop()![by]!)
                 rewriteEpoch = ++epoch
             },
             deleteAll: () => {
@@ -4082,6 +4087,38 @@ describe('a session stream that connects while a sync is running', () => {
         expect(shownSeqs(id)).toEqual(seqs(52, 251))
     })
 
+    it.each(['loaded', 'new'])('does not bring back a %s prompt that is cancelled while the pages in between are on their way', async (prompt) => {
+        const { id, hub } = await openChat(`cancelled-before-the-last-page-${prompt}`)
+        hub.hold()
+        const recovery = recoverWindowAfterGapResume(hub.api, id)
+        hub.push(id, 250)
+        if (prompt === 'loaded') hub.push(id, 1, { localId: 'prompt', invokedAt: null })
+        else hub.store(1, { localId: 'prompt', invokedAt: null })
+        await hub.answerCatchUp()
+        await hub.answerLatest()
+        hub.cancelNewest(id)
+        hub.release()
+        await recovery
+
+        expect(hub.asked).toEqual(['latest', 'after 1', 'latest', 'before 53'])
+        expect(shownSeqs(id)).toEqual(seqs(1, 251))
+    })
+
+    it.each(['first page', 'catch-up', 'reset'])('does not bring back a prompt that is cancelled while the %s is on its way', async (running) => {
+        const id = sessionId(`cancelled-before-the-${running}`)
+        const hub = startHub()
+        if (running !== 'first page') await syncTailMessages(hub.api, id)
+        if (running === 'reset') hub.startNewEpoch()
+        hub.store(1, { localId: 'prompt', invokedAt: null })
+        hub.hold()
+        const sync = syncTailMessages(hub.api, id)
+        hub.cancelNewest(id, 'localId')
+        hub.release()
+        await sync
+
+        expect(shownSeqs(id)).toEqual([1])
+    })
+
     it('keeps the history when a message was stored late before the pages in between were read', async () => {
         const { id, hub } = await openChat('late-row-during-recovery')
         hub.hold()
@@ -4147,6 +4184,21 @@ describe('a session stream that connects while a sync is running', () => {
         await connected
 
         expect(shownSeqs(id)).toEqual(seqs(1, 251))
+    })
+
+    it('does not read on when the latest page holds the whole history', async () => {
+        const id = sessionId('first-message-during-recovery')
+        const hub = startHub(0)
+        hub.hold()
+        void syncTailMessages(hub.api, id)
+        const connected = recoverWindowAfterSessionSseConnect(hub.api, id)
+        await hub.answerFirstPage()
+        hub.push(id)
+        hub.release()
+        await connected
+
+        expect(hub.asked).toEqual(['latest', 'after 1', 'latest'])
+        expect(shownSeqs(id)).toEqual([1])
     })
 
     it('finds the first message after everything was deleted', async () => {

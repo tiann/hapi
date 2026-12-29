@@ -137,6 +137,7 @@ type TailSyncController = {
     runningPrefersLatest: boolean
     runningPendingRecovery: boolean
     recoverAgain: boolean
+    cancelledIds: Set<string>
 }
 
 const states = new Map<string, InternalState>()
@@ -902,12 +903,18 @@ function isRewritten(epoch: number | null, page: MessagesResponse['page']): bool
     return epoch !== null && (epoch < (page.rewriteEpoch ?? page.epoch) || epoch > page.epoch)
 }
 
+/** A prompt can be cancelled after the hub has read the page that holds it. */
+function withoutCancelled(messages: DecryptedMessage[], cancelledIds: ReadonlySet<string>): DecryptedMessage[] {
+    return messages.filter(({ id, localId }) => !cancelledIds.has(id) && !cancelledIds.has(localId ?? ''))
+}
+
 function applyLatestResponse(
     previous: InternalState,
     response: MessagesResponse,
     options: {
         replaceServerRows: boolean
         requestBaseline: Map<string, DecryptedMessage>
+        cancelledIds: ReadonlySet<string>
         trimLimit?: number
     }
 ): InternalState {
@@ -916,7 +923,7 @@ function applyLatestResponse(
             .filter((message) => message.queueDismissed)
             .map((message) => message.id)
     )
-    const retainedResponseMessages = response.messages
+    const retainedResponseMessages = withoutCancelled(response.messages, options.cancelledIds)
         .filter(shouldRetainWindowMessage)
         .map((message) => (
             dismissedIds.has(message.id)
@@ -1082,7 +1089,7 @@ async function fetchLatestBackTo(
 ): Promise<MessagesResponse> {
     let { messages, page } = await api.getMessages(sessionId, { limit: PAGE_SIZE })
     let before = pagePosition(page.nextBeforeAt, page.nextBeforeSeq)
-    while (before && comparePosition(before, end) > 0 && isCurrentTailSync(sessionId, generation)) {
+    while (page.hasMore && before && comparePosition(before, end) > 0 && isCurrentTailSync(sessionId, generation)) {
         const older = await api.getMessages(sessionId, { beforeAt: before.at, beforeSeq: before.seq, limit: PAGE_SIZE })
         // The newer pages can still hold rows that are gone by now. A page of
         // the rewritten history replaces the window, so nothing needs filling.
@@ -1103,7 +1110,8 @@ async function fetchLatestBackTo(
 const HISTORY_START: MessagePosition = { at: 0, seq: 1 }
 
 async function runTailSync(sessionId: string, controller: TailSyncController): Promise<void> {
-    const { api } = controller
+    const { api, cancelledIds } = controller
+    cancelledIds.clear()
     const generation = beginTailSync(sessionId)
     try {
         const initial = getState(sessionId)
@@ -1171,7 +1179,8 @@ async function runTailSync(sessionId: string, controller: TailSyncController): P
                         || response.page.reset
                         || (initial.epoch !== null && response.page.epoch !== initial.epoch)
                         || (preferLatestOnActivation && !pendingGapRecovery),
-                    requestBaseline
+                    requestBaseline,
+                    cancelledIds
                 })
                 if (!context) {
                     return buildState(next, { preferLatestOnActivation: false, ...recoveryAfterRun() })
@@ -1209,7 +1218,8 @@ async function runTailSync(sessionId: string, controller: TailSyncController): P
                     if (previous.syncGeneration !== generation) return previous
                     return applyLatestResponse(previous, response, {
                         replaceServerRows: true,
-                        requestBaseline
+                        requestBaseline,
+                        cancelledIds
                     })
                 })
                 catchUpReset = true
@@ -1227,7 +1237,8 @@ async function runTailSync(sessionId: string, controller: TailSyncController): P
                 if (previous.syncGeneration !== generation) return previous
                 const held = new Map(previous.messages.map((message) => [message.id, message]))
                 // Rows that a live update changed since the request are newer.
-                const rows = response.messages.filter(({ id }) => held.get(id) === requestBaseline.get(id))
+                const rows = withoutCancelled(response.messages, cancelledIds)
+                    .filter(({ id }) => held.get(id) === requestBaseline.get(id))
                 const merged = mergeIntoWindow(previous, rows, {
                     advanceTailRevision: true
                 })
@@ -1307,6 +1318,7 @@ async function runTailSync(sessionId: string, controller: TailSyncController): P
                         replaceServerRows: response.page.reset
                             || (previous.epoch !== null && response.page.epoch !== previous.epoch),
                         requestBaseline,
+                        cancelledIds,
                         trimLimit
                     })
                     // The activation flag is consumed here — the upsert
@@ -1534,7 +1546,8 @@ export function syncTailMessages(
             trailingRequested: false,
             runningPrefersLatest: false,
             runningPendingRecovery: false,
-            recoverAgain: false
+            recoverAgain: false,
+            cancelledIds: new Set()
         }
         tailSyncControllers.set(sessionId, controller)
     }
@@ -2298,6 +2311,13 @@ export function removeOptimisticMessage(sessionId: string, localId: string): voi
             ? previous
             : buildState(previous, { messages })
     }, true)
+}
+
+/** Remove a prompt that the hub has deleted, also from the answers that a running
+ *  sync is still waiting for. */
+export function removeCancelledMessage(sessionId: string, messageId: string): void {
+    tailSyncControllers.get(sessionId)?.cancelledIds.add(messageId)
+    removeOptimisticMessage(sessionId, messageId)
 }
 
 export function markMessagesIndeterminate(sessionId: string, localIds: string[]): void {

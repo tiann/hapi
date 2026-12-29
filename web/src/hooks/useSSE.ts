@@ -32,7 +32,7 @@ import { latestOnlineMachine, machineListReadCount, observeMachineUpdate } from 
 import { observeSessionMembership } from '@/lib/sessionListRead'
 import { queryKeys } from '@/lib/query-keys'
 import { applyAgyCatalogAnnouncement } from '@/lib/agyCatalogAnnouncement'
-import { clearMessageWindow, getMessageWindowState, ingestIncomingMessages, markMessagesConsumed, markMessagesIndeterminate, markMessagesDispatching, markMessagesRequeued, removeOptimisticMessage, updateMessageStatus } from '@/lib/message-window-store'
+import { clearMessageWindow, getMessageWindowState, ingestIncomingMessages, markMessagesConsumed, markMessagesIndeterminate, markMessagesDispatching, markMessagesRequeued, removeCancelledMessage, updateMessageStatus } from '@/lib/message-window-store'
 import {
     applySessionDetailPatch,
     isNewerVersionedPatch,
@@ -938,7 +938,7 @@ export function useSSE(options: {
                     markMessagesRequeued(event.sessionId, event.localIds)
                 }
                 if (event.type === 'message-cancelled') {
-                    removeOptimisticMessage(event.sessionId, event.messageId)
+                    removeCancelledMessage(event.sessionId, event.messageId)
                 }
                 onEventRef.current(event)
                 return
@@ -961,7 +961,7 @@ export function useSSE(options: {
             if (event.type === 'message-cancelled') {
                 // Remove the cancelled message from the store. If the local
                 // optimistic removal already cleared it, this is a no-op.
-                removeOptimisticMessage(event.sessionId, event.messageId)
+                removeCancelledMessage(event.sessionId, event.messageId)
             }
 
             if (event.type === 'message-received') {

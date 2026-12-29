@@ -5,8 +5,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ApiClient } from '@/api/client'
 import { useMachines } from '@/hooks/queries/useMachines'
 import { useSessions } from '@/hooks/queries/useSessions'
-import type { AgentState, Session, SessionsResponse, SessionSummary } from '@/types/api'
+import type { AgentState, MessagesResponse, Session, SessionsResponse, SessionSummary } from '@/types/api'
 import { CodexQuestionSubmissionProvider, getCodexQuestionSubmission, useCodexQuestionSubmission, type CodexQuestionSubmission } from '@/components/ToolCard/CodexQuestionSubmission'
+import { getMessageWindowState, syncTailMessages } from '@/lib/message-window-store'
 import { createQueryClient } from '@/lib/query-client'
 import { readSessionWithLiveUpdates } from '@/lib/sessionDetailRead'
 import { queryKeys } from '@/lib/query-keys'
@@ -206,6 +207,24 @@ describe('useSSE connection liveness (mobile suspend/resume)', () => {
             await pending
         })
         expect(ids()).toEqual(present ? ['child'] : [])
+    })
+
+    it.each(['global', 'full'] as const)('keeps out a prompt that the %s stream cancels while a sync is running', async (scope) => {
+        const sessionId = `cancelled-on-the-${scope}-stream`
+        renderUseSSE({ scope })
+        const source = FakeEventSource.instances[0]!
+        source.simulateOpen()
+        const prompt = { id: 'prompt', seq: 1, localId: 'local', content: { role: 'user', content: { type: 'text', text: 'Hi' } }, createdAt: 1, invokedAt: null }
+        const page = { direction: 'latest', limit: 20, epoch: 1, reset: false, hasMore: false, nextBeforeAt: 1, nextBeforeSeq: 1, nextAfterAt: null, nextAfterSeq: null, snapshotHeadAt: 1, snapshotHeadSeq: 1 } as const
+        let answer!: (response: MessagesResponse) => void
+        const getMessages = () => new Promise<MessagesResponse>(resolve => { answer = resolve })
+        const sync = syncTailMessages({ getMessages } as unknown as ApiClient, sessionId)
+
+        source.simulateMessage({ type: 'message-cancelled', sessionId, messageId: prompt.id })
+        answer({ messages: [prompt], page })
+        await sync
+
+        expect(getMessageWindowState(sessionId)).toMatchObject({ epoch: 1, messages: [] })
     })
 
     it('reconnects on visibility resume when a heartbeat interval was missed', () => {
