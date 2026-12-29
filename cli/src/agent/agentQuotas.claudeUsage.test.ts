@@ -10,6 +10,8 @@ vi.mock('node:child_process', async (importOriginal) => {
     return { ...actual, spawn: spawnMock }
 })
 
+import type { SDKMessage } from '@/claude/sdk'
+import { SDKToLogConverter } from '@/claude/utils/sdkToLogConverter'
 import * as agentAvailability from './agentAvailability'
 import { _resetAgentQuotasCacheForTests, probeClaudeQuota, recordClaudeRateLimitEvent } from './agentQuotas'
 
@@ -22,6 +24,7 @@ describe('Claude usage reads', () => {
     let home: string
     let usage: Record<string, { utilization: number; resets_at: string | null } | null> | null
     let usageReads: number
+    let beforeAnswer: ((claude: EventEmitter) => void) | null
     let fiveHourReset: number
     let weekReset: number
 
@@ -35,32 +38,38 @@ describe('Claude usage reads', () => {
         weekReset = Date.now() + 72 * HOUR_MS
         usage = { five_hour: answer(12, fiveHourReset), seven_day: answer(40, weekReset) }
         usageReads = 0
+        beforeAnswer = null
         vi.spyOn(agentAvailability, 'getAgentAvailability').mockImplementation((agent) => ({ agent, available: true }))
         spawnMock.mockReset().mockImplementation(fakeClaude)
     })
 
     afterEach(() => {
         vi.useRealTimers()
+        vi.unstubAllEnvs()
         vi.restoreAllMocks()
         rmSync(home, { recursive: true, force: true })
     })
 
     function fakeClaude() {
         const stdout = new EventEmitter()
-        const respond = (line: string) => {
-            const { request_id, request } = JSON.parse(line)
-            if (request.subtype === 'get_usage') usageReads += 1
+        const respond = ({ request_id, request }: { request_id: string; request: { subtype: string } }) => {
             const response = {
                 initialize: { account: { email: EMAIL, subscriptionType: 'Claude Max' } },
                 get_status: { sections: [{ rows: [{ label: 'Email', value: EMAIL }] }] },
                 get_usage: { rate_limits: usage }
-            }[request.subtype as string]
+            }[request.subtype]
             stdout.emit('data', `${JSON.stringify({ type: 'control_response', response: { request_id, response } })}\n`)
         }
         const stdin = Object.assign(new EventEmitter(), {
-            write: (input: string) => queueMicrotask(() => input.trim().split('\n').forEach(respond))
+            write: (input: string) => queueMicrotask(() => {
+                const requests = input.trim().split('\n').map((line) => JSON.parse(line))
+                if (requests.some(({ request }) => request.subtype === 'get_usage')) usageReads += 1
+                beforeAnswer?.(claude)
+                requests.forEach(respond)
+            })
         })
-        return Object.assign(new EventEmitter(), { stdin, stdout, stderr: new EventEmitter() })
+        const claude = Object.assign(new EventEmitter(), { stdin, stdout, stderr: new EventEmitter() })
+        return claude
     }
 
     function signIn(organizationUuid: string) {
@@ -76,9 +85,25 @@ describe('Claude usage reads', () => {
         vi.setSystemTime(Date.now() + ms)
     }
 
-    /** A running session reports its windows, in percent. */
-    function report(used: { five_hour?: number; seven_day: number }, topLevel: Record<string, unknown> = {}) {
-        const observed = (percent: number, resetsAt: number) => ({ utilization: percent / 100, resetsAt: resetsAt / 1000 })
+    /** A running session starts a turn. */
+    function startTurn() {
+        vi.stubEnv('HOME', home)
+        for (const name of ['CLAUDE_CONFIG_DIR', 'CLAUDE_CODE_OAUTH_TOKEN', 'ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_API_KEY']) {
+            vi.stubEnv(name, '')
+        }
+        const converter = new SDKToLogConverter({ sessionId: 'session', cwd: home })
+        converter.convert({ type: 'system', subtype: 'init', session_id: 'session' } as SDKMessage)
+    }
+
+    /** It reports its windows, in percent. Those of another account reset at another time. */
+    function report(
+        used: { five_hour?: number; seven_day: number },
+        { resetShift = 0, ...topLevel }: { resetShift?: number; [key: string]: unknown } = {}
+    ) {
+        const observed = (percent: number, resetsAt: number) => ({
+            utilization: percent / 100,
+            resetsAt: (resetsAt + resetShift) / 1000
+        })
         recordClaudeRateLimitEvent({
             status: 'allowed',
             unifiedWindows: {
@@ -117,6 +142,12 @@ describe('Claude usage reads', () => {
         expect((await poll()).asked).toBe(true)
     })
 
+    it('does not ask after a runner restart while the events are recent', async () => {
+        report({ five_hour: 13, seven_day: 41 })
+        _resetAgentQuotasCacheForTests()
+        expect(await poll()).toEqual({ asked: false, used: { five_hour: 13, seven_day: 41 } })
+    })
+
     it('asks right after a window has reset, but not again when that fails', async () => {
         fiveHourReset = Date.now() + 5 * MINUTE_MS
         usage = { five_hour: answer(90, fiveHourReset), seven_day: answer(40, weekReset) }
@@ -131,11 +162,23 @@ describe('Claude usage reads', () => {
         expect(await poll()).toEqual({ asked: true, used: { five_hour: 0, seven_day: 41 } })
     })
 
+    it('waits after a failed read as well', async () => {
+        await poll()
+        pass(15 * MINUTE_MS)
+        beforeAnswer = (claude) => claude.emit('close', 1)
+        expect(await poll()).toEqual({ asked: true, used: { five_hour: 12, seven_day: 40 } })
+        beforeAnswer = null
+        pass(14 * MINUTE_MS)
+        expect(await poll()).toEqual({ asked: false, used: { five_hour: 12, seven_day: 40 } })
+        pass(MINUTE_MS)
+        expect((await poll()).asked).toBe(true)
+    })
+
     it('does not wait for a window the plan lacks', async () => {
         report({ five_hour: 99, seven_day: 39 })
         pass(MINUTE_MS)
         usage = { five_hour: null, seven_day: answer(40, weekReset) }
-        expect(await poll()).toEqual({ asked: true, used: { seven_day: 40 } })
+        expect(await poll(true)).toEqual({ asked: true, used: { seven_day: 40 } })
 
         pass(20 * MINUTE_MS)
         // The warning is from an account that has the window, used earlier in the session.
@@ -154,5 +197,52 @@ describe('Claude usage reads', () => {
 
         signIn('org-1')
         expect(await poll()).toEqual({ asked: false, used: { five_hour: 13, seven_day: 41 } })
+    })
+
+    it('asks again when the login changes during a read', async () => {
+        const firstUsage = usage
+        beforeAnswer = () => {
+            beforeAnswer = null
+            signIn('org-2')
+            usage = { five_hour: answer(50, fiveHourReset + HOUR_MS), seven_day: answer(60, weekReset + HOUR_MS) }
+        }
+        expect(await poll()).toEqual({ asked: true, used: { five_hour: 50, seven_day: 60 } })
+
+        signIn('org-1')
+        usage = firstUsage
+        expect(await poll()).toEqual({ asked: true, used: { five_hour: 12, seven_day: 40 } })
+    })
+
+    it('ignores a first response that can be from before a login change', async () => {
+        startTurn()
+        signIn('org-2')
+        report({ five_hour: 82, seven_day: 41 })
+        usage = { five_hour: answer(5, fiveHourReset + HOUR_MS), seven_day: answer(60, weekReset + HOUR_MS) }
+        expect(await poll()).toEqual({ asked: true, used: { five_hour: 5, seven_day: 60 } })
+
+        pass(9 * MINUTE_MS)
+        report({ five_hour: 6, seven_day: 60 }, { resetShift: HOUR_MS })
+        expect(await poll()).toEqual({ asked: false, used: { five_hour: 5, seven_day: 60 } })
+        // By now Claude has given up on every request from before.
+        pass(MINUTE_MS)
+        report({ five_hour: 7, seven_day: 61 }, { resetShift: HOUR_MS })
+        expect(await poll()).toEqual({ asked: false, used: { five_hour: 7, seven_day: 61 } })
+    })
+
+    it('tells the responses of two logins apart by their reset times', async () => {
+        report({ five_hour: 82, seven_day: 41 })
+        signIn('org-2')
+        report({ five_hour: 83, seven_day: 41 })
+        usage = { five_hour: answer(5, fiveHourReset + HOUR_MS), seven_day: answer(60, weekReset + HOUR_MS) }
+        expect(await poll()).toEqual({ asked: true, used: { five_hour: 5, seven_day: 60 } })
+        pass(MINUTE_MS)
+        report({ five_hour: 6, seven_day: 60 }, { resetShift: HOUR_MS })
+        expect(await poll()).toEqual({ asked: false, used: { five_hour: 6, seven_day: 60 } })
+
+        // Now both earlier logins can still get responses.
+        signIn('org-3')
+        report({ five_hour: 84, seven_day: 41 })
+        usage = { five_hour: answer(20, fiveHourReset + 2 * HOUR_MS), seven_day: answer(30, weekReset + 2 * HOUR_MS) }
+        expect(await poll()).toEqual({ asked: true, used: { five_hour: 20, seven_day: 30 } })
     })
 })

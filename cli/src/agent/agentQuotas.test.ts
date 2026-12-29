@@ -814,7 +814,7 @@ process.exit(2)
             })
             expect(switchedRes.status).toBe(0)
 
-            for (const [email, usedPercent] of [['userB@example.com', 10], ['userA@example.com', 75]] as const) {
+            for (const [email, usedPercent] of [['userB@example.com', 10], ['userA@example.com', 70]] as const) {
                 _setClaudeStatusProbeForTests(async () => ({
                     account: { email, subscriptionType: 'Claude Pro' },
                     statusRows: new Map([['Email', email]])

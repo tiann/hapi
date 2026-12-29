@@ -6,7 +6,7 @@
 import { randomUUID } from 'node:crypto'
 import { execSync } from 'node:child_process'
 import { join } from 'node:path'
-import { normalizeClaudeAccountKey, recordClaudeRateLimitEvent } from '@/agent/agentQuotas'
+import { normalizeClaudeAccountKey, noteClaudeLogin, recordClaudeRateLimitEvent } from '@/agent/agentQuotas'
 import type {
     SDKMessage,
     SDKUserMessage,
@@ -520,6 +520,7 @@ export class SDKToLogConverter {
                     if (initEmail) {
                         this.updateAccountIdentity(initEmail)
                     }
+                    noteClaudeLogin(process.env, this.accountIdentity)
                 }
 
                 // Capture the resolved model name on init. The remote launcher re-emits
