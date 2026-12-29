@@ -16,7 +16,7 @@ import { runtimePath } from '@/projectPath'
 import { getInvokedCwd } from '@/utils/invokedCwd'
 import { getProcessStartMarker } from '@/utils/process'
 import { discoverGitCommonDir, readWorktreeEnv } from '@/utils/worktreeEnv'
-import { getArchivedFork, getNativeIdFields } from '@hapi/protocol'
+import { getArchivedFork, getNativeIdFields, isKnownFlavor } from '@hapi/protocol'
 import { CURRENT_MACHINE_CAPABILITIES } from '@hapi/protocol/runnerCapabilities'
 import { exportHapiSessionEnv } from '@/agent/hapiSessionEnv'
 import packageJson from '../../package.json'
@@ -533,6 +533,15 @@ export async function bootstrapExistingSession(options: {
     })
 
     const sessionInfo = await api.getSession(options.sessionId)
+    // Reopening under another agent would rewrite the stored flavor and send new
+    // turns to that agent's transcript. Treat a missing or unknown flavor as
+    // unowned, so those rows can still be reopened.
+    const storedFlavor = sessionInfo.metadata?.flavor
+    if (isKnownFlavor(storedFlavor) && storedFlavor !== options.flavor) {
+        throw new Error(
+            `HAPI session ${options.sessionId} belongs to ${storedFlavor}; refuse to reopen it as ${options.flavor}`
+        )
+    }
     if (sessionInfo.metadata?.codexRuntime?.kind === 'attached') {
         if (options.metadataOverrides?.codexRuntime?.kind !== 'attached') {
             throw new Error('Externally attached Codex sessions require hapi attach, not an owned cold resume')
