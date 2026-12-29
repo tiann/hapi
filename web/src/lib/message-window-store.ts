@@ -1219,10 +1219,14 @@ async function runTailSync(api: ApiClient, sessionId: string, resumeFrom?: Messa
 
             if (returnedFromTrimmedHistory(getState(sessionId))) return await runTailSync(api, sessionId)
 
-            if (response.page.epoch !== epoch && keepsReadRows(getState(sessionId), response.page)) {
+            if (epoch === null) {
+                // Starting over sends the window's epoch, so the hub resets it.
+                if (isRewritten(getState(sessionId).epoch, response.page)) return await runTailSync(api, sessionId)
+            } else if (response.page.epoch !== epoch && keepsReadRows(getState(sessionId), response.page)) {
                 // The hub resets for rows that were only stored late as well.
                 // The cursor still holds, and the latest page has those rows.
-                epoch = response.page.epoch
+                // Without an epoch, the next late row causes no other reset.
+                epoch = null
                 needsLatestPage = true
                 continue
             }
@@ -1248,7 +1252,7 @@ async function runTailSync(api: ApiClient, sessionId: string, resumeFrom?: Messa
 
             updateState(sessionId, (previous) => {
                 if (previous.syncGeneration !== generation) return previous
-                // The epoch stays, although a repeated request has a newer one:
+                // The epoch stays, although a repeated request can have a newer one:
                 // only the older one lets the tail find late rows this window lacks.
                 const merged = mergeIntoWindow(previous, response.messages, {
                     advanceTailRevision: true
