@@ -1084,6 +1084,9 @@ async function fetchLatestBackTo(
     let before = pagePosition(page.nextBeforeAt, page.nextBeforeSeq)
     while (before && comparePosition(before, end) > 0 && isCurrentTailSync(sessionId, generation)) {
         const older = await api.getMessages(sessionId, { beforeAt: before.at, beforeSeq: before.seq, limit: PAGE_SIZE })
+        // The newer pages can still hold rows that are gone by now. A page of
+        // the rewritten history replaces the window, so nothing needs filling.
+        if (isRewritten(page.epoch, older.page)) return api.getMessages(sessionId, { limit: PAGE_SIZE })
         const { hasMore, nextBeforeAt, nextBeforeSeq } = older.page
         const next = pagePosition(nextBeforeAt, nextBeforeSeq)
         if (next && comparePosition(next, before) >= 0) {

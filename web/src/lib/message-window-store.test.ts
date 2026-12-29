@@ -152,6 +152,7 @@ function latestResponse(
     options: {
         limit?: number
         epoch?: number
+        rewriteEpoch?: number
         hasMore?: boolean
         reset?: boolean
         nextBeforeAt?: number | null
@@ -170,6 +171,7 @@ function latestResponse(
             direction: 'latest',
             limit: options.limit ?? 200,
             epoch: options.epoch ?? 0,
+            rewriteEpoch: options.rewriteEpoch,
             reset: options.reset ?? false,
             nextBeforeAt: options.nextBeforeAt ?? null,
             nextBeforeSeq: options.nextBeforeSeq ?? null,
@@ -3886,6 +3888,7 @@ describe('a session stream that connects while a sync is running', () => {
         let holding = false
         let offline = false
         let epoch = 1
+        let rewriteEpoch = 1
         let beforeAnswer = () => {}
         const api = createApi(async (_sessionId, query) => {
             beforeAnswer()
@@ -3894,7 +3897,7 @@ describe('a session stream that connects while a sync is running', () => {
             const limit = query.limit ?? 200
             const after = query.epoch === epoch && query.afterAt != null ? query.afterAt / 100 : null
             const until = query.untilSeq ?? rows.length
-            const head = { epoch, snapshotHeadAt: until * 100, snapshotHeadSeq: until }
+            const head = { epoch, rewriteEpoch, snapshotHeadAt: until * 100, snapshotHeadSeq: until }
             let answer: MessagesResponse
             if (after !== null) {
                 const page = rows.slice(after, until).slice(0, limit)
@@ -3904,7 +3907,7 @@ describe('a session stream that connects while a sync is running', () => {
                 const page = rows.slice(0, (query.beforeSeq ?? rows.length + 1) - 1).slice(-limit)
                 const oldest = page[0]?.seq ?? null
                 answer = latestResponse(page, {
-                    ...(rows.length > 0 ? head : { epoch, snapshotHeadAt: null, snapshotHeadSeq: null }),
+                    ...(rows.length > 0 ? head : { epoch, rewriteEpoch, snapshotHeadAt: null, snapshotHeadSeq: null }),
                     reset: query.afterSeq != null,
                     nextBeforeAt: oldest && oldest * 100,
                     nextBeforeSeq: oldest,
@@ -3922,7 +3925,9 @@ describe('a session stream that connects while a sync is running', () => {
             api,
             asked,
             store,
-            push: (id: string, count = 1) => store(count).forEach((message) => ingestIncomingMessages(id, [message])),
+            push: (id: string, count = 1, extra: Partial<DecryptedMessage> = {}) => {
+                store(count, extra).forEach((message) => ingestIncomingMessages(id, [message]))
+            },
             pushWithEachRequest: (id: string, count: number) => {
                 beforeAnswer = () => store(count).forEach((message) => ingestIncomingMessages(id, [message]))
             },
@@ -3945,10 +3950,15 @@ describe('a session stream that connects while a sync is running', () => {
                 held.splice(0).forEach((resolve) => resolve())
             },
             setOffline: (value: boolean) => { offline = value },
-            startNewEpoch: () => { epoch += 1 },
+            startNewEpoch: () => { rewriteEpoch = ++epoch },
+            storeLate: () => { epoch += 1 },
+            cancelNewest: (id: string) => {
+                removeOptimisticMessage(id, rows.pop()!.id)
+                rewriteEpoch = ++epoch
+            },
             deleteAll: () => {
                 rows.length = 0
-                epoch += 1
+                rewriteEpoch = ++epoch
             }
         }
     }
@@ -4054,6 +4064,37 @@ describe('a session stream that connects while a sync is running', () => {
         await recovery
 
         expect(hub.asked).toEqual(['latest', 'after 1', 'latest', 'before 252'])
+    })
+
+    it('does not bring back a prompt that was cancelled before the pages in between were read', async () => {
+        const { id, hub } = await openChat('cancelled-during-recovery')
+        hub.hold()
+        const recovery = recoverWindowAfterGapResume(hub.api, id)
+        hub.push(id, 250)
+        hub.push(id, 1, { localId: 'prompt', invokedAt: null })
+        await hub.answerCatchUp()
+        hub.cancelNewest(id)
+        await hub.answerLatest()
+        hub.release()
+        await recovery
+
+        expect(hub.asked).toEqual(['latest', 'after 1', 'latest', 'before 53', 'latest'])
+        expect(shownSeqs(id)).toEqual(seqs(52, 251))
+    })
+
+    it('keeps the history when a message was stored late before the pages in between were read', async () => {
+        const { id, hub } = await openChat('late-row-during-recovery')
+        hub.hold()
+        const recovery = recoverWindowAfterGapResume(hub.api, id)
+        hub.push(id, 250)
+        await hub.answerCatchUp()
+        hub.storeLate()
+        await hub.answerLatest()
+        hub.release()
+        await recovery
+
+        expect(hub.asked).toEqual(['latest', 'after 1', 'latest', 'before 52'])
+        expect(shownSeqs(id)).toEqual(seqs(1, 251))
     })
 
     it('gives up when a page in between leads no further back', async () => {
