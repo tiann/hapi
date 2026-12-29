@@ -202,10 +202,10 @@ export function ToolGroupCard(props: {
         open: ctx.toolGroupOpen?.getOpen(toolIds) ?? null
     })
     const [open, setOpen] = useState(() => manualOpen.current.open ?? props.block.defaultOpen)
-    // Opening an incomplete group asks for the rest of it, once. A group that a
-    // page reopened or trimmed must not load it back: that would evict the
-    // rows the reader is moving to.
-    const wantsOlderHistory = useRef(manualOpen.current.open === null)
+    // Only the reader opening an incomplete group asks for the rest of it. A
+    // group that is open by default, or that a page reopened or trimmed, must
+    // not load it back: that would evict the rows the reader is moving to.
+    const wantsOlderHistory = useRef(false)
     const [selectedToolId, setSelectedToolId] = useState<string | null>(null)
     const [isHydratingHistory, setIsHydratingHistory] = useState(false)
     const [historyExhausted, setHistoryExhausted] = useState(false)
@@ -236,7 +236,7 @@ export function ToolGroupCard(props: {
         if (manualOpen.current.sessionId !== ctx.sessionId) {
             // The provider survives a session switch but its choices do not.
             manualOpen.current = { sessionId: ctx.sessionId, open: ctx.toolGroupOpen?.getOpen(toolIds) ?? null }
-            wantsOlderHistory.current = manualOpen.current.open === null
+            wantsOlderHistory.current = false
             setOpen(manualOpen.current.open ?? props.block.defaultOpen)
         } else if (manualOpen.current.open === null) {
             setOpen(props.block.defaultOpen)
@@ -251,7 +251,7 @@ export function ToolGroupCard(props: {
             return
         }
         if (!props.block.needsOlderHistory) {
-            if (manualOpen.current.open !== null) wantsOlderHistory.current = false
+            wantsOlderHistory.current = false
             hydrationRunRef.current += 1
             setIsHydratingHistory(false)
             setHistoryExhausted(false)

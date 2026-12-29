@@ -204,6 +204,8 @@ const HISTORY_PRELOAD_MARGIN_PX = 200
 // Scrolling can stop a few pixels short of the exact bottom, so a window with
 // newer rows asks for its next page this close to the end.
 const FORWARD_PAGE_TRIGGER_PX = 4
+// Overflow up to this is rounding: the window still cannot be scrolled.
+const SHORT_WINDOW_SLACK_PX = 2
 // A viewport that lands on the end of a trimmed window is parked this far off
 // the bottom. It must stay above the trigger: restoring the position after
 // "Load earlier" would otherwise page forward again on its own.
@@ -1163,6 +1165,11 @@ export function HappyThread(props: {
     const requestForwardPageRef = useRef<() => void>(() => {})
     const onLoadNewerRef = useRef(props.onLoadNewer)
     const loadingNewerRef = useRef(false)
+    // The version of the last window made by an older page that the reader
+    // asked for. While it is still the current one, only a gesture may page
+    // forward from a short window.
+    const olderPageVersionRef = useRef<number | null>(null)
+    const historyVersionRef = useRef(props.historyVersion)
     const searchTargetInputKeyRef = useRef<string | null>(null)
     const searchTargetValidatedRequestKeyRef = useRef<string | null>(null)
     const searchTargetRetryTimerRef = useRef<number | null>(null)
@@ -1207,6 +1214,17 @@ export function HappyThread(props: {
     useLayoutEffect(() => {
         isLoadingMoreRef.current = props.isLoadingMoreMessages
     }, [props.isLoadingMoreMessages])
+
+    useLayoutEffect(() => {
+        historyVersionRef.current = props.historyVersion
+    }, [props.historyVersion])
+
+    // A window shorter than the viewport is at its top and its bottom at once,
+    // so its position does not say which way the reader is going.
+    const isForwardPagingPaused = useCallback((viewport: HTMLElement) => (
+        olderPageVersionRef.current === historyVersionRef.current
+        && viewport.scrollHeight - viewport.clientHeight <= SHORT_WINDOW_SLACK_PX
+    ), [])
 
     useLayoutEffect(() => {
         hasMoreNewerRef.current = props.hasMoreNewerMessages === true
@@ -1257,12 +1275,14 @@ export function HappyThread(props: {
                     if (nextRefusals >= MAX_FORWARD_PAGE_RETRIES) return
                     window.setTimeout(() => {
                         const current = viewportRef.current
-                        if (current && isAtForwardPageTrigger(current)) requestForwardPage(nextRefusals)
+                        if (current && isAtForwardPageTrigger(current) && !isForwardPagingPaused(current)) {
+                            requestForwardPage(nextRefusals)
+                        }
                     }, FORWARD_PAGE_RETRY_DELAY_MS)
                 })
         }
         requestForwardPageRef.current = () => requestForwardPage(0)
-    }, [])
+    }, [isForwardPagingPaused])
 
     // A coalesced context (streamed cards, collapsed tool groups) can render
     // shorter than the viewport. Then scrollTop never moves, no scroll event
@@ -1272,6 +1292,9 @@ export function HappyThread(props: {
     // window with a short context would otherwise measure the previous DOM,
     // return, and never run again because nothing else changes. A resize
     // observer covers late layout shifts for the same reason.
+    //
+    // Not after an older page: that would discard the history the reader just
+    // asked for.
     useEffect(() => {
         if (props.hasMoreNewerMessages !== true) return
         const viewport = viewportRef.current
@@ -1280,7 +1303,8 @@ export function HappyThread(props: {
         let frame = 0
         const check = () => {
             if (props.hasMoreNewerMessages !== true) return
-            if (viewport.scrollHeight - viewport.clientHeight > 2) return
+            if (viewport.scrollHeight - viewport.clientHeight > SHORT_WINDOW_SLACK_PX) return
+            if (isForwardPagingPaused(viewport)) return
             requestForwardPageRef.current()
         }
         const schedule = () => {
@@ -1302,7 +1326,8 @@ export function HappyThread(props: {
         props.hasMoreNewerMessages,
         props.historyVersion,
         props.messagesVersion,
-        appliedHistoryVersion
+        appliedHistoryVersion,
+        isForwardPagingPaused
     ])
     useEffect(() => {
         onLoadMoreRef.current = props.onLoadMore
@@ -1671,7 +1696,7 @@ export function HappyThread(props: {
             // A wrap anchor can reach the end of the viewport without the
             // reader choosing to resume following the latest messages.
             if (consumeCodeWrapScroll(viewport)) {
-                if (intent.isNearBottom) {
+                if (intent.isNearBottom && !isForwardPagingPaused(viewport)) {
                     requestForwardPageRef.current()
                 }
                 return
@@ -1772,7 +1797,7 @@ export function HappyThread(props: {
                 setShowScrollToBottom(true)
                 setAutoScrollMode(false)
                 setAtBottomMode(false)
-                requestForwardPageRef.current()
+                if (!isForwardPagingPaused(viewport)) requestForwardPageRef.current()
                 return
             }
 
@@ -2158,6 +2183,7 @@ export function HappyThread(props: {
             onViewModeChangeRef.current('tail')
         }
         forceScrollTokenRef.current = props.forceScrollToken
+        olderPageVersionRef.current = null
         pendingScrollRef.current = null
         pullToLoadStateRef.current = 'idle'
         setPullToLoadState('idle')
@@ -2732,6 +2758,9 @@ export function HappyThread(props: {
                     // so read the position once more before they are replaced.
                     rebasePendingScroll(pending, viewport)
                     pending.targetHistoryVersion = historyVersion
+                    if (current.source !== 'coverage') {
+                        olderPageVersionRef.current = historyVersion
+                    }
                     historyLoaderRef.current = { ...current, phase: 'awaiting-render' }
                     return true
                 })

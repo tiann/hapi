@@ -2,6 +2,7 @@ import { act, cleanup, fireEvent, render } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import type { ComponentProps, PropsWithChildren, ReactNode } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { restoreCodeWrapScroll } from '@/lib/code-wrap-scroll'
 import { I18nProvider } from '@/lib/i18n-context'
 
 const runtime = vi.hoisted(() => ({
@@ -549,6 +550,65 @@ describe('reading down a window whose newest rows were trimmed', () => {
         // One downward step is enough to continue towards the latest messages.
         thread.scrollTo(1_500)
         expect(thread.onLoadNewer).toHaveBeenCalledTimes(1)
+    })
+
+    it('waits for the reader when loading earlier leaves a window shorter than the viewport', async () => {
+        const settle = () => act(async () => { await vi.advanceTimersByTimeAsync(1_000) })
+        // A long tool run folds into one card, so the loaded rows do not fill the viewport.
+        runtime.rows = rows(8, 10)
+        const thread = renderThread({ outlineOpen: true })
+        const loadEarlier = async (historyVersion: number, nextRows: string[]) => {
+            thread.onLoadMore.mockImplementationOnce(async (onBeforeApply) => {
+                onBeforeApply?.(historyVersion)
+                return { kind: 'applied', historyVersion, hasMore: true, addedRenderableCount: 10 }
+            })
+            await act(async () => {
+                fireEvent.click(thread.getByRole('button', { name: /load earlier/i }))
+                await Promise.resolve()
+            })
+            thread.update({ hasMoreNewerMessages: true }, nextRows)
+            fireEvent.scroll(thread.viewport)
+            await settle()
+        }
+        thread.onLoadMore.mockClear()
+
+        await loadEarlier(1, rows(5, 7))
+        await loadEarlier(2, rows(2, 4))
+        expect(thread.onLoadMore).toHaveBeenCalledTimes(2)
+        // Wrapping code moves the viewport without the reader scrolling.
+        restoreCodeWrapScroll(thread.viewport, 1, -1)
+        fireEvent.scroll(thread.viewport)
+        expect(thread.onLoadNewer).not.toHaveBeenCalled()
+
+        fireEvent.wheel(thread.viewport, { deltaY: 40 })
+        expect(thread.onLoadNewer).toHaveBeenCalledTimes(1)
+        await settle()
+        thread.onLoadNewer.mockClear()
+
+        // The reader is going down again: a page that still does not fill the
+        // viewport asks for the next one without another gesture.
+        thread.update({}, rows(5, 7))
+        await settle()
+        expect(thread.onLoadNewer).toHaveBeenCalled()
+    })
+
+    it('keeps filling a short window forward after an older page the reader did not ask for', async () => {
+        const settle = () => act(async () => { await vi.advanceTimersByTimeAsync(1_000) })
+        const thread = renderThread()
+        thread.onLoadMore.mockClear()
+        thread.onLoadMore.mockImplementation(async (onBeforeApply) => {
+            onBeforeApply?.(2)
+            return { kind: 'applied', historyVersion: 2, hasMore: true, addedRenderableCount: 1 }
+        })
+        // The loaded rows no longer fill the viewport, so both ends are asked for.
+        thread.update({ hasMoreNewerMessages: true }, rows(8, 10))
+        await settle()
+        expect(thread.onLoadMore).toHaveBeenCalledTimes(1)
+        thread.onLoadNewer.mockClear()
+
+        thread.update({}, rows(7, 10))
+        await settle()
+        expect(thread.onLoadNewer).toHaveBeenCalled()
     })
 
     it('pages forward when the reader stops a few pixels short of the bottom', () => {

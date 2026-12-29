@@ -662,6 +662,33 @@ describe('manual tool group open memory', () => {
         expect(loadOlder).toHaveBeenCalledTimes(1)
     })
 
+    it.each([
+        ['remounts it', 'reply-renamed'],
+        ['leaves it in place', 'reply']
+    ])('does not load back what a page trimmed from a default-open group when the page %s', (_, divKey) => {
+        const loadOlder = vi.fn(async () => 'terminal-stop' as const)
+        const group = makeGroup({ defaultOpen: true })
+        const view = render(<GroupCardHarness divKey="reply" block={group} sessionId="session-1" loadOlder={loadOlder} />)
+
+        view.rerender(<GroupCardHarness
+            divKey={divKey}
+            block={makeGroup({
+                defaultOpen: true,
+                tools: [group.tools[1]!],
+                needsOlderHistory: true,
+                historyState: 'needs-older-history'
+            })}
+            sessionId="session-1"
+            loadOlder={loadOlder}
+        />)
+        expect(groupToggleOf(view).getAttribute('aria-expanded')).toBe('true')
+        expect(loadOlder).not.toHaveBeenCalled()
+
+        fireEvent.click(groupToggleOf(view))
+        fireEvent.click(groupToggleOf(view))
+        expect(loadOlder).toHaveBeenCalledTimes(1)
+    })
+
     it('keeps a hand-closed group closed when a page grows it', () => {
         const view = render(<GroupCardHarness divKey="reply" block={makeGroup({ defaultOpen: true })} sessionId="session-1" />)
         expect(groupToggleOf(view).getAttribute('aria-expanded')).toBe('true')
