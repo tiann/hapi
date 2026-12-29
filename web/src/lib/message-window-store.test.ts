@@ -2541,11 +2541,15 @@ describe('paging evicted newer rows back into ordinary history', () => {
         { window: 'full', pages: 3, retry: 'succeeds' },
         { window: 'full', pages: 3, retry: 'fails' },
         { window: 'full', pages: 3, retry: 'fails and another row follows' },
+        { window: 'full', pages: 3, retry: 'succeeds', then: 'a queued prompt' },
+        { window: 'full', pages: 3, retry: 'fails', then: 'a queued prompt' },
         { window: 'trimmed', pages: 7, retry: 'succeeds' },
         { window: 'trimmed', pages: 7, retry: 'fails' },
-        { window: 'trimmed', pages: 7, retry: 'fails and another row follows' }
-    ])('finds a live row that a $window window drops during a reset when the second request $retry', async ({ window, pages, retry }) => {
-        const id = sessionId(`reset-live-row-${window}-${retry}`)
+        { window: 'trimmed', pages: 7, retry: 'fails and another row follows' },
+        { window: 'trimmed', pages: 7, retry: 'succeeds', then: 'a queued prompt' },
+        { window: 'trimmed', pages: 7, retry: 'fails', then: 'a queued prompt' }
+    ])('finds a live row that a $window window drops during a reset when the second request $retry (then: $then)', async ({ window, pages, retry, then }) => {
+        const id = sessionId(`reset-live-row-${window}-${retry}-${then}`)
         const { api, getMessages, server } = await openAndLoadOlder(id, pages)
         setMessageViewMode(id, 'history')
         const page = { hasMore: true, nextBeforeAt: 1_401_000, nextBeforeSeq: 1_401 }
@@ -2554,6 +2558,9 @@ describe('paging evicted newer rows back into ordinary history', () => {
             // The hub answered before the row existed, so this page cannot carry it.
             server.head = TOTAL + 1
             ingestIncomingMessages(id, [row(TOTAL + 1)])
+            if (then) ingestIncomingMessages(id, [makeUserMessage({
+                id: 'later', localId: 'later-local', seq: TOTAL + 50, createdAt: (TOTAL + 50) * 1_000, invokedAt: null, scheduledAt: 9_000_000
+            })])
             return latestResponse(range(1_401, TOTAL), page)
         })
         if (retry !== 'succeeds') getMessages.mockRejectedValueOnce(new Error('offline'))
@@ -2565,7 +2572,9 @@ describe('paging evicted newer rows back into ordinary history', () => {
         }
         if (retry !== 'succeeds') await syncTailMessages(api, id)
 
-        expect(seqs(id).slice(-3)).toEqual(range(server.head - 2, server.head).map((message) => message.seq))
+        const transcript = seqs(id).filter((seq) => seq !== TOTAL + 50)
+        expect(transcript.slice(-3)).toEqual(range(server.head - 2, server.head).map((message) => message.seq))
+        expect(getMessageWindowState(id).isSyncingTail).toBe(false)
     })
 
     it.each(['a cursor sync', 'a gap recovery'])('finds a live row that a full window drops when %s is answered with a reset', async (kind) => {

@@ -120,8 +120,9 @@ type InternalState = MessageWindowState & {
     // reconciliation.
     pendingGapRecovery: boolean
     // Bumped when a tail sync is skipped because a historical target holds the
-    // window, or a row arrives past the gap during a tail sync. A request that
-    // spans a bump cannot report itself caught up.
+    // window, or a tail sync is running while a row arrives past the gap or
+    // leaves the newest end. A request that spans a bump cannot report itself
+    // caught up.
     newerRowsMissed: number
     // Acks for prompts not in the window, keyed by localId. The hub never puts
     // a consumed prompt back in the queue, so they also correct a late response
@@ -1014,7 +1015,8 @@ function mergeIntoWindow(
         contextNewestSeq: clamped?.seq ?? previous.contextNewestSeq,
         hasMoreNewer: clamped !== null
             && head !== null
-            && comparePosition(clamped, head) < 0
+            && comparePosition(clamped, head) < 0,
+        ...(previous.isSyncingTail ? { newerRowsMissed: previous.newerRowsMissed + 1 } : {})
     })
 }
 
@@ -1140,6 +1142,7 @@ function applyLatestResponse(
     options: {
         replaceServerRows: boolean
         requestBaseline: Map<string, DecryptedMessage>
+        newerRowsMissedAtRequestStart: number
         trimLimit?: number
     }
 ): InternalState {
@@ -1177,11 +1180,11 @@ function applyLatestResponse(
     const knownHead = readPosition(previous.newestPositionAt, previous.newestPositionSeq)
     const windowHead = newerPosition(snapshotHead, newestKept)
     // A live row can arrive after the hub answered and be left out of the window
-    // this response replaces. Never move the cursor past it, and keep asking for
-    // the latest page until one carries it.
+    // this response replaces. Keep asking for the latest page until no row was
+    // left out during the request. Positions cannot tell: a queued prompt that
+    // arrived later is kept and hides the missing row.
     const missesLiveRow = options.replaceServerRows
-        && knownHead !== null
-        && (windowHead === null || comparePosition(knownHead, windowHead) > 0)
+        && previous.newerRowsMissed !== options.newerRowsMissedAtRequestStart
     const newest = options.replaceServerRows ? windowHead : newerPosition(windowHead, knownHead)
     const responseOldest = pagePosition(response.page.nextBeforeAt, response.page.nextBeforeSeq)
     const previousOldest = readPosition(previous.oldestPositionAt, previous.oldestPositionSeq)
@@ -1359,6 +1362,7 @@ async function runTailSync(api: ApiClient, sessionId: string): Promise<void> {
             let allowContext = isColdWindow
             const fetchLatest = async (): Promise<boolean> => {
                 const requestBaseline = new Map(getState(sessionId).messages.map((message) => [message.id, message]))
+                const newerRowsMissedAtRequestStart = getState(sessionId).newerRowsMissed
                 const response = await api.getMessages(sessionId, { limit: latestPageSize })
                 if (!isCurrentTailSync(sessionId, generation)) return false
                 const context = allowContext
@@ -1378,7 +1382,8 @@ async function runTailSync(api: ApiClient, sessionId: string): Promise<void> {
                             || response.page.reset
                             || (initial.epoch !== null && response.page.epoch !== initial.epoch)
                             || (preferLatestOnActivation && !pendingGapRecovery),
-                        requestBaseline
+                        requestBaseline,
+                        newerRowsMissedAtRequestStart
                     })
                     if (!context) {
                         return buildState(next, { preferLatestOnActivation: false, pendingGapRecovery: false })
@@ -1415,6 +1420,7 @@ async function runTailSync(api: ApiClient, sessionId: string): Promise<void> {
         let catchUpReset = false
         while (true) {
             const requestBaseline = new Map(getState(sessionId).messages.map((message) => [message.id, message]))
+            const newerRowsMissedAtRequestStart = getState(sessionId).newerRowsMissed
             const response = await api.getMessages(sessionId, {
                 afterAt: after.at,
                 afterSeq: after.seq,
@@ -1430,7 +1436,8 @@ async function runTailSync(api: ApiClient, sessionId: string): Promise<void> {
                     if (previous.syncGeneration !== generation) return previous
                     return applyLatestResponse(previous, response, {
                         replaceServerRows: true,
-                        requestBaseline
+                        requestBaseline,
+                        newerRowsMissedAtRequestStart
                     })
                 })
                 catchUpReset = true
@@ -1510,6 +1517,7 @@ async function runTailSync(api: ApiClient, sessionId: string): Promise<void> {
                 // original cursor and the flag survive, and the next sync
                 // retries the whole recovery.
                 const requestBaseline = new Map(getState(sessionId).messages.map((message) => [message.id, message]))
+                const newerRowsMissedAtRequestStart = getState(sessionId).newerRowsMissed
                 const response = await api.getMessages(sessionId, { limit: PAGE_SIZE })
                 if (!isCurrentTailSync(sessionId, generation)) return
                 updateState(sessionId, (previous) => {
@@ -1519,6 +1527,7 @@ async function runTailSync(api: ApiClient, sessionId: string): Promise<void> {
                         replaceServerRows: response.page.reset
                             || (previous.epoch !== null && response.page.epoch !== previous.epoch),
                         requestBaseline,
+                        newerRowsMissedAtRequestStart,
                         trimLimit
                     })
                     // The activation flag is consumed here — the upsert
