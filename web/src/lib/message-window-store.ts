@@ -1185,7 +1185,8 @@ async function runTailSync(sessionId: string, controller: TailSyncController): P
                 if (!context) {
                     return buildState(next, { preferLatestOnActivation: false, ...recoveryAfterRun() })
                 }
-                return buildState(mergeIntoWindow(next, context.messages, { mode: 'prepend' }), {
+                const older = withoutCancelled(context.messages, cancelledIds)
+                return buildState(mergeIntoWindow(next, older, { mode: 'prepend' }), {
                     preferLatestOnActivation: false,
                     ...recoveryAfterRun(),
                     hasMore: context.page.hasMore,

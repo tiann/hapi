@@ -4119,6 +4119,22 @@ describe('a session stream that connects while a sync is running', () => {
         expect(shownSeqs(id)).toEqual([1])
     })
 
+    it('does not bring back a cancelled prompt with the older page that completes the first one', async () => {
+        const id = sessionId('cancelled-before-the-older-page')
+        const hub = startHub()
+        hub.store(1, { localId: 'prompt', invokedAt: null })
+        hub.store(INITIAL_PAGE_SIZE, { content: makeToolMessages(1, 1)[0]!.content })
+        hub.hold()
+        const sync = syncTailMessages(hub.api, id)
+        await hub.answerLatest()
+        removeCancelledMessage(id, 'r2')
+        hub.release()
+        await sync
+
+        expect(hub.asked).toEqual(['latest', 'before 3'])
+        expect(shownSeqs(id)).toEqual([1, ...seqs(3, INITIAL_PAGE_SIZE + 2)])
+    })
+
     it('keeps the history when a message was stored late before the pages in between were read', async () => {
         const { id, hub } = await openChat('late-row-during-recovery')
         hub.hold()
