@@ -52,7 +52,7 @@ export const SESSION_JOB_TOOL_DESCRIPTION = [
     SESSION_JOB_RUN_RECIPE,
     '(auto-heartbeats + completed/failed on exit). Idle agents cannot heartbeat.',
     'This MCP tool: action=update (progress/status), action=clear, action=list only.',
-    'Omit counts when unknown (use --progress unknown). Never invent a percent or ETA. Not for todos or thinking.',
+    'Omit counts when unknown (use --progress unknown --why "<why no total exists yet>"). Never invent a percent or ETA. Not for todos or thinking.',
 ].join(' ')
 
 export const sessionJobInputSchema: z.ZodTypeAny = z.object({

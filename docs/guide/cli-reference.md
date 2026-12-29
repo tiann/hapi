@@ -254,8 +254,8 @@ Attaches long-running work that outlives an agent turn to a session, so the
 session list shows its progress while the agent is idle.
 
 ```bash
-hapi job run <session> <key> --label <text> --progress unknown|fraction|until [...] -- <command>
-hapi job set <session> <key> --label <text> --progress unknown|fraction|until [...]
+hapi job run <session> <key> --label <text> --progress unknown|fraction|until [--why <text>] [...] -- <command>
+hapi job set <session> <key> --label <text> --progress unknown|fraction|until [--why <text>] [...]
 hapi job update <session> <key> [--done N] [--total N] [--remaining N] [--status running|completed|failed]
 hapi job clear <session> <key>
 hapi job list <session>

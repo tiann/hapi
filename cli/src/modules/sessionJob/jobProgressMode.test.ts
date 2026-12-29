@@ -71,7 +71,32 @@ describe('assertCreateProgressMode', () => {
             progress: 'unknown',
             untilMs: Date.now() + 60_000
         })).toThrow(/forbids/)
-        expect(() => assertCreateProgressMode('run', { progress: 'unknown' })).not.toThrow()
+        expect(() => assertCreateProgressMode('run', {
+            progress: 'unknown',
+            progressWhy: 'total only known after the scan'
+        })).not.toThrow()
+    })
+
+    it('unknown requires a one-line reason', () => {
+        expect(() => assertCreateProgressMode('run', { progress: 'unknown' }))
+            .toThrow(/--why/)
+        expect(() => assertCreateProgressMode('set', {
+            progress: 'unknown',
+            progressWhy: '   '
+        })).toThrow(/--why/)
+        expect(() => assertCreateProgressMode('attach', {
+            progress: 'unknown',
+            progressWhy: 'file count only exists after the scan'
+        })).not.toThrow()
+    })
+
+    it('--why is only valid with --progress unknown', () => {
+        expect(() => assertCreateProgressMode('run', {
+            progress: 'fraction',
+            done: 1,
+            total: 2,
+            progressWhy: 'because'
+        })).toThrow(/--why is only valid with --progress unknown/)
     })
 
     it('fraction requires a remaining+total or done+total pair', () => {

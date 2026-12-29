@@ -58,6 +58,8 @@ export type ParsedJobArgs = {
     label?: string
     status?: 'running' | 'completed' | 'failed'
     progress?: JobProgressMode
+    /** Required with --progress unknown: why the total cannot be known up front. */
+    progressWhy?: string
     untilMs?: number
     /** Inferred sleep duration; the supervisor anchors it after preflight. */
     durationMs?: number
@@ -98,6 +100,7 @@ ${chalk.bold('Agent contract:')}
   An idle agent cannot heartbeat; set-once jobs go amber after ~15m.
   ${chalk.bold('run/set require --progress')} unknown|fraction|until, except inferred numeric sleep countdowns.
   unknown → indeterminate stripes (no counts). fraction → remaining+total or done+total.
+  ${chalk.bold('--progress unknown also requires --why')} "<why the total is unknowable up front>". Say it before you start.
   until → --until <ISO|epoch|duration (+5m, 300s)>; remaining/total derived (job run heartbeats re-stamp remaining).
   Fraction without a continuous updater freezes under heartbeats — keep
   ${chalk.bold('job update')}ing done/remaining (or use --progress unknown).
@@ -106,9 +109,9 @@ ${chalk.bold('Agent contract:')}
   Do not wrap hapi-restart-hub / stack-switch in job run (hub down → zombie running meter).
 
 ${chalk.bold('Usage:')}
-  hapi job run <session> <job-key> --label <text> --progress unknown|fraction|until […] [--detach [--detach-log <path>]] -- <cmd>…
-  hapi job attach <session> <job-key> --pid <pid> --label <text> --progress unknown|fraction|until […]
-  hapi job set <session> <job-key> --label <text> --progress unknown|fraction|until […]
+  hapi job run <session> <job-key> --label <text> --progress unknown|fraction|until [--why <text>] […] [--detach [--detach-log <path>]] -- <cmd>…
+  hapi job attach <session> <job-key> --pid <pid> --label <text> --progress unknown|fraction|until [--why <text>] […]
+  hapi job set <session> <job-key> --label <text> --progress unknown|fraction|until [--why <text>] […]
   hapi job update <session> <job-key> [--expected-run-id UUID] [--remaining N] [--done N] [--total N] [--status running|completed|failed] [--wake-on-terminal] [--wake-prompt <text>] [--detail ...]
                        [--clear-remaining|--clear-done|--clear-total|--clear-unit|--clear-detail]
   hapi job clear <session> <job-key> [--expected-run-id UUID]
@@ -134,6 +137,8 @@ ${chalk.bold('Wake on terminal (tiann/hapi#1489, default off):')}
 
 ${chalk.bold('Progress UI (--progress):')}
   unknown             → "running · 2h" + subtle indeterminate striped bar (no %)
+  --why TEXT          → required with unknown: one line on why no total exists yet
+                        (if a total is derivable, fraction is the honest mode)
   fraction            → remaining+total or done+total → fill bar
   until               → determinate countdown from --until (unit s)
   elapsed always from startedAt (wall clock) — never an ETA field
@@ -348,6 +353,18 @@ export function parseJobArgs(args: string[]): ParsedJobArgs {
             result.progress = value
             continue
         }
+        if (arg === '--why') {
+            const value = flagArgs[++i]
+            if (value === undefined) {
+                throw new SessionJobError('bad_args', '--why requires a value')
+            }
+            result.progressWhy = value
+            continue
+        }
+        if (arg.startsWith('--why=')) {
+            result.progressWhy = arg.slice('--why='.length)
+            continue
+        }
         if (arg === '--until') {
             const value = flagArgs[++i]
             if (value === undefined) {
@@ -514,7 +531,7 @@ export function parseJobArgs(args: string[]): ParsedJobArgs {
     }
 
     if (
-        (result.progress !== undefined || result.untilMs !== undefined)
+        (result.progress !== undefined || result.untilMs !== undefined || result.progressWhy !== undefined)
         && result.action !== undefined
         && result.action !== 'run'
         && result.action !== 'set'
@@ -522,7 +539,7 @@ export function parseJobArgs(args: string[]): ParsedJobArgs {
     ) {
         throw new SessionJobError(
             'bad_args',
-            '--progress/--until are only valid with job run, set, or attach'
+            '--progress/--until/--why are only valid with job run, set, or attach'
         )
     }
 
@@ -549,6 +566,7 @@ export function parseJobArgs(args: string[]): ParsedJobArgs {
             : undefined)
         assertCreateProgressMode(result.action, {
             progress: result.progress,
+            progressWhy: result.progressWhy,
             untilMs,
             done: result.done,
             total: result.total,
@@ -615,6 +633,9 @@ export function buildJobRunCliArgs(parsed: ParsedJobArgs): string[] {
     const inferredSleep = parsed.durationMs !== undefined && parsed.untilMs === undefined
     if (!inferredSleep) {
         args.push(`--progress=${parsed.progress}`)
+        if (parsed.progress === 'unknown' && typeof parsed.progressWhy === 'string') {
+            args.push(`--why=${parsed.progressWhy}`)
+        }
         if (parsed.progress === 'fraction') {
             if (typeof parsed.done === 'number') args.push(`--done=${parsed.done}`)
             if (typeof parsed.total === 'number') args.push(`--total=${parsed.total}`)
