@@ -300,12 +300,12 @@ function normalizeCodexAgentToolName(value: unknown): string | null {
 }
 
 /** Search titles are page content: keep them on one line and out of the link syntax.
- *  URLs must survive Markdown too, which decodes `&copy;` and backslash escapes. */
+ *  URLs are escaped, not re-encoded, so the link still opens the exact address. */
 function formatWebSearchResult(value: unknown): string | null {
     const result = asRecord(value);
     const rawUrl = asString(result?.url);
     const url = rawUrl && /^https?:\/\//i.test(rawUrl) && URL.canParse(rawUrl)
-        ? new URL(rawUrl).href.replace(/\(/g, '%28').replace(/\)/g, '%29').replace(/\\/g, '%5C').replace(/&(?=#?\w+;)/g, '&amp;')
+        ? new URL(rawUrl).href.replace(/[\\()]|&(?=#?\w+;)/g, '\\$&')
         : null;
     const title = (asString(result?.title) ?? '').replace(/\s+/g, ' ').trim() || url;
     if (!title) return null;

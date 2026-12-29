@@ -490,6 +490,8 @@ export class SharedCodexProjection {
                 // Active snapshots can contain partial assistant text. Do not
                 // settle it under the final stable id and suppress completion.
                 if (turn.status !== 'inProgress' || record(item).status === 'completed' || record(item).type === 'userMessage'
+                    // Web searches have no status, only a completion time.
+                    || (record(item).type === 'webSearch' && typeof record(item).completedAtMs === 'number')
                     || asyncQuestionsForItem(this.threadId, item).length > 0) {
                     if (!this.parentThreadId) {
                         const title = successfulTitle(record(item));

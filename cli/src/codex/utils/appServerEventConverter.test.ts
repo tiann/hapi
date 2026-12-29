@@ -1363,12 +1363,12 @@ describe('AppServerEventConverter', () => {
             name: 'WebSearch',
             completed_at_ms: 3_000,
             output: [
-                '- [Timers \\[guide\\] | Vitest](https://example.com/a_%28b%29)',
+                '- [Timers \\[guide\\] | Vitest](https://example.com/a_\\(b\\))',
                 '- No link',
                 '- Bad link',
                 '- [https://example.com/untitled](https://example.com/untitled)',
-                // Markdown would decode "&copy;" and drop the backslash.
-                '- [A \\&copy; B](https://example.com/?a=1&b=2&amp;copy;=x%5C_y)'
+                // Markdown would otherwise decode "&copy;" and drop the backslash.
+                '- [A \\&copy; B](https://example.com/?a=1&b=2\\&copy;=x\\\\_y)'
             ].join('\n'),
             is_error: false
         }]);

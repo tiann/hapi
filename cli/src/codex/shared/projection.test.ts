@@ -327,6 +327,23 @@ describe('shared history projection', () => {
         await projection.history({ id: 'thread', turns: [{ id: 'stored', status: 'completed', items: [search('old'), search('live')] }] });
         expect(send.mock.calls).toEqual(live);
     });
+    it('replays only finished web searches while their turn is still running', async () => {
+        const send = vi.fn();
+        const session = { getMetadata: () => ({}), sendAgentMessage: send, updateMetadata: vi.fn() } as unknown as ApiSessionClient;
+        const projection = new SharedCodexProjection(session, 'thread', async () => {});
+        const running = { id: 'running', type: 'webSearch', query: '', action: null, results: null, startedAtMs: 3_000, completedAtMs: null };
+        const done = { id: 'done', type: 'webSearch', query: 'done', action: { type: 'search', query: 'done', queries: null }, results: [], startedAtMs: 1_000, completedAtMs: 2_000 };
+        await projection.notification('item/completed', { threadId: 'thread', turnId: 'turn', item: done });
+        const live = send.mock.calls.slice();
+        projection.resetAfterHubReconnect(); send.mockClear();
+        await projection.history({ id: 'thread', turns: [{ id: 'turn', status: 'inProgress', items: [done, running] }] });
+        expect(live.map(([body]) => body.type)).toEqual(['tool-call', 'tool-call-result']);
+        expect(send.mock.calls).toEqual(live);
+        // The running search is still reported once it finishes.
+        await projection.notification('item/completed', { threadId: 'thread', turnId: 'turn',
+            item: { ...running, query: 'late', action: { type: 'search', query: 'late', queries: null }, completedAtMs: 4_000 } });
+        expect(send.mock.calls.slice(2).map(([body]) => [body.type, body.callId])).toEqual([['tool-call', 'running'], ['tool-call-result', 'running']]);
+    });
     it.each([undefined, 'root'])('projects command outcomes for live output and replay (parent: %s)', async parentThreadId => {
         const send = vi.fn();
         const session = { getMetadata: () => ({}), sendAgentMessage: send } as unknown as ApiSessionClient;
