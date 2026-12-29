@@ -16,7 +16,7 @@ export async function reconcileQueuedStateAfterConnect(
     api: ApiClient,
     sessionId: string
 ): Promise<void> {
-    await syncTailMessages(api, sessionId, { ensureAfterCurrent: true })
+    await syncTailMessages(api, sessionId, { ensureAfterCurrent: true, preserveHistory: true })
     const candidateLocalIds = getQueuedReconcileCandidateLocalIds(sessionId)
     if (candidateLocalIds.length === 0) {
         return

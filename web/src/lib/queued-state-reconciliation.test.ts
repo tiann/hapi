@@ -79,7 +79,7 @@ describe('reconcileQueuedStateAfterConnect', () => {
         expect(mockSyncTailMessages).toHaveBeenCalledWith(
             expect.anything(),
             'session-A',
-            { ensureAfterCurrent: true }
+            { ensureAfterCurrent: true, preserveHistory: true }
         )
         expect(getQueuedState).toHaveBeenCalledWith('session-A', ['local-1'])
     })
