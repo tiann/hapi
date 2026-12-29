@@ -24,6 +24,7 @@ import {
     loadMessageContext,
     markMessagesConsumed,
     reconcileQueuedLocalIds,
+    removeCancelledMessage,
     removeOptimisticMessage,
     rewindMessageWindow,
     setMessageWindowTargetLock,
@@ -31,6 +32,7 @@ import {
     subscribeMessageWindow,
     syncTailMessages,
     recoverWindowAfterGapResume,
+    recoverWindowAfterSessionSseConnect,
     updateMessageStatus,
 } from '@/lib/message-window-store'
 
@@ -151,6 +153,7 @@ function latestResponse(
     options: {
         limit?: number
         epoch?: number
+        rewriteEpoch?: number
         hasMore?: boolean
         reset?: boolean
         nextBeforeAt?: number | null
@@ -169,6 +172,7 @@ function latestResponse(
             direction: 'latest',
             limit: options.limit ?? 200,
             epoch: options.epoch ?? 0,
+            rewriteEpoch: options.rewriteEpoch,
             reset: options.reset ?? false,
             nextBeforeAt: options.nextBeforeAt ?? null,
             nextBeforeSeq: options.nextBeforeSeq ?? null,
@@ -3869,5 +3873,524 @@ describe('gap recovery', () => {
             parseSpy.mockRestore()
             vi.useRealTimers()
         }
+    })
+})
+
+describe('a session stream that connects while a sync is running', () => {
+    function row(seq: number, extra: Partial<DecryptedMessage> = {}): DecryptedMessage {
+        return { ...makeUserMessage({ id: `r${seq}`, seq, invokedAt: seq * 100, createdAt: seq * 100 }), ...extra }
+    }
+
+    /** Reads its rows when it is asked, and can hold the answers back until released. */
+    function startHub(stored = 1) {
+        const rows = Array.from({ length: stored }, (_, index) => row(index + 1))
+        const asked: string[] = []
+        const held: Array<() => void> = []
+        let holding = false
+        let offline = false
+        let epoch = 1
+        let rewriteEpoch = 1
+        let beforeAnswer = () => {}
+        const api = createApi(async (_sessionId, query) => {
+            beforeAnswer()
+            asked.push(query.afterSeq != null ? `after ${query.afterSeq}` : query.beforeSeq != null ? `before ${query.beforeSeq}` : 'latest')
+            if (offline) throw new Error('offline')
+            const limit = query.limit ?? 200
+            const after = query.epoch === epoch && query.afterAt != null ? query.afterAt / 100 : null
+            const until = query.untilSeq ?? rows.length
+            const head = { epoch, rewriteEpoch, snapshotHeadAt: until * 100, snapshotHeadSeq: until }
+            let answer: MessagesResponse
+            if (after !== null) {
+                const page = rows.slice(after, until).slice(0, limit)
+                const end = after + page.length
+                answer = afterResponse(page, { ...head, nextAfterAt: end * 100, nextAfterSeq: end, hasMore: end < until })
+            } else {
+                const page = rows.slice(0, (query.beforeSeq ?? rows.length + 1) - 1).slice(-limit)
+                const oldest = page[0]?.seq ?? null
+                answer = latestResponse(page, {
+                    ...(rows.length > 0 ? head : { epoch, rewriteEpoch, snapshotHeadAt: null, snapshotHeadSeq: null }),
+                    reset: query.afterSeq != null,
+                    nextBeforeAt: oldest && oldest * 100,
+                    nextBeforeSeq: oldest,
+                    hasMore: oldest !== null && oldest > 1
+                })
+            }
+            if (holding) await new Promise<void>((resolve) => held.push(resolve))
+            return answer
+        })
+        const store = (count = 1, extra: Partial<DecryptedMessage> = {}) => Array.from({ length: count }, () => {
+            rows.push(row(rows.length + 1, extra))
+            return rows.at(-1)!
+        })
+        return {
+            api,
+            asked,
+            store,
+            push: (id: string, count = 1, extra: Partial<DecryptedMessage> = {}) => {
+                store(count, extra).forEach((message) => ingestIncomingMessages(id, [message]))
+            },
+            pushWithEachRequest: (id: string, count: number) => {
+                beforeAnswer = () => store(count).forEach((message) => ingestIncomingMessages(id, [message]))
+            },
+            pushChange: (id: string, seq: number, extra: Partial<DecryptedMessage>) => {
+                const changed = { ...rows[seq - 1]!, ...extra }
+                rows[seq - 1] = changed
+                ingestIncomingMessages(id, [changed])
+            },
+            hold: () => { holding = true },
+            answerFirstPage: async () => {
+                held.shift()?.()
+                await vi.waitFor(() => expect(asked.at(-1)).toMatch(/^after/))
+            },
+            answerCatchUp: async () => {
+                held.shift()?.()
+                await vi.waitFor(() => expect(asked.at(-1)).toBe('latest'))
+            },
+            answerLatest: async () => {
+                held.shift()?.()
+                await vi.waitFor(() => expect(asked.at(-1)).toMatch(/^before/))
+            },
+            release: () => {
+                holding = false
+                held.splice(0).forEach((resolve) => resolve())
+            },
+            setOffline: (value: boolean) => { offline = value },
+            startNewEpoch: () => { rewriteEpoch = ++epoch },
+            storeLate: () => { epoch += 1 },
+            cancelNewest: (id: string, by: 'id' | 'localId' = 'id') => {
+                removeCancelledMessage(id, rows.pop()![by]!)
+                rewriteEpoch = ++epoch
+            },
+            deleteAll: () => {
+                rows.length = 0
+                rewriteEpoch = ++epoch
+            }
+        }
+    }
+
+    async function openChat(name: string) {
+        const id = sessionId(name)
+        const hub = startHub()
+        await syncTailMessages(hub.api, id)
+        return { id, hub }
+    }
+
+    function shownSeqs(id: string): Array<number | null> {
+        return getMessageWindowState(id).messages.map((message) => message.seq)
+    }
+
+    function seqs(from: number, to: number): number[] {
+        return Array.from({ length: to - from + 1 }, (_, index) => from + index)
+    }
+
+    it('reads again when the running recovery asked for its latest page before', async () => {
+        const { id, hub } = await openChat('connect-during-latest-page')
+        hub.hold()
+        void recoverWindowAfterGapResume(hub.api, id)
+        await hub.answerCatchUp()
+
+        // Too late for the page, too early for the stream.
+        hub.store()
+        const shown = recoverWindowAfterSessionSseConnect(hub.api, id).then(() => shownSeqs(id))
+        hub.push(id)
+        hub.release()
+
+        expect(await shown).toEqual([1, 2, 3])
+        expect(hub.asked).toEqual(['latest', 'after 1', 'latest', 'after 1', 'latest'])
+    })
+
+    it('reads again only once when the queued-state check waits as well', async () => {
+        const id = sessionId('connect-during-first-page')
+        const hub = startHub()
+        hub.hold()
+        void syncTailMessages(hub.api, id)
+
+        hub.store()
+        const connected = recoverWindowAfterSessionSseConnect(hub.api, id)
+        const queuedState = syncTailMessages(hub.api, id, { ensureAfterCurrent: true })
+        hub.push(id)
+        hub.release()
+        await Promise.all([connected, queuedState])
+
+        expect(shownSeqs(id)).toEqual([1, 2, 3])
+        expect(hub.asked).toEqual(['latest', 'after 1', 'latest'])
+    })
+
+    it.each(['first page', 'catch-up', 'latest page'])('finds a row behind more than a page of newer ones when the %s was running', async (running) => {
+        const id = sessionId(`connect-before-a-burst-${running}`)
+        const hub = startHub()
+        if (running !== 'first page') await syncTailMessages(hub.api, id)
+        hub.hold()
+        void recoverWindowAfterGapResume(hub.api, id)
+        if (running === 'latest page') await hub.answerCatchUp()
+
+        hub.store()
+        const connected = recoverWindowAfterSessionSseConnect(hub.api, id)
+        hub.push(id, 250)
+        hub.release()
+        await connected
+
+        expect(shownSeqs(id)).toEqual(seqs(1, 252))
+    })
+
+    it('ends although more than a page of rows arrives with each request', async () => {
+        const { id, hub } = await openChat('bursts-during-recovery')
+        hub.pushWithEachRequest(id, 250)
+
+        await recoverWindowAfterGapResume(hub.api, id)
+
+        expect(hub.asked).toEqual(['latest', 'after 1', 'after 201', 'latest', 'before 552', 'before 352'])
+        expect(shownSeqs(id)).toEqual(seqs(852, 1251))
+    })
+
+    it('has the whole history when the pages in between reach its start', async () => {
+        const { id, hub } = await openChat('rewrite-and-burst-during-recovery')
+        hub.hold()
+        const recovery = recoverWindowAfterGapResume(hub.api, id)
+        hub.startNewEpoch()
+        hub.push(id, 250)
+        hub.release()
+        await recovery
+
+        expect(hub.asked).toEqual(['latest', 'after 1', 'latest', 'before 52'])
+        expect(shownSeqs(id)).toEqual(seqs(1, 251))
+        expect(getMessageWindowState(id).hasMore).toBe(false)
+    })
+
+    it('stops reading the pages in between when the chat is closed', async () => {
+        const { id, hub } = await openChat('closed-during-recovery')
+        hub.hold()
+        const recovery = recoverWindowAfterGapResume(hub.api, id)
+        hub.push(id, 450)
+        await hub.answerCatchUp()
+        await hub.answerLatest()
+        clearMessageWindow(id)
+        hub.release()
+        await recovery
+
+        expect(hub.asked).toEqual(['latest', 'after 1', 'latest', 'before 252'])
+    })
+
+    it('does not bring back a prompt that was cancelled before the pages in between were read', async () => {
+        const { id, hub } = await openChat('cancelled-during-recovery')
+        hub.hold()
+        const recovery = recoverWindowAfterGapResume(hub.api, id)
+        hub.push(id, 250)
+        hub.push(id, 1, { localId: 'prompt', invokedAt: null })
+        await hub.answerCatchUp()
+        hub.cancelNewest(id)
+        await hub.answerLatest()
+        hub.release()
+        await recovery
+
+        expect(hub.asked).toEqual(['latest', 'after 1', 'latest', 'before 53', 'latest'])
+        expect(shownSeqs(id)).toEqual(seqs(52, 251))
+    })
+
+    it.each(['loaded', 'new'])('does not bring back a %s prompt that is cancelled while the pages in between are on their way', async (prompt) => {
+        const { id, hub } = await openChat(`cancelled-before-the-last-page-${prompt}`)
+        hub.hold()
+        const recovery = recoverWindowAfterGapResume(hub.api, id)
+        hub.push(id, 250)
+        if (prompt === 'loaded') hub.push(id, 1, { localId: 'prompt', invokedAt: null })
+        else hub.store(1, { localId: 'prompt', invokedAt: null })
+        await hub.answerCatchUp()
+        await hub.answerLatest()
+        hub.cancelNewest(id)
+        hub.release()
+        await recovery
+
+        expect(hub.asked).toEqual(['latest', 'after 1', 'latest', 'before 53'])
+        expect(shownSeqs(id)).toEqual(seqs(1, 251))
+    })
+
+    it.each(['first page', 'catch-up', 'reset'])('does not bring back a prompt that is cancelled while the %s is on its way', async (running) => {
+        const id = sessionId(`cancelled-before-the-${running}`)
+        const hub = startHub()
+        if (running !== 'first page') await syncTailMessages(hub.api, id)
+        if (running === 'reset') hub.startNewEpoch()
+        hub.store(1, { localId: 'prompt', invokedAt: null })
+        hub.hold()
+        const sync = syncTailMessages(hub.api, id)
+        hub.cancelNewest(id, 'localId')
+        hub.release()
+        await sync
+
+        expect(shownSeqs(id)).toEqual([1])
+    })
+
+    it('does not bring back a cancelled prompt with the older page that completes the first one', async () => {
+        const id = sessionId('cancelled-before-the-older-page')
+        const hub = startHub()
+        hub.store(1, { localId: 'prompt', invokedAt: null })
+        hub.store(INITIAL_PAGE_SIZE, { content: makeToolMessages(1, 1)[0]!.content })
+        hub.hold()
+        const sync = syncTailMessages(hub.api, id)
+        await hub.answerLatest()
+        removeCancelledMessage(id, 'r2')
+        hub.release()
+        await sync
+
+        expect(hub.asked).toEqual(['latest', 'before 3'])
+        expect(shownSeqs(id)).toEqual([1, ...seqs(3, INITIAL_PAGE_SIZE + 2)])
+    })
+
+    it('keeps the history when a message was stored late before the pages in between were read', async () => {
+        const { id, hub } = await openChat('late-row-during-recovery')
+        hub.hold()
+        const recovery = recoverWindowAfterGapResume(hub.api, id)
+        hub.push(id, 250)
+        await hub.answerCatchUp()
+        hub.storeLate()
+        await hub.answerLatest()
+        hub.release()
+        await recovery
+
+        expect(hub.asked).toEqual(['latest', 'after 1', 'latest', 'before 52'])
+        expect(shownSeqs(id)).toEqual(seqs(1, 251))
+    })
+
+    it('gives up when a page in between leads no further back', async () => {
+        const id = sessionId('stuck-page-during-recovery')
+        const page = (from: number) => latestResponse(Array.from({ length: 200 }, (_, index) => row(from + index)), {
+            hasMore: true,
+            nextBeforeAt: from * 100,
+            nextBeforeSeq: from
+        })
+        const getMessages = vi.fn()
+            .mockResolvedValueOnce(page(1))
+            .mockResolvedValueOnce(afterResponse([], { nextAfterAt: 20_000, nextAfterSeq: 200, snapshotHeadAt: 20_000, snapshotHeadSeq: 200 }))
+            .mockResolvedValue(page(301))
+        const api = createApi(getMessages)
+        await syncTailMessages(api, id)
+
+        await recoverWindowAfterGapResume(api, id)
+
+        expect(getMessages).toHaveBeenCalledTimes(4)
+        expect(getMessageWindowState(id).warning).toBe('Message tail cursor did not advance')
+    })
+
+    it('keeps a row as the stream changed it while the catch-up was on its way', async () => {
+        const { id, hub } = await openChat('change-during-catch-up')
+        const [call, result] = makeToolMessages(2, 1)
+        hub.store(100, { content: call!.content })
+        hub.hold()
+        const recovery = recoverWindowAfterGapResume(hub.api, id)
+        hub.pushChange(id, 2, { content: result!.content })
+        hub.push(id, 150)
+        hub.release()
+        await recovery
+
+        // The latest page starts behind the row, so it can't correct it.
+        expect(hub.asked).toEqual(['latest', 'after 1', 'latest'])
+        expect(shownSeqs(id)).toEqual(seqs(1, 251))
+        expect(getMessageWindowState(id).messages[1]?.content).toEqual(result!.content)
+    })
+
+    it('finds the first message of a chat behind more than a page of newer ones', async () => {
+        const id = sessionId('connect-before-the-first-message')
+        const hub = startHub(0)
+        hub.hold()
+        void syncTailMessages(hub.api, id)
+
+        hub.store()
+        const connected = recoverWindowAfterSessionSseConnect(hub.api, id)
+        hub.push(id, 250)
+        hub.release()
+        await connected
+
+        expect(shownSeqs(id)).toEqual(seqs(1, 251))
+    })
+
+    it('does not read on when the latest page holds the whole history', async () => {
+        const id = sessionId('first-message-during-recovery')
+        const hub = startHub(0)
+        hub.hold()
+        void syncTailMessages(hub.api, id)
+        const connected = recoverWindowAfterSessionSseConnect(hub.api, id)
+        await hub.answerFirstPage()
+        hub.push(id)
+        hub.release()
+        await connected
+
+        expect(hub.asked).toEqual(['latest', 'after 1', 'latest'])
+        expect(shownSeqs(id)).toEqual([1])
+    })
+
+    it('finds the first message after everything was deleted', async () => {
+        const { id, hub } = await openChat('connect-after-everything-was-deleted')
+        hub.deleteAll()
+        hub.hold()
+        void recoverWindowAfterGapResume(hub.api, id)
+
+        hub.store()
+        const connected = recoverWindowAfterSessionSseConnect(hub.api, id)
+        hub.push(id, 250)
+        hub.release()
+        await connected
+
+        expect(shownSeqs(id)).toEqual(seqs(1, 251))
+    })
+
+    it('reads again when the first page has only tool calls and an older page completes it', async () => {
+        const id = sessionId('connect-during-tool-only-page')
+        const hub = startHub()
+        hub.store(INITIAL_PAGE_SIZE, { content: makeToolMessages(1, 1)[0]!.content })
+        hub.hold()
+        void syncTailMessages(hub.api, id)
+
+        hub.store()
+        const connected = recoverWindowAfterSessionSseConnect(hub.api, id)
+        hub.push(id)
+        hub.release()
+        await connected
+
+        expect(shownSeqs(id)).toEqual(seqs(1, INITIAL_PAGE_SIZE + 3))
+        expect(hub.asked).toEqual(['latest', 'before 2', `after ${INITIAL_PAGE_SIZE + 1}`, 'latest'])
+    })
+
+    it('reads again from the end of the new page when the catch-up was reset', async () => {
+        const { id, hub } = await openChat('connect-during-reset')
+        hub.startNewEpoch()
+        hub.store(299)
+        hub.hold()
+        void recoverWindowAfterGapResume(hub.api, id)
+
+        hub.store()
+        const connected = recoverWindowAfterSessionSseConnect(hub.api, id)
+        hub.push(id)
+        hub.release()
+        await connected
+
+        expect(shownSeqs(id)).toEqual(seqs(101, 302))
+        expect(hub.asked).toEqual(['latest', 'after 1', 'after 300', 'latest'])
+    })
+
+    it('keeps the oldest row of somebody who reads the history', async () => {
+        const { id, hub } = await openChat('connect-while-reading-history')
+        setMessageViewMode(id, 'history')
+        hub.push(id, VISIBLE_WINDOW_SIZE - 1)
+        hub.hold()
+        void recoverWindowAfterGapResume(hub.api, id)
+        // Only the latest page has this row, only the second read the next one.
+        hub.store()
+        await hub.answerCatchUp()
+
+        hub.store()
+        const connected = recoverWindowAfterSessionSseConnect(hub.api, id)
+        hub.push(id)
+        hub.release()
+        await connected
+
+        expect(shownSeqs(id)).toEqual(seqs(1, VISIBLE_WINDOW_SIZE + 3))
+    })
+
+    it('leaves a history window alone when the running recovery did not fit', async () => {
+        const { id, hub } = await openChat('connect-during-overflow')
+        setMessageViewMode(id, 'history')
+        hub.push(id, HISTORY_WINDOW_SIZE - 1)
+        hub.store()
+
+        void recoverWindowAfterGapResume(hub.api, id)
+        await recoverWindowAfterSessionSseConnect(hub.api, id)
+
+        expect(getMessageWindowState(id).requiresLatestReset).toBe(true)
+        expect(shownSeqs(id)).toEqual(seqs(1, HISTORY_WINDOW_SIZE))
+        expect(hub.asked).toEqual(['latest', `after ${HISTORY_WINDOW_SIZE}`])
+    })
+
+    it('reloads a window that did not fit once its reader is back at the end', async () => {
+        const { id, hub } = await openChat('connect-during-overflow-at-the-end')
+        setMessageViewMode(id, 'history')
+        hub.push(id, HISTORY_WINDOW_SIZE - 1)
+        hub.hold()
+        void recoverWindowAfterGapResume(hub.api, id)
+
+        const connected = recoverWindowAfterSessionSseConnect(hub.api, id)
+        hub.push(id)
+        expect(getMessageWindowState(id).requiresLatestReset).toBe(true)
+        setMessageViewMode(id, 'tail')
+        hub.release()
+        await connected
+
+        expect(getMessageWindowState(id).requiresLatestReset).toBe(false)
+        expect(shownSeqs(id).at(-1)).toBe(HISTORY_WINDOW_SIZE + 1)
+        expect(hub.asked.at(-1)).toBe('latest')
+    })
+
+    it('hands a queued prompt from the second read to the queued-state check', async () => {
+        const { id, hub } = await openChat('connect-queued-prompt')
+        hub.hold()
+        void recoverWindowAfterGapResume(hub.api, id)
+        await hub.answerCatchUp()
+
+        hub.store(1, { localId: 'prompt', invokedAt: null })
+        void recoverWindowAfterSessionSseConnect(hub.api, id)
+        const toCheck = syncTailMessages(hub.api, id, { ensureAfterCurrent: true })
+            .then(() => getQueuedReconcileCandidateLocalIds(id))
+        hub.release()
+
+        expect(await toCheck).toEqual(['prompt'])
+    })
+
+    it('shares one recovery with the global stream when both connect together', async () => {
+        const { id, hub } = await openChat('connect-together')
+
+        await Promise.all([
+            recoverWindowAfterGapResume(hub.api, id),
+            recoverWindowAfterSessionSseConnect(hub.api, id)
+        ])
+
+        expect(hub.asked).toEqual(['latest', 'after 1', 'latest'])
+    })
+
+    it('does not read again for the global stream, which adds no messages', async () => {
+        const { id, hub } = await openChat('global-stream-connects-later')
+        hub.hold()
+        const recovery = recoverWindowAfterGapResume(hub.api, id)
+        await hub.answerCatchUp()
+
+        const globalConnected = recoverWindowAfterGapResume(hub.api, id)
+        hub.release()
+        await Promise.all([recovery, globalConnected])
+
+        expect(hub.asked).toEqual(['latest', 'after 1', 'latest'])
+    })
+
+    it('does not read again when it replaced the running sync', async () => {
+        const { id, hub } = await openChat('connect-replaces-sync')
+        hub.startNewEpoch()
+
+        void syncTailMessages(hub.api, id)
+        await recoverWindowAfterSessionSseConnect(hub.api, id)
+
+        expect(hub.asked).toEqual(['latest', 'after 1', 'after 1'])
+    })
+
+    it('tries only once more when the running recovery fails', async () => {
+        const { id, hub } = await openChat('connect-while-offline')
+        hub.setOffline(true)
+
+        void recoverWindowAfterGapResume(hub.api, id)
+        await recoverWindowAfterSessionSseConnect(hub.api, id)
+
+        expect(hub.asked).toEqual(['latest', 'after 1', 'after 1'])
+    })
+
+    it('continues a failed recovery where its pages ended, not behind the live rows', async () => {
+        const { id, hub } = await openChat('recovery-fails-halfway')
+        hub.store(250)
+        hub.hold()
+        const recovery = recoverWindowAfterGapResume(hub.api, id)
+        hub.setOffline(true)
+        hub.release()
+        await recovery
+        hub.push(id, 250)
+
+        hub.setOffline(false)
+        await recoverWindowAfterGapResume(hub.api, id)
+
+        expect(shownSeqs(id)).toEqual(seqs(502 - VISIBLE_WINDOW_SIZE, 501))
+        expect(hub.asked).toEqual(['latest', 'after 1', 'after 201', 'after 201', 'after 401', 'latest'])
     })
 })

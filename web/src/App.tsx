@@ -22,7 +22,7 @@ import { useVisibilityReporter } from '@/hooks/useVisibilityReporter'
 import { getAppSseResyncQueryKeys, resyncAppQuery } from '@/lib/sseResync'
 import { refreshAllAgyCatalogs } from '@/lib/agyCatalogAnnouncement'
 import { AppContextProvider } from '@/lib/app-context'
-import { clearMessageWindow, recoverWindowAfterGapResume, rewindMessageWindow, syncTailMessages } from '@/lib/message-window-store'
+import { clearMessageWindow, recoverWindowAfterGapResume, recoverWindowAfterSessionSseConnect, rewindMessageWindow, syncTailMessages } from '@/lib/message-window-store'
 import { useAppGoBack } from '@/hooks/useAppGoBack'
 import { useTranslation } from '@/lib/use-translation'
 import { translateInputRequestTitle } from '@/lib/input-request-toast'
@@ -382,7 +382,7 @@ function AppInner() {
         // from an authoritative latest page (applied by id, keeping loaded
         // history) so in-place row updates (merged tool-call ticks) the replay
         // cannot deliver are recovered too.
-        recoverWindowAfterGapResume(api, selectedSessionId).catch((error) => {
+        recoverWindowAfterSessionSseConnect(api, selectedSessionId).catch((error) => {
             console.error('Failed to recover the message window after an SSE gap:', error)
         })
         void reconcileQueuedStateAfterConnect(api, selectedSessionId).catch((error) => {

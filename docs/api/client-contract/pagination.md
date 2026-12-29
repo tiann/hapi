@@ -118,6 +118,8 @@ Run after connect, after an SSE `resume: 'gap'` handshake, on session open, and 
 
 New live rows keep arriving via the SSE `message-received` event; ingest them and advance the newest cursor to `max(current, incoming position)`. Only run one tail sync at a time per session; if events force another (e.g. a reset was flagged mid-loop), queue a trailing run.
 
+Remember the newest cursor at the `resume: 'gap'` handshake and start the recovery's catch-up there, also when a failed recovery is tried again: live rows move the newest cursor past the missing ones. The session connection can report the gap while a tail sync is running, for example one that the global connection's handshake started. The hub pushes nothing it stored before the session connection was registered, so if the running sync has already requested its latest page, run the recovery once more, starting where that sync's pages ended. If they were empty, start before the first message (`afterAt=0&afterSeq=1`). If the recovery's latest page does not reach back to the end of its catch-up, more than a page of rows arrived in between: load the pages before it until it does or `hasMore` is false. If such a page shows that the history was rewritten meanwhile (compare its epochs with those of the latest page as for a `before` request), drop them all and replace the window with a fresh latest page, or a cancelled prompt comes back. A prompt can also be cancelled after the page that holds it was read, so leave out those that a `message-cancelled` event named while the sync was running. A row that a live event changed after a page was requested is newer than the one in that page, so keep it. Reference: `recoverWindowAfterSessionSseConnect`.
+
 ---
 
 ## Client windowing (normative recommendation)
