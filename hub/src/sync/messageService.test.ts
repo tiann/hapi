@@ -632,6 +632,39 @@ describe('MessageService message pagination', () => {
         expect(response.page.epoch).toBe(1)
         expect(response.messages.map((message) => message.id)).toEqual([first.id])
     })
+
+    it('names the epoch since which rows were only added', () => {
+        const store = makeStore()
+        const session = makeSession(store, 'page-late-rows')
+        const service = makeService(store)
+        const add = (text: string, at: number) => store.messages.addMessage(session.id, text, undefined, null, at)
+        add('first', 1_000)
+        const second = add('second', 2_000)
+        add('fourth', 4_000)
+        const getPages = () => [
+            service.getMessagesPage(session.id, { limit: 10 }),
+            service.getMessagesPage(session.id, { limit: 10, before: { at: 2_000, seq: second.seq } }),
+            service.getMessagesPage(session.id, { limit: 10, after: { at: 2_000, seq: second.seq } }),
+            service.getMessagesPage(session.id, { limit: 10, after: { at: 5_000, seq: 5 } })
+        ].map(({ page }) => [page.direction, page.epoch, page.rewriteEpoch])
+
+        expect(getPages()).toEqual([
+            ['latest', 0, undefined], ['before', 0, undefined], ['after', 0, undefined], ['after', 0, undefined]
+        ])
+
+        add('third', 3_000)
+        add('third again', 3_000)
+        expect(getPages()).toEqual([['latest', 2, 0], ['before', 2, 0], ['after', 2, 0], ['after', 2, 0]])
+
+        const queued = store.messages.addMessage(session.id, 'queued', 'local-queued')
+        store.messages.cancelQueuedMessage(session.id, queued.id)
+        expect(getPages()).toEqual([
+            ['latest', 3, undefined], ['before', 3, undefined], ['after', 3, undefined], ['after', 3, undefined]
+        ])
+
+        add('third once more', 3_000)
+        expect(getPages()).toEqual([['latest', 4, 3], ['before', 4, 3], ['after', 4, 3], ['after', 4, 3]])
+    })
 })
 
 describe('MessageService.getQueuedState', () => {

@@ -187,6 +187,7 @@ function afterResponse(
     messages: DecryptedMessage[],
     options: {
         epoch?: number
+        rewriteEpoch?: number
         hasMore?: boolean
         nextAfterAt: number
         nextAfterSeq: number
@@ -200,6 +201,7 @@ function afterResponse(
             direction: 'after',
             limit: 200,
             epoch: options.epoch ?? 0,
+            rewriteEpoch: options.rewriteEpoch,
             reset: false,
             nextBeforeAt: null,
             nextBeforeSeq: null,
@@ -216,6 +218,7 @@ function beforeResponse(
     messages: DecryptedMessage[],
     options: {
         epoch?: number
+        rewriteEpoch?: number
         hasMore?: boolean
         nextBeforeAt: number | null
         nextBeforeSeq: number | null
@@ -227,6 +230,7 @@ function beforeResponse(
             direction: 'before',
             limit: 200,
             epoch: options.epoch ?? 0,
+            rewriteEpoch: options.rewriteEpoch,
             reset: false,
             nextBeforeAt: options.nextBeforeAt,
             nextBeforeSeq: options.nextBeforeSeq,
@@ -1830,8 +1834,12 @@ describe('history view and older pagination', () => {
         expect(getMessageWindowState(id).epoch).toBe(2)
     })
 
-    it('ends the current coverage run when an older page discovers a new epoch', async () => {
-        const id = sessionId('older-epoch-mismatch')
+    it.each([
+        { change: 'a new epoch', epoch: 2 },
+        { change: 'late rows after a rewrite', epoch: 4, rewriteEpoch: 2 },
+        { change: 'an earlier epoch', epoch: 0 }
+    ])('ends the current coverage run when an older page discovers $change', async ({ epoch, rewriteEpoch }) => {
+        const id = sessionId(`older-epoch-mismatch-${epoch}`)
         const getMessages = vi.fn()
             .mockResolvedValueOnce(latestResponse([
                 makeAgentMessage({ id: 'initial', seq: 10, at: 10_000 })
@@ -1842,14 +1850,15 @@ describe('history view and older pagination', () => {
                 nextBeforeSeq: 10
             }))
             .mockResolvedValueOnce(beforeResponse([], {
-                epoch: 2,
+                epoch,
+                rewriteEpoch,
                 hasMore: false,
                 nextBeforeAt: null,
                 nextBeforeSeq: null
             }))
             .mockResolvedValueOnce(latestResponse([
                 makeAgentMessage({ id: 'fresh', seq: 20, at: 20_000 })
-            ], { epoch: 2 }))
+            ], { epoch }))
         const api = createApi(getMessages)
         await syncTailMessages(api, id)
 
@@ -1857,7 +1866,50 @@ describe('history view and older pagination', () => {
 
         expect(loadedOlderPage).toEqual({ kind: 'stopped', reason: 'epoch-reset' })
         expect(getMessageWindowState(id).messages.map((message) => message.id)).toEqual(['fresh'])
-        expect(getMessageWindowState(id).epoch).toBe(2)
+        expect(getMessageWindowState(id).epoch).toBe(epoch)
+    })
+
+    it('keeps reading back when rows were only stored late', async () => {
+        const id = sessionId('older-late-rows')
+        const row = (seq: number) => makeAgentMessage({ id: `row-${seq}`, seq, at: seq * 1_000 })
+        const getMessages = vi.fn()
+            .mockResolvedValueOnce(latestResponse([row(10)], {
+                epoch: 1,
+                hasMore: true,
+                nextBeforeAt: 10_000,
+                nextBeforeSeq: 10
+            }))
+            .mockResolvedValueOnce(beforeResponse([row(9)], {
+                epoch: 2,
+                rewriteEpoch: 1,
+                hasMore: true,
+                nextBeforeAt: 9_000,
+                nextBeforeSeq: 9
+            }))
+            .mockResolvedValueOnce(beforeResponse([row(8)], {
+                epoch: 4,
+                rewriteEpoch: 1,
+                hasMore: true,
+                nextBeforeAt: 8_000,
+                nextBeforeSeq: 8
+            }))
+            .mockResolvedValueOnce(latestResponse([
+                makeAgentMessage({ id: 'missed', seq: 11, at: 9_500 }),
+                row(10)
+            ], { epoch: 4, reset: true }))
+        const api = createApi(getMessages)
+        await syncTailMessages(api, id)
+
+        expect(await fetchOlderMessages(api, id)).toMatchObject({ kind: 'applied', hasMore: true })
+        expect(await fetchOlderMessages(api, id)).toMatchObject({ kind: 'applied', hasMore: true })
+        expect(getMessageWindowState(id).messages.map((message) => message.id)).toEqual(['row-8', 'row-9', 'row-10'])
+
+        // The tail sync still names the epoch of the loaded rows, so the hub
+        // sends the late rows this client may have missed.
+        await syncTailMessages(api, id)
+        expect(getMessages).toHaveBeenLastCalledWith(id, expect.objectContaining({ afterSeq: 10, epoch: 1 }))
+        expect(getMessageWindowState(id).messages.map((message) => message.id)).toEqual(['missed', 'row-10'])
+        expect(getMessageWindowState(id).epoch).toBe(4)
     })
 
     it('protects regular conversation rows from an agent-run flood', () => {
@@ -2020,6 +2072,36 @@ describe('reading forward from a context window', () => {
         expect(second.kind).toBe('caught-up')
         expect(getMessageWindowState(id).hasMoreNewer).toBe(false)
         expect(getMessageWindowState(id).messages.map((m) => m.id)).toEqual(['target', 'mid', 'head'])
+    })
+
+    it('keeps paging forward when rows were only stored late', async () => {
+        const id = sessionId('context-forward-late-rows')
+        const getMessages = vi.fn().mockResolvedValueOnce(afterResponse([
+            makeAgentMessage({ id: 'mid', seq: 60, at: 60_000 })
+        ], {
+            epoch: 9,
+            rewriteEpoch: 7,
+            hasMore: true,
+            nextAfterAt: 60_000,
+            nextAfterSeq: 60,
+            snapshotHeadAt: 100_000,
+            snapshotHeadSeq: 100
+        }))
+        const api = createApi(getMessages, async () => contextResponse([
+            makeAgentMessage({ id: 'target', seq: 40, at: 40_000 })
+        ], {
+            epoch: 7,
+            hasMore: false,
+            nextBeforeAt: 40_000,
+            nextBeforeSeq: 40,
+            snapshotHeadAt: 100_000,
+            snapshotHeadSeq: 100,
+            targetMessageId: 'target'
+        }))
+        await loadMessageContext(api, id, 'target')
+
+        expect(await fetchNewerMessages(api, id)).toEqual({ kind: 'loaded', added: 1 })
+        expect(getMessageWindowState(id).messages.map((message) => message.id)).toEqual(['target', 'mid'])
     })
 
     it('ignores a concurrently streamed head row when advancing the cursor', async () => {
