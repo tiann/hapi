@@ -1,5 +1,5 @@
 import { EventEmitter } from 'node:events'
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -57,7 +57,7 @@ describe('Claude usage reads', () => {
             vi.stubEnv(name, '')
         }
         for (const [name, value] of Object.entries(env)) vi.stubEnv(name, value)
-        writeFileSync(join(home, '.claude.json'), '{}')
+        writeFileSync(configFile(), '{}')
         signIn('org-1')
         fiveHourReset = Date.now() + 4 * HOUR_MS
         weekReset = Date.now() + 72 * HOUR_MS
@@ -116,12 +116,17 @@ describe('Claude usage reads', () => {
         writeConfig({ cachedUsageUtilization: { fetchedAtMs: Date.now(), accountUuid, utilization } })
     }
 
+    /** The Claude that is asked runs in the home directory, so a relative path counts from there. */
+    function configFile() {
+        return join(home, env.CLAUDE_CONFIG_DIR ?? '', '.claude.json')
+    }
+
     function readConfig() {
-        return JSON.parse(readFileSync(join(home, '.claude.json'), 'utf8'))
+        return JSON.parse(readFileSync(configFile(), 'utf8'))
     }
 
     function writeConfig(changes: Record<string, unknown>) {
-        writeFileSync(join(home, '.claude.json'), JSON.stringify({ ...readConfig(), ...changes }))
+        writeFileSync(configFile(), JSON.stringify({ ...readConfig(), ...changes }))
     }
 
     function signIn(organizationUuid: string, accountUuid = 'user') {
@@ -276,6 +281,30 @@ describe('Claude usage reads', () => {
         expect(await poll()).toEqual({ asked: true, used: { five_hour: 1, seven_day: 41 } })
     })
 
+    it('asks right after the reset of a window that the last answer lacked', async () => {
+        usage = { five_hour: null, seven_day: answer(40, weekReset) }
+        await poll()
+        fiveHourReset = Date.now() + 5 * MINUTE_MS
+        report({ five_hour: 90, seven_day: 40 })
+        expect(await poll()).toEqual({ asked: false, used: { five_hour: 90, seven_day: 40 } })
+        pass(6 * MINUTE_MS)
+        usage = { five_hour: answer(1, fiveHourReset + 5 * HOUR_MS), seven_day: answer(41, weekReset) }
+        expect(await poll()).toEqual({ asked: true, used: { five_hour: 1, seven_day: 41 } })
+    })
+
+    it('does not ask again when the older of two failed reads ends last', async () => {
+        fiveHourReset = Date.now() + 5 * MINUTE_MS
+        usage = { five_hour: answer(90, fiveHourReset), seven_day: answer(40, weekReset) }
+        await poll()
+        pass(4 * MINUTE_MS)
+        usage = null
+        const finishRefresh = await startPoll(true)
+        pass(2 * MINUTE_MS)
+        expect((await poll()).asked).toBe(true)
+        await finishRefresh()
+        expect((await poll()).asked).toBe(false)
+    })
+
     it('keeps the later of two overlapping reads', async () => {
         let finishPoll = await startPoll()
         pass(1000)
@@ -288,6 +317,8 @@ describe('Claude usage reads', () => {
         expect(await poll()).toEqual({ asked: false, used: later })
 
         // A refresh that fails doesn't void the answer of the poll.
+        pass(HOUR_MS)
+        expect((await poll()).asked).toBe(true)
         pass(HOUR_MS)
         usage = { five_hour: answer(30, fiveHourReset), seven_day: answer(43, weekReset) }
         finishPoll = await startPoll()
@@ -423,6 +454,19 @@ describe('Claude usage reads', () => {
 
         signIn('org-1')
         expect(await poll()).toEqual({ asked: false, used: { five_hour: 13, seven_day: 41 } })
+    })
+
+    it('finds the login in a relative config directory', async () => {
+        await poll()
+        env.CLAUDE_CONFIG_DIR = 'work'
+        mkdirSync(join(home, 'work'))
+        writeFileSync(configFile(), '{}')
+        signIn('org-2')
+        usage = { five_hour: answer(50, fiveHourReset + HOUR_MS), seven_day: answer(60, weekReset + HOUR_MS) }
+        expect(await poll()).toEqual({ asked: true, used: { five_hour: 50, seven_day: 60 } })
+
+        delete env.CLAUDE_CONFIG_DIR
+        expect(await poll()).toEqual({ asked: false, used: { five_hour: 12, seven_day: 40 } })
     })
 
     it('asks again when the login changes during a read', async () => {
