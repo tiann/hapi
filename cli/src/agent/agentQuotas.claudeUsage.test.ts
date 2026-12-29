@@ -1,5 +1,5 @@
 import { EventEmitter } from 'node:events'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -17,14 +17,15 @@ import { _resetAgentQuotasCacheForTests, probeClaudeQuota, recordClaudeRateLimit
 
 const MINUTE_MS = 60_000
 const HOUR_MS = 60 * MINUTE_MS
-const EMAIL = 'user@example.com'
 
 describe('Claude usage reads', () => {
     let env: NodeJS.ProcessEnv
     let home: string
+    /** What the endpoint answers, null when it refuses. */
     let usage: Record<string, { utilization: number; resets_at: string | null } | null> | null
+    let storesUsage: boolean
     let usageReads: number
-    let beforeAnswer: ((claude: EventEmitter) => void) | null
+    let beforeAnswer: ((claude: EventEmitter) => unknown) | null
     let fiveHourReset: number
     let weekReset: number
 
@@ -33,10 +34,12 @@ describe('Claude usage reads', () => {
         _resetAgentQuotasCacheForTests()
         home = mkdtempSync(join(tmpdir(), 'hapi-claude-usage-'))
         env = { HOME: home, HAPI_HOME: home, HAPI_CLAUDE_PATH: '/fake/claude' }
+        writeFileSync(join(home, '.claude.json'), '{}')
         signIn('org-1')
         fiveHourReset = Date.now() + 4 * HOUR_MS
         weekReset = Date.now() + 72 * HOUR_MS
         usage = { five_hour: answer(12, fiveHourReset), seven_day: answer(40, weekReset) }
+        storesUsage = true
         usageReads = 0
         beforeAnswer = null
         vi.spyOn(agentAvailability, 'getAgentAvailability').mockImplementation((agent) => ({ agent, available: true }))
@@ -52,29 +55,50 @@ describe('Claude usage reads', () => {
 
     function fakeClaude() {
         const stdout = new EventEmitter()
-        const respond = ({ request_id, request }: { request_id: string; request: { subtype: string } }) => {
-            const response = {
-                initialize: { account: { email: EMAIL, subscriptionType: 'Claude Max' } },
-                get_status: { sections: [{ rows: [{ label: 'Email', value: EMAIL }] }] },
-                get_usage: { rate_limits: usage }
-            }[request.subtype]
-            stdout.emit('data', `${JSON.stringify({ type: 'control_response', response: { request_id, response } })}\n`)
-        }
         const stdin = Object.assign(new EventEmitter(), {
-            write: (input: string) => queueMicrotask(() => {
+            write: (input: string) => queueMicrotask(async () => {
                 const requests = input.trim().split('\n').map((line) => JSON.parse(line))
-                if (requests.some(({ request }) => request.subtype === 'get_usage')) usageReads += 1
-                beforeAnswer?.(claude)
-                requests.forEach(respond)
+                const isRead = requests.some(({ request }) => request.subtype === 'get_usage')
+                const email = readConfig().oauthAccount.emailAddress
+                const answers: Record<string, unknown> = {
+                    initialize: { account: { email, subscriptionType: 'Claude Max' } },
+                    get_status: { sections: [{ rows: [{ label: 'Email', value: email }] }] },
+                    get_usage: isRead ? { rate_limits: await readUsage(claude) } : undefined
+                }
+                for (const { request_id, request } of requests) {
+                    const response = { request_id, response: answers[request.subtype] }
+                    stdout.emit('data', `${JSON.stringify({ type: 'control_response', response })}\n`)
+                }
             })
         })
         const claude = Object.assign(new EventEmitter(), { stdin, stdout, stderr: new EventEmitter() })
         return claude
     }
 
-    function signIn(organizationUuid: string) {
-        const oauthAccount = { emailAddress: EMAIL, organizationUuid }
-        writeFileSync(join(home, '.claude.json'), JSON.stringify({ oauthAccount }))
+    /** Like Claude, uses the values it stored for a minute, or for an hour if the endpoint refuses. */
+    async function readUsage(claude: EventEmitter) {
+        usageReads += 1
+        const answered = usage
+        const { oauthAccount: { accountUuid }, cachedUsageUtilization: stored } = readConfig()
+        await beforeAnswer?.(claude)
+        const age = stored?.accountUuid === accountUuid ? Date.now() - stored.fetchedAtMs : Infinity
+        if (age < (answered ? MINUTE_MS : HOUR_MS)) return stored.utilization
+        if (answered && storesUsage) {
+            writeConfig({ cachedUsageUtilization: { fetchedAtMs: Date.now(), accountUuid, utilization: answered } })
+        }
+        return answered
+    }
+
+    function readConfig() {
+        return JSON.parse(readFileSync(join(home, '.claude.json'), 'utf8'))
+    }
+
+    function writeConfig(changes: Record<string, unknown>) {
+        writeFileSync(join(home, '.claude.json'), JSON.stringify({ ...readConfig(), ...changes }))
+    }
+
+    function signIn(organizationUuid: string, accountUuid = 'user') {
+        writeConfig({ oauthAccount: { emailAddress: `${accountUuid}@example.com`, accountUuid, organizationUuid } })
     }
 
     function answer(utilization: number, resetsAt: number) {
@@ -162,6 +186,45 @@ describe('Claude usage reads', () => {
         expect(await poll()).toEqual({ asked: true, used: { five_hour: 0, seven_day: 41 } })
     })
 
+    it('asks right after a reset that only sessions reported', async () => {
+        fiveHourReset = Date.now() + 5 * MINUTE_MS
+        report({ five_hour: 90, seven_day: 40 })
+        usage = null
+        expect(await poll(true)).toEqual({ asked: true, used: { five_hour: 90, seven_day: 40 } })
+        pass(6 * MINUTE_MS)
+        usage = { five_hour: answer(1, fiveHourReset + 5 * HOUR_MS), seven_day: answer(41, weekReset) }
+        expect(await poll()).toEqual({ asked: true, used: { five_hour: 1, seven_day: 41 } })
+    })
+
+    it('keeps the later of two overlapping reads', async () => {
+        const overtake = async (nextUsage: typeof usage) => {
+            let finish!: () => void
+            const held = new Promise<void>((resolve) => { finish = resolve })
+            const started = new Promise<void>((resolve) => {
+                beforeAnswer = () => {
+                    beforeAnswer = null
+                    resolve()
+                    return held
+                }
+            })
+            const slowPoll = poll()
+            await started
+            pass(1000)
+            usage = nextUsage
+            const refresh = await poll(true)
+            finish()
+            return [refresh.used, (await slowPoll).used]
+        }
+        const later = { five_hour: 25, seven_day: 42 }
+        expect(await overtake({ five_hour: answer(25, fiveHourReset), seven_day: answer(42, weekReset) })).toEqual([later, later])
+        expect(await poll()).toEqual({ asked: false, used: later })
+
+        // A refresh that fails doesn't void the answer of the poll.
+        pass(HOUR_MS)
+        usage = { five_hour: answer(30, fiveHourReset), seven_day: answer(43, weekReset) }
+        expect(await overtake(null)).toEqual([later, { five_hour: 30, seven_day: 43 }])
+    })
+
     it('waits after a failed read as well', async () => {
         await poll()
         pass(15 * MINUTE_MS)
@@ -172,6 +235,62 @@ describe('Claude usage reads', () => {
         expect(await poll()).toEqual({ asked: false, used: { five_hour: 12, seven_day: 40 } })
         pass(MINUTE_MS)
         expect((await poll()).asked).toBe(true)
+    })
+
+    it('tells how old the values are when a read brings no newer ones', async () => {
+        await poll()
+        usage = null
+        pass(14 * MINUTE_MS)
+        expect((await probeClaudeQuota(env)).note).toBeNull()
+        const refreshed = await probeClaudeQuota(env, { refresh: true })
+        expect(refreshed.note).toBe('Read about 14 min ago; Claude gave no newer values')
+        pass(4 * HOUR_MS)
+        const old = await probeClaudeQuota(env)
+        expect(old.buckets.map((bucket) => bucket.id)).toEqual(['claude-seven_day'])
+        expect(old.note).toBe('Read about 4 h ago; Claude gave no newer values')
+
+        pass(15 * MINUTE_MS)
+        usage = { five_hour: answer(1, fiveHourReset + 5 * HOUR_MS), seven_day: answer(41, weekReset) }
+        expect((await probeClaudeQuota(env)).note).toBeNull()
+        pass(MINUTE_MS / 2)
+        expect((await probeClaudeQuota(env, { refresh: true })).note).toBeNull()
+    })
+
+    it('keeps newer values when Claude answers with stored ones', async () => {
+        await poll()
+        pass(10 * MINUTE_MS)
+        report({ five_hour: 20, seven_day: 41 })
+        pass(MINUTE_MS)
+        usage = null
+        expect(await poll(true)).toEqual({ asked: true, used: { five_hour: 20, seven_day: 41 } })
+
+        _resetAgentQuotasCacheForTests()
+        rmSync(join(home, 'agent-quotas-live'), { recursive: true })
+        pass(3 * MINUTE_MS)
+        expect(await poll()).toEqual({ asked: true, used: { five_hour: 12, seven_day: 40 } })
+        pass(MINUTE_MS)
+        expect((await probeClaudeQuota(env)).note).toBe('Read about 15 min ago; Claude gave no newer values')
+    })
+
+    it('counts an answer as new when Claude did not store it', async () => {
+        await poll()
+        pass(10 * MINUTE_MS)
+        report({ five_hour: 20, seven_day: 41 })
+        storesUsage = false
+        usage = { five_hour: answer(25, fiveHourReset), seven_day: answer(42, weekReset) }
+        expect(await poll(true)).toEqual({ asked: true, used: { five_hour: 25, seven_day: 42 } })
+    })
+
+    it('ignores values Claude stored for another organization of the login', async () => {
+        await poll()
+        pass(MINUTE_MS / 2)
+        signIn('org-2')
+        usage = { five_hour: answer(50, fiveHourReset + HOUR_MS), seven_day: answer(60, weekReset + HOUR_MS) }
+        expect(await poll()).toEqual({ asked: true, used: {} })
+        pass(14 * MINUTE_MS)
+        expect((await poll()).asked).toBe(false)
+        pass(MINUTE_MS)
+        expect(await poll()).toEqual({ asked: true, used: { five_hour: 50, seven_day: 60 } })
     })
 
     it('does not wait for a window the plan lacks', async () => {
@@ -203,7 +322,7 @@ describe('Claude usage reads', () => {
         const firstUsage = usage
         beforeAnswer = () => {
             beforeAnswer = null
-            signIn('org-2')
+            signIn('org-2', 'other')
             usage = { five_hour: answer(50, fiveHourReset + HOUR_MS), seven_day: answer(60, weekReset + HOUR_MS) }
         }
         expect(await poll()).toEqual({ asked: true, used: { five_hour: 50, seven_day: 60 } })
@@ -213,23 +332,30 @@ describe('Claude usage reads', () => {
         expect(await poll()).toEqual({ asked: true, used: { five_hour: 12, seven_day: 40 } })
     })
 
-    it('ignores a first response that can be from before a login change', async () => {
+    it.each([
+        { timeout: undefined, minutes: 10, ends: true },
+        { timeout: '1200000', minutes: 20, ends: true },
+        { timeout: '0', minutes: 60, ends: false }
+    ])('ignores a first response that can be from before a login change (API_TIMEOUT_MS $timeout)', async ({ timeout, minutes, ends }) => {
+        env.API_TIMEOUT_MS = timeout
+        vi.stubEnv('API_TIMEOUT_MS', timeout)
         startTurn()
         signIn('org-2')
+        startTurn()
+        pass((minutes - 1) * MINUTE_MS)
         report({ five_hour: 82, seven_day: 41 })
         usage = { five_hour: answer(5, fiveHourReset + HOUR_MS), seven_day: answer(60, weekReset + HOUR_MS) }
         expect(await poll()).toEqual({ asked: true, used: { five_hour: 5, seven_day: 60 } })
 
-        pass(9 * MINUTE_MS)
-        report({ five_hour: 6, seven_day: 60 }, { resetShift: HOUR_MS })
-        expect(await poll()).toEqual({ asked: false, used: { five_hour: 5, seven_day: 60 } })
-        // By now Claude has given up on every request from before.
         pass(MINUTE_MS)
         report({ five_hour: 7, seven_day: 61 }, { resetShift: HOUR_MS })
-        expect(await poll()).toEqual({ asked: false, used: { five_hour: 7, seven_day: 61 } })
+        expect(await poll()).toEqual({
+            asked: false,
+            used: ends ? { five_hour: 7, seven_day: 61 } : { five_hour: 5, seven_day: 60 }
+        })
     })
 
-    it('tells the responses of two logins apart by their reset times', async () => {
+    it('tells the responses of several logins apart by their reset times', async () => {
         report({ five_hour: 82, seven_day: 41 })
         signIn('org-2')
         report({ five_hour: 83, seven_day: 41 })
@@ -239,10 +365,18 @@ describe('Claude usage reads', () => {
         report({ five_hour: 6, seven_day: 60 }, { resetShift: HOUR_MS })
         expect(await poll()).toEqual({ asked: false, used: { five_hour: 6, seven_day: 60 } })
 
-        // Now both earlier logins can still get responses.
         signIn('org-3')
         report({ five_hour: 84, seven_day: 41 })
+        report({ five_hour: 7, seven_day: 60 }, { resetShift: HOUR_MS })
         usage = { five_hour: answer(20, fiveHourReset + 2 * HOUR_MS), seven_day: answer(30, weekReset + 2 * HOUR_MS) }
         expect(await poll()).toEqual({ asked: true, used: { five_hour: 20, seven_day: 30 } })
+        pass(MINUTE_MS)
+        report({ five_hour: 21, seven_day: 31 }, { resetShift: 2 * HOUR_MS })
+        expect(await poll()).toEqual({ asked: false, used: { five_hour: 21, seven_day: 31 } })
+
+        signIn('org-1')
+        report({ five_hour: 85, seven_day: 42 })
+        report({ five_hour: 22, seven_day: 31 }, { resetShift: 2 * HOUR_MS })
+        expect(await poll()).toEqual({ asked: false, used: { five_hour: 85, seven_day: 42 } })
     })
 })
