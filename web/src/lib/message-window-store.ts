@@ -583,6 +583,7 @@ function deriveSeqBounds(messages: DecryptedMessage[]): { oldestSeq: number | nu
 }
 
 function messagePosition(message: DecryptedMessage): MessagePosition | null {
+    if (message.shownAt) return message.shownAt
     return typeof message.seq === 'number'
         ? { at: message.invokedAt ?? message.createdAt, seq: message.seq }
         : null
@@ -598,7 +599,8 @@ function derivePosition(
 ): MessagePosition | null {
     let selected: MessagePosition | null = null
     for (const message of messages) {
-        const candidate = messagePosition(message)
+        // A placed subagent call can outlast the row at its place.
+        const candidate = message.shownAt ? null : messagePosition(message)
         if (!candidate) continue
         if (!selected) {
             selected = candidate
@@ -724,35 +726,99 @@ function dropSupersededReasoningSnapshots(messages: DecryptedMessage[]): Decrypt
         getReasoningStreamId(message.content) === null || survivors.has(message.id))
 }
 
-/** Pick the dropped Agent/Task tool calls that spawned sidechain rows still in
- *  the window. The tracer can only attach sidechain rows to their parent card,
- *  so trimming the parent away hides every row of a long subagent run and can
- *  leave the tail showing a single message. */
-function findDroppedSubagentParents(
-    kept: DecryptedMessage[],
-    dropped: DecryptedMessage[]
-): DecryptedMessage[] {
-    if (dropped.length === 0) return []
-    const parentToolUseIds = new Set<string>()
-    for (const message of kept) {
-        const normalized = normalizeDecryptedMessage(message)
-        if (normalized?.isSidechain && normalized.parentToolUseId) {
-            parentToolUseIds.add(normalized.parentToolUseId)
-        }
+/** The tool call that started the subagent a row belongs to, or null for a row
+ *  of the conversation itself. */
+function getSubagentCallId(message: DecryptedMessage): string | null {
+    const record = unwrapRoleWrappedRecordEnvelope(message.content)
+    if (record?.role !== 'agent') return null
+    const content = record.content as { type?: unknown; data?: unknown } | null
+    if (content?.type !== 'output') return null
+    const data = content.data as { isSidechain?: unknown; parentToolUseId?: unknown } | null
+    return data?.isSidechain && typeof data.parentToolUseId === 'string' ? data.parentToolUseId : null
+}
+
+/** The tool calls a row makes or holds the results of. */
+function getToolCallIds(message: DecryptedMessage): string[] {
+    const normalized = normalizeDecryptedMessage(message)
+    if (normalized?.role !== 'agent') return []
+    return normalized.content.flatMap((content) => {
+        if (content.type === 'tool-call') return [content.id]
+        return content.type === 'tool-result' ? [content.tool_use_id] : []
+    })
+}
+
+/** Pick the Agent/Task calls among `older` that started subagents with rows in
+ *  `rows`, and place each one, with its result, at the first of those rows. The
+ *  tracer can only show the rows in the card of their call, so without it a
+ *  long subagent run is invisible and can leave the chat blank. At its own
+ *  position, above all loaded rows, every older page would cut the card off
+ *  from them. Without its result the card would look as if it was running. */
+function placeSubagentCalls(older: DecryptedMessage[], rows: DecryptedMessage[]): DecryptedMessage[] {
+    if (older.length === 0) return []
+    const firstRowAt = new Map<string, MessagePosition>()
+    const noteRow = (row: DecryptedMessage) => {
+        const callId = getSubagentCallId(row)
+        const position = messagePosition(row)
+        if (!callId || !position) return
+        const first = firstRowAt.get(callId)
+        if (!first || comparePosition(position, first) < 0) firstRowAt.set(callId, position)
     }
-    if (parentToolUseIds.size === 0) return []
-    return dropped.filter((message) => {
-        const normalized = normalizeDecryptedMessage(message)
-        return normalized?.role === 'agent' && normalized.content.some((content) => (
-            content.type === 'tool-call' && parentToolUseIds.has(content.id)
-        ))
+    rows.forEach(noteRow)
+    if (firstRowAt.size === 0) return []
+
+    const calls = older
+        .map((row) => ({ row, ids: getToolCallIds(row) }))
+        .filter(({ ids }) => ids.length > 0)
+        .sort((left, right) => (right.row.seq ?? 0) - (left.row.seq ?? 0))
+    const place = ({ row, ids }: (typeof calls)[number]): DecryptedMessage[] => {
+        const [shownAt] = ids.flatMap((id) => firstRowAt.get(id) ?? []).sort(comparePosition)
+        return shownAt ? [{ ...row, shownAt }] : []
+    }
+    // Newest first: a nested subagent's call is itself a row of the outer one.
+    // The outer result can be newer still, so nothing is picked before all
+    // places are known.
+    for (const call of calls) place(call).forEach(noteRow)
+    return calls.flatMap(place)
+}
+
+/** Trimming can take the place where a card is shown, but not that of its call.
+ *  The card then goes back there. The call can be the oldest loaded row itself. */
+function returnSubagentCalls(
+    trim: ReturnType<typeof sliceForTrim<DecryptedMessage>>,
+    loadedFrom: MessagePosition | null
+): typeof trim {
+    const oldest = loadedFrom ?? derivePosition(trim.kept, 'oldest')
+    const newest = derivePosition(trim.kept, 'newest')
+    const returned = new Map(trim.dropped.flatMap(({ shownAt, ...call }) => {
+        const position = shownAt ? messagePosition(call) : null
+        if (!position || !oldest || !newest) return []
+        const isInside = comparePosition(position, oldest) >= 0 && comparePosition(position, newest) < 0
+        return isInside ? [[call.id, call] as const] : []
+    }))
+    return {
+        kept: [...trim.kept, ...returned.values()],
+        dropped: trim.dropped.filter((message) => !returned.has(message.id))
+    }
+}
+
+/** Reading back can reach a call that is already shown further down. Its card
+ *  may be the one the reader is looking at, so it does not move away now. */
+function keepSubagentCallPlaces(previous: InternalState, incoming: DecryptedMessage[]): DecryptedMessage[] {
+    if (previous.viewMode !== 'history') return incoming
+    const places = new Map(previous.messages.flatMap((message) => (
+        message.shownAt ? [[message.id, message.shownAt] as const] : []
+    )))
+    return incoming.map((message) => {
+        const shownAt = places.get(message.id)
+        return shownAt ? { ...message, shownAt } : message
     })
 }
 
 function trimPreservingQueued(
     incoming: DecryptedMessage[],
     regularLimit: number,
-    mode: 'append' | 'prepend'
+    mode: 'append' | 'prepend',
+    loadedFrom: MessagePosition | null = null
 ): { kept: DecryptedMessage[]; dropped: DecryptedMessage[]; oldest: MessagePosition | null } {
     const messages = dropSupersededReasoningSnapshots(incoming)
     const queued = messages.filter(isQueuedForInvocation)
@@ -760,19 +826,20 @@ function trimPreservingQueued(
     const nonQueued = messages.filter((message) => !queuedIds.has(message.id))
     const agentRuns = nonQueued.filter(isCodexAgentRunMessage)
     const regular = nonQueued.filter((message) => !isCodexAgentRunMessage(message))
-    const regularTrim = sliceForTrim(regular, Math.max(0, regularLimit - queued.length), mode)
+    const regularTrim = returnSubagentCalls(
+        sliceForTrim(regular, Math.max(0, regularLimit - queued.length), mode),
+        loadedFrom
+    )
     const agentRunTrim = sliceForTrim(agentRuns, AGENT_RUN_WINDOW_SIZE, mode)
     const kept = mergeMessages([...regularTrim.kept, ...agentRunTrim.kept], queued)
-    const parents = findDroppedSubagentParents(regularTrim.kept, regularTrim.dropped)
-    const parentIds = new Set(parents.map((message) => message.id))
+    const calls = placeSubagentCalls(regularTrim.dropped, regularTrim.kept)
+    const callIds = new Set(calls.map((message) => message.id))
     return {
-        kept: parents.length > 0 ? mergeMessages(kept, parents) : kept,
+        kept: calls.length > 0 ? mergeMessages(kept, calls) : kept,
         dropped: [
-            ...regularTrim.dropped.filter((message) => !parentIds.has(message.id)),
+            ...regularTrim.dropped.filter((message) => !callIds.has(message.id)),
             ...agentRunTrim.dropped
         ],
-        // Pinned parents sit outside the contiguous window; paging older must
-        // resume from the window edge, not from them, or the gap is skipped.
         oldest: derivePosition(kept, 'oldest')
     }
 }
@@ -822,7 +889,10 @@ function mergeIntoWindow(
     const regularLimit = options.regularLimit
         ?? (previous.viewMode === 'history' ? HISTORY_WINDOW_SIZE : VISIBLE_WINDOW_SIZE)
     const merged = mergeMessages(previous.messages, retainedIncoming)
-    const { kept, dropped, oldest: oldestKept } = trimPreservingQueued(merged, regularLimit, mode)
+    const loadedFrom = mode === 'prepend'
+        ? readPosition(previous.oldestPositionAt, previous.oldestPositionSeq)
+        : null
+    const { kept, dropped, oldest: oldestKept } = trimPreservingQueued(merged, regularLimit, mode, loadedFrom)
     let next = buildState(previous, {
         messages: kept,
         ...(options.advanceTailRevision
@@ -914,18 +984,24 @@ function applyLatestResponse(
                 ? { ...message, queueDismissed: true }
                 : message
         ))
+    const changedSinceRequest = (message: DecryptedMessage) => {
+        const known = options.requestBaseline.get(message.id)
+        // Live rows can move the card of a placed call, which is no news about it.
+        return known !== message && !(known && message.shownAt)
+    }
     const concurrentServerRows = previous.messages.filter((message) => (
-        !optimisticMessage(message)
-        && options.requestBaseline.get(message.id) !== message
+        !optimisticMessage(message) && changedSinceRequest(message)
     ))
     const preserved = options.replaceServerRows
-        ? previous.messages.filter((message) => (
-            optimisticMessage(message)
-            || options.requestBaseline.get(message.id) !== message
-        ))
+        ? previous.messages.filter((message) => optimisticMessage(message) || changedSinceRequest(message))
         : previous.messages
     const authoritative = mergeMessages(preserved, retainedResponseMessages)
-    const incoming = mergeMessages(authoritative, concurrentServerRows)
+    const loadedIds = new Set(authoritative.map((message) => message.id))
+    const missingCalls = (response.subagentCalls ?? []).filter((call) => !loadedIds.has(call.id))
+    const incoming = mergeMessages(authoritative, [
+        ...placeSubagentCalls(missingCalls, authoritative),
+        ...concurrentServerRows
+    ])
     const { kept, dropped, oldest: oldestKept } = trimPreservingQueued(incoming, options.trimLimit ?? VISIBLE_WINDOW_SIZE, 'append')
     const snapshotHead = pagePosition(response.page.snapshotHeadAt, response.page.snapshotHeadSeq)
         ?? derivePosition(response.messages, 'newest')
@@ -1643,7 +1719,11 @@ export async function fetchOlderMessages(
                     warning: null
                 })
             }
-            const merged = mergeIntoWindow(previous, response.messages, {
+            const extended = buildState(previous, {
+                oldestPositionAt: response.page.nextBeforeAt,
+                oldestPositionSeq: response.page.nextBeforeSeq
+            })
+            const merged = mergeIntoWindow(extended, keepSubagentCallPlaces(previous, response.messages), {
                 mode: 'prepend',
                 regularLimit: OLDER_LOAD_WINDOW_SIZE
             })
@@ -1656,8 +1736,6 @@ export async function fetchOlderMessages(
                 // A later epoch can stand for a late row that never arrived
                 // live. The next tail sync only finds it with the old epoch.
                 epoch: previous.epoch ?? response.page.epoch,
-                oldestPositionAt: response.page.nextBeforeAt,
-                oldestPositionSeq: response.page.nextBeforeSeq,
                 isLoadingMore: false,
                 historyVersion,
                 warning: null

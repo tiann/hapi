@@ -667,6 +667,155 @@ describe('MessageService message pagination', () => {
     })
 })
 
+describe('MessageService subagent calls', () => {
+    function setup(tag: string) {
+        const store = makeStore()
+        const session = makeSession(store, tag)
+        const service = new MessageService(store, makeIo(() => {}), makePublisher() as any)
+        const addRow = (content: unknown[], parentToolUseId?: string, role = 'assistant') => store.messages.addMessage(session.id, {
+            role: 'agent',
+            content: {
+                type: 'output',
+                data: {
+                    type: role,
+                    ...(parentToolUseId ? { isSidechain: true, parentToolUseId } : {}),
+                    message: { role, content }
+                }
+            }
+        })
+        return {
+            store,
+            sessionId: session.id,
+            addCall: (toolUseId: string, parentToolUseId?: string) => addRow(
+                [{ type: 'tool_use', id: toolUseId, name: 'Agent', input: { prompt: 'work' } }],
+                parentToolUseId
+            ),
+            addResult: (toolUseId: string, parentToolUseId?: string) => addRow(
+                [{ type: 'tool_result', tool_use_id: toolUseId, content: 'launched' }],
+                parentToolUseId,
+                'user'
+            ),
+            addStep: (parentToolUseId: string) => addRow([{ type: 'text', text: 'step' }], parentToolUseId),
+            getPage: (options: Partial<Parameters<MessageService['getMessagesPage']>[1]> = {}) => (
+                service.getMessagesPage(session.id, { limit: 2, ...options })
+            )
+        }
+    }
+
+    const ids = (messages?: Array<{ id: string }>) => messages?.map((message) => message.id)
+
+    it('sends the call that started a subagent along with a latest page of its rows', () => {
+        const { addCall, addStep, getPage } = setup('subagent-call')
+        const call = addCall('toolu_agent')
+        addStep('toolu_agent')
+        const steps = [addStep('toolu_agent'), addStep('toolu_agent')]
+
+        const response = getPage()
+
+        expect(ids(response.messages)).toEqual(ids(steps))
+        expect(ids(response.subagentCalls)).toEqual([call.id])
+        expect(response.page).toMatchObject({ nextBeforeSeq: steps[0]!.seq, hasMore: true })
+    })
+
+    it('leaves out calls and results that are in the page', () => {
+        const { addCall, addStep, addResult, getPage } = setup('subagent-call-in-page')
+        const call = addCall('toolu_agent')
+        addStep('toolu_agent')
+        expect(getPage()).not.toHaveProperty('subagentCalls')
+
+        addStep('toolu_agent')
+        addResult('toolu_agent')
+        expect(ids(getPage().subagentCalls)).toEqual([call.id])
+    })
+
+    it('sends the result of a background launch along with its call', () => {
+        const { addCall, addStep, addResult, getPage } = setup('subagent-call-launched')
+        const outer = [addCall('toolu_outer'), addResult('toolu_outer')]
+        const inner = [addCall('toolu_inner', 'toolu_outer'), addResult('toolu_inner', 'toolu_outer')]
+        Array.from({ length: 3 }, () => addStep('toolu_inner'))
+
+        expect(ids(getPage().subagentCalls)).toEqual(ids([...outer, ...inner]))
+    })
+
+    it('finds a result that is stored after its call was looked up', () => {
+        const { addCall, addStep, addResult, getPage } = setup('subagent-call-late-result')
+        const older = addCall('toolu_older')
+        const call = addCall('toolu_agent')
+        Array.from({ length: 3 }, () => addStep('toolu_agent'))
+        expect(ids(getPage().subagentCalls)).toEqual([call.id])
+
+        const result = addResult('toolu_agent')
+        addStep('toolu_agent')
+        addStep('toolu_older')
+        expect(ids(getPage().subagentCalls)).toEqual([older.id, call.id, result.id])
+    })
+
+    it('sends calls with reset pages, but not with older or newer pages', () => {
+        const { store, sessionId, addCall, addStep, getPage } = setup('subagent-call-directions')
+        const call = addCall('toolu_agent')
+        const steps = Array.from({ length: 5 }, () => addStep('toolu_agent'))
+        const position = (step: typeof call) => ({ at: step.invokedAt ?? step.createdAt, seq: step.seq })
+
+        expect(getPage({ before: position(steps[4]!) })).not.toHaveProperty('subagentCalls')
+        expect(getPage({ after: position(steps[2]!), epoch: 0 })).not.toHaveProperty('subagentCalls')
+
+        store.messages.bumpMessageEpoch(sessionId)
+        const reset = getPage({ after: position(steps[2]!), epoch: 0 })
+        expect(reset.page.reset).toBe(true)
+        expect(ids(reset.subagentCalls)).toEqual([call.id])
+    })
+
+    it('follows a nested subagent up to the call in the conversation', () => {
+        const { addCall, addStep, getPage } = setup('subagent-call-nested')
+        const outer = addCall('toolu_outer')
+        const inner = addCall('toolu_inner', 'toolu_outer')
+        Array.from({ length: 3 }, () => addStep('toolu_inner'))
+
+        expect(ids(getPage().subagentCalls)).toEqual([outer.id, inner.id])
+    })
+
+    it('finds a call that is stored after the first rows of its subagent', () => {
+        const { addCall, addStep, getPage } = setup('subagent-call-late')
+        addStep('toolu_agent')
+        expect(getPage()).not.toHaveProperty('subagentCalls')
+
+        const call = addCall('toolu_agent')
+        addStep('toolu_agent')
+        addStep('toolu_agent')
+        expect(ids(getPage().subagentCalls)).toEqual([call.id])
+    })
+
+    it('does not search old rows again after a row that is stored late', () => {
+        const { store, sessionId, addCall, addStep, getPage } = setup('subagent-call-backdated')
+        const call = addCall('toolu_agent')
+        Array.from({ length: 3 }, () => addStep('toolu_agent'))
+        const { epoch } = getPage().page
+
+        // Only a search would notice that this row no longer holds the call.
+        const db = (store as unknown as { db: { run: (sql: string, ...params: unknown[]) => void } }).db
+        const other = JSON.stringify({ role: 'agent', content: { type: 'text', text: 'other' } })
+        db.run('UPDATE messages SET content = ? WHERE id = ?', other, call.id)
+        store.messages.addMessage(sessionId, { role: 'agent', content: { type: 'text', text: 'late' } }, undefined, undefined, 1)
+
+        const response = getPage()
+        expect(response.page.epoch).toBe(epoch + 1)
+        expect(ids(response.subagentCalls)).toEqual([call.id])
+    })
+
+    it('searches again after a rewind, which frees the seqs it cuts off', () => {
+        const { store, sessionId, addCall, addStep, getPage } = setup('subagent-call-rewind')
+        store.messages.addMessage(sessionId, { role: 'user', content: { type: 'text', text: 'prompt' } }, 'prompt')
+        addStep('toolu_agent')
+        expect(getPage()).not.toHaveProperty('subagentCalls')
+
+        store.messages.truncateMessagesFromLocalId(sessionId, 'prompt')
+        const call = addCall('toolu_agent')
+        addStep('toolu_agent')
+        addStep('toolu_agent')
+        expect(ids(getPage().subagentCalls)).toEqual([call.id])
+    })
+})
+
 describe('MessageService.getQueuedState', () => {
     it('returns requested queued and invoked local IDs from the requested session', () => {
         const store = makeStore()

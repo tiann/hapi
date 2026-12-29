@@ -497,8 +497,13 @@ export class MessageService {
                 ).length > 0
         }
 
+        const subagentCalls = direction === 'latest'
+            ? toVisibleDecryptedMessages(this.store.messages.getMissingSubagentCalls(sessionId, stored))
+            : []
+
         return {
             messages,
+            ...(subagentCalls.length > 0 ? { subagentCalls } : {}),
             page: {
                 ...(direction === 'latest' ? { readThroughRevision: this.store.sessions.getSession(sessionId)?.contentRevision ?? 0 } : {}),
                 direction,

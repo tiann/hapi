@@ -146,6 +146,46 @@ function makeAgentRunMessage(id: string, seq: number, at: number): DecryptedMess
     } as DecryptedMessage
 }
 
+/** A row written by Claude: a step of the subagent that `parentToolUseId`
+ *  started, or of the conversation. It calls a subagent, holds the result of
+ *  such a call, or says its id. */
+function makeClaudeMessage(props: {
+    id: string
+    seq: number
+    parentToolUseId?: string
+    startsToolUseId?: string
+    resultOfToolUseId?: string
+}): DecryptedMessage {
+    const role = props.resultOfToolUseId ? 'user' : 'assistant'
+    const block = props.resultOfToolUseId
+        ? { type: 'tool_result', tool_use_id: props.resultOfToolUseId, content: props.id }
+        : props.startsToolUseId
+            ? { type: 'tool_use', id: props.startsToolUseId, name: 'Agent', input: { prompt: props.id } }
+            : { type: 'text', text: props.id }
+    return {
+        id: props.id,
+        seq: props.seq,
+        localId: null,
+        content: {
+            role: 'agent',
+            content: {
+                type: 'output',
+                data: {
+                    type: role,
+                    uuid: props.id,
+                    parentUuid: `before-${props.id}`,
+                    ...(props.parentToolUseId
+                        ? { isSidechain: true, parentToolUseId: props.parentToolUseId }
+                        : {}),
+                    message: { role, content: [block] }
+                }
+            }
+        },
+        createdAt: props.seq * 1_000,
+        invokedAt: props.seq * 1_000
+    } as DecryptedMessage
+}
+
 function latestResponse(
     messages: DecryptedMessage[],
     options: {
@@ -1979,6 +2019,283 @@ describe('history view and older pagination', () => {
 
         await fetchOlderMessages(createApi(getMessages), id)
         expect(getMessages.mock.calls[1]?.[1]).toMatchObject({ beforeSeq: 8 })
+    })
+})
+
+describe('subagents whose call is older than the loaded messages', () => {
+    const call = makeClaudeMessage({ id: 'task-call', seq: 7, startsToolUseId: 'toolu_agent' })
+    const launched = makeClaudeMessage({ id: 'launched', seq: 8, resultOfToolUseId: 'toolu_agent' })
+    const answer = makeClaudeMessage({ id: 'answer', seq: 500 })
+    const steps = [501, 502].map((seq) => (
+        makeClaudeMessage({ id: `step-${seq}`, seq, parentToolUseId: 'toolu_agent' })
+    ))
+    const latestPage = (messages: DecryptedMessage[], subagentCalls?: DecryptedMessage[]): MessagesResponse => ({
+        ...latestResponse(messages, {
+            hasMore: true,
+            nextBeforeAt: messages[0]!.createdAt,
+            nextBeforeSeq: messages[0]!.seq
+        }),
+        subagentCalls
+    })
+    const lastPage = (messages: DecryptedMessage[] = []) => (
+        beforeResponse(messages, { nextBeforeAt: null, nextBeforeSeq: null })
+    )
+    const conversation = (from: number, to: number) => Array.from({ length: to - from + 1 }, (_, index) => (
+        makeClaudeMessage({ id: `answer-${from + index}`, seq: from + index })
+    ))
+    const shownIds = (id: string) => getMessageWindowState(id).messages.map((message) => message.id)
+    const shownBlocks = (id: string) => reduceChatBlocks(
+        getMessageWindowState(id).messages.flatMap((message) => normalizeDecryptedMessage(message) ?? []),
+        null
+    ).blocks
+
+    it('shows the cards of a page that holds nothing but subagent rows', async () => {
+        const id = sessionId('subagent-rows-only')
+        const respond = (subagentCalls?: DecryptedMessage[]) => vi.fn()
+            .mockResolvedValueOnce(latestPage(steps, subagentCalls))
+            .mockResolvedValueOnce(lastPage())
+
+        await syncTailMessages(createApi(respond()), id)
+        expect(shownBlocks(id)).toEqual([])
+
+        clearMessageWindow(id)
+        await syncTailMessages(createApi(respond([call])), id)
+        expect(shownBlocks(id)).toMatchObject([
+            { kind: 'tool-call', children: [{ text: 'step-501' }, { text: 'step-502' }] }
+        ])
+    })
+
+    it('shows the card at the first loaded row and pages older from the page itself', async () => {
+        const id = sessionId('subagent-call-placed')
+        const getMessages = vi.fn()
+            .mockResolvedValueOnce(latestPage([answer, ...steps], [call, launched]))
+            .mockResolvedValueOnce(lastPage())
+        const api = createApi(getMessages)
+
+        await syncTailMessages(api, id)
+        expect(shownIds(id)).toEqual(['answer', 'task-call', 'launched', 'step-501', 'step-502'])
+        expect(shownBlocks(id)).toMatchObject([{ text: 'answer' }, { tool: { state: 'completed' } }])
+
+        await fetchOlderMessages(api, id)
+        expect(getMessages.mock.calls[1]?.[1]).toMatchObject({ beforeAt: 500_000, beforeSeq: 500 })
+    })
+
+    it('shows nested subagents inside the finished card of the first one', async () => {
+        const id = sessionId('subagent-call-nested')
+        const makeCall = (seq: number, parentToolUseId: string, startsToolUseId: string) => (
+            makeClaudeMessage({ id: startsToolUseId, seq, parentToolUseId, startsToolUseId })
+        )
+        const nested = [makeCall(8, 'toolu_agent', 'toolu_middle'), makeCall(9, 'toolu_middle', 'toolu_inner')]
+        const finished = makeClaudeMessage({ id: 'finished', seq: 10, resultOfToolUseId: 'toolu_agent' })
+        const innerSteps = [501, 502].map((seq) => (
+            makeClaudeMessage({ id: `step-${seq}`, seq, parentToolUseId: 'toolu_inner' })
+        ))
+
+        await syncTailMessages(createApi(async () => (
+            latestPage([answer, ...innerSteps], [call, ...nested, finished])
+        )), id)
+
+        expect(shownBlocks(id)).toMatchObject([
+            { text: 'answer' },
+            {
+                tool: { state: 'completed' },
+                children: [{ children: [{ children: [{ text: 'step-501' }, { text: 'step-502' }] }] }]
+            }
+        ])
+    })
+
+    it.each([
+        ['moves the card to its own place when the call loads at the tail', 'tail', ['task-call', 'launched', 'said', 'answer', 'step-501', 'step-502']],
+        ['leaves the card in place when reading back reaches the call', 'history', ['said', 'answer', 'task-call', 'launched', 'step-501', 'step-502']]
+    ] as const)('%s', async (_name, viewMode, expected) => {
+        const id = sessionId(`subagent-call-reached-${viewMode}`)
+        const api = createApi(vi.fn()
+            .mockResolvedValueOnce(latestPage([answer, ...steps], [call, launched]))
+            .mockResolvedValueOnce(lastPage([call, launched, makeClaudeMessage({ id: 'said', seq: 9 })])))
+        await syncTailMessages(api, id)
+
+        setMessageViewMode(id, viewMode)
+        await fetchOlderMessages(api, id)
+
+        expect(shownIds(id)).toEqual(expected)
+    })
+
+    it.each([
+        ['goes back to its call when reading back trims its place', 500, 'answer-1302', ['late-call', 'late-result']],
+        ['leaves the window when reading back also trims its call', 800, 'answer-1000', []]
+    ])('the card %s', async (_name, olderCount, newest, expected) => {
+        const id = sessionId(`subagent-call-place-trimmed-${olderCount}`)
+        const placed = [
+            makeClaudeMessage({ id: 'late-call', seq: 1_150, startsToolUseId: 'toolu_late' }),
+            makeClaudeMessage({ id: 'late-result', seq: 1_151, resultOfToolUseId: 'toolu_late' })
+        ]
+        const lateSteps = [1_599, 1_600].map((seq) => (
+            makeClaudeMessage({ id: `step-${seq}`, seq, parentToolUseId: 'toolu_late' })
+        ))
+        const api = createApi(vi.fn()
+            .mockResolvedValueOnce(latestPage([...conversation(1_301, 1_598), ...lateSteps], placed))
+            .mockResolvedValueOnce(beforeResponse(
+                [...conversation(1_001, 1_149), ...placed, ...conversation(1_152, 1_300)],
+                { nextBeforeAt: 1_001_000, nextBeforeSeq: 1_001, hasMore: true }
+            ))
+            .mockResolvedValueOnce(lastPage(conversation(1_001 - olderCount, 1_000))))
+        await syncTailMessages(api, id)
+        setMessageViewMode(id, 'history')
+
+        await fetchOlderMessages(api, id)
+        expect(shownIds(id).slice(-4)).toEqual(['late-call', 'late-result', 'step-1599', 'step-1600'])
+
+        await fetchOlderMessages(api, id)
+        const shown = shownIds(id)
+        expect(shown.at(-1)).toBe(newest)
+        const beforeCall = shown.indexOf('answer-1149')
+        expect(shown.filter((shownId) => !shownId.startsWith('answer-'))).toEqual(expected)
+        expect(shown.slice(beforeCall + 1, beforeCall + 1 + expected.length)).toEqual(expected)
+    })
+
+    it.each([
+        ['the older page', 700],
+        ['a live message', 900]
+    ])('the card goes back to a call at the very start of the loaded rows when %s trims its place', async (trimmedBy, start) => {
+        const id = sessionId(`subagent-call-at-the-start-${start}`)
+        const placed = [
+            makeClaudeMessage({ id: 'late-call', seq: start, startsToolUseId: 'toolu_late' }),
+            makeClaudeMessage({ id: 'late-result', seq: start + 1, resultOfToolUseId: 'toolu_late' })
+        ]
+        const lateSteps = [1_599, 1_600].map((seq) => (
+            makeClaudeMessage({ id: `step-${seq}`, seq, parentToolUseId: 'toolu_late' })
+        ))
+        const api = createApi(vi.fn()
+            .mockResolvedValueOnce(latestPage([...conversation(1_301, 1_598), ...lateSteps], placed))
+            .mockResolvedValueOnce(beforeResponse(
+                [...placed, ...conversation(start + 2, 1_300)],
+                { nextBeforeAt: start * 1_000, nextBeforeSeq: start, hasMore: true }
+            )))
+        await syncTailMessages(api, id)
+        setMessageViewMode(id, 'history')
+
+        await fetchOlderMessages(api, id)
+        if (trimmedBy === 'a live message') {
+            expect(shownIds(id).slice(-4)).toEqual(['late-call', 'late-result', 'step-1599', 'step-1600'])
+            ingestIncomingMessages(id, conversation(1_601, 1_601))
+        }
+
+        expect(shownIds(id).slice(0, 3)).toEqual(['late-call', 'late-result', `answer-${start + 2}`])
+    })
+
+    it('shows the card at the result of the call when that comes before the steps', async () => {
+        const id = sessionId('subagent-result-loaded')
+        const said = makeClaudeMessage({ id: 'said', seq: 497 })
+        const launch = makeClaudeMessage({ id: 'launch', seq: 498, startsToolUseId: 'toolu_agent' })
+        const result = makeClaudeMessage({ id: 'launch-result', seq: 499, resultOfToolUseId: 'toolu_agent' })
+        const card = { tool: { state: 'completed' }, children: [{ text: 'step-501' }, { text: 'step-502' }] }
+        const api = createApi(vi.fn()
+            .mockResolvedValueOnce(latestPage([result, answer, ...steps], [launch]))
+            .mockResolvedValueOnce(lastPage([said, launch])))
+
+        await syncTailMessages(api, id)
+        expect(shownBlocks(id)).toMatchObject([card, { text: 'answer' }])
+
+        setMessageViewMode(id, 'history')
+        await fetchOlderMessages(api, id)
+        expect(shownBlocks(id)).toMatchObject([{ text: 'said' }, card, { text: 'answer' }])
+    })
+
+    it('shows the card at the first step when the result of the call comes later', async () => {
+        const id = sessionId('subagent-result-after-steps')
+        const page = latestPage([
+            steps[0]!,
+            makeClaudeMessage({ id: 'said', seq: 502 }),
+            makeClaudeMessage({ id: 'result', seq: 503, resultOfToolUseId: 'toolu_agent' })
+        ], [call])
+
+        await syncTailMessages(createApi(async () => page), id)
+
+        expect(shownBlocks(id)).toMatchObject([
+            { tool: { state: 'completed' }, children: [{ text: 'step-501' }] },
+            { text: 'said' }
+        ])
+    })
+
+    it('reads forward from the last loaded message when the card lost its rows', async () => {
+        const id = sessionId('subagent-call-at-the-cut')
+        const lateSteps = [1_801, 1_802].map((seq) => (
+            makeClaudeMessage({ id: `step-${seq}`, seq, parentToolUseId: 'toolu_agent' })
+        ))
+        const getMessages = vi.fn()
+            .mockResolvedValueOnce(latestPage([...conversation(1_602, 1_800), ...lateSteps], [call]))
+            .mockResolvedValueOnce(lastPage(conversation(1_002, 1_601)))
+            .mockResolvedValueOnce(afterResponse(lateSteps, {
+                nextAfterAt: 1_802_000,
+                nextAfterSeq: 1_802,
+                snapshotHeadAt: 1_802_000,
+                snapshotHeadSeq: 1_802
+            }))
+        const api = createApi(getMessages)
+        await syncTailMessages(api, id)
+        setMessageViewMode(id, 'history')
+        setMessageWindowTargetLock(id, true)
+
+        await fetchOlderMessages(api, id)
+        expect(shownIds(id).slice(-2)).toEqual(['answer-1800', 'task-call'])
+
+        await fetchNewerMessages(api, id)
+        expect(getMessages.mock.lastCall?.[1]).toMatchObject({ afterAt: 1_800_000, afterSeq: 1_800 })
+        expect(shownBlocks(id).at(-1)).toMatchObject({ children: [{ text: 'step-1801' }, { text: 'step-1802' }] })
+        setMessageWindowTargetLock(id, false)
+    })
+
+    it('does not move a card whose call is loaded', async () => {
+        const id = sessionId('subagent-call-loaded')
+        const next = makeClaudeMessage({ id: 'step-503', seq: 503, parentToolUseId: 'toolu_agent' })
+        const api = createApi(vi.fn()
+            .mockResolvedValueOnce(latestPage([call, answer, ...steps]))
+            .mockResolvedValueOnce(afterResponse([next], {
+                nextAfterAt: 503_000,
+                nextAfterSeq: 503,
+                snapshotHeadAt: 503_000,
+                snapshotHeadSeq: 503
+            }))
+            .mockResolvedValueOnce(latestPage([next], [call])))
+        await syncTailMessages(api, id)
+
+        await recoverWindowAfterGapResume(api, id)
+
+        expect(shownIds(id)).toEqual(['task-call', 'answer', 'step-501', 'step-502', 'step-503'])
+    })
+
+    it('places the card in the new window when it moved during a re-entry refresh', async () => {
+        const id = sessionId('subagent-call-moved')
+        const flood = Array.from({ length: VISIBLE_WINDOW_SIZE }, (_, index) => (
+            makeClaudeMessage({ id: `step-${index + 8}`, seq: index + 8, parentToolUseId: 'toolu_agent' })
+        ))
+        await syncTailMessages(createApi(async () => latestPage([call, ...flood])), id)
+
+        const refresh = deferred<MessagesResponse>()
+        activateMessageWindow(id)
+        const sync = syncTailMessages(createApi(() => refresh.promise), id)
+        ingestIncomingMessages(id, [steps[0]!])
+        refresh.resolve(latestPage([answer, ...steps], [call]))
+        await sync
+
+        expect(shownIds(id)).toEqual(['answer', 'task-call', 'step-501', 'step-502'])
+    })
+
+    it('moves the card of a trimmed call down to the rows that are left', async () => {
+        const id = sessionId('subagent-call-trimmed')
+        const conversation = Array.from({ length: VISIBLE_WINDOW_SIZE - 1 }, (_, index) => (
+            makeClaudeMessage({ id: `answer-${index + 9}`, seq: index + 9 })
+        ))
+
+        ingestIncomingMessages(id, [call, launched, ...conversation, ...steps])
+
+        const shown = shownIds(id)
+        expect(shown[0]).toBe('answer-10')
+        expect(shown.slice(-4)).toEqual(['task-call', 'launched', 'step-501', 'step-502'])
+
+        const getMessages = vi.fn().mockResolvedValue(lastPage())
+        await fetchOlderMessages(createApi(getMessages), id)
+        expect(getMessages.mock.calls[0]?.[1]).toMatchObject({ beforeSeq: 10 })
     })
 })
 

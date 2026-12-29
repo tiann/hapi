@@ -216,6 +216,17 @@ describe('reduceChatBlocks', () => {
         })
     })
 
+    it('takes the usage of the newest message, even if an older card is shown below it', () => {
+        const messages = [
+            { id: 'answer', createdAt: 2_000, usage: { input_tokens: 900, output_tokens: 20 } },
+            { id: 'agent-call', createdAt: 1_000, usage: { input_tokens: 500, output_tokens: 10 } }
+        ].map((message) => ({
+            ...message, localId: null, role: 'agent', content: [], isSidechain: false
+        })) as NormalizedMessage[]
+
+        expect(reduceChatBlocks(messages, null).latestUsage).toMatchObject({ inputTokens: 900, timestamp: 2_000 })
+    })
+
     it('carries the usage message model for the context-window heuristic', () => {
         // Local-mode Claude transcripts have no context_window in usage and
         // session.model is often null, so latestUsage.model is the only

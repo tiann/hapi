@@ -27,18 +27,22 @@ function isOptimisticMessage(msg: DecryptedMessage): boolean {
 }
 
 function compareMessages(a: DecryptedMessage, b: DecryptedMessage): number {
-    const aTime = a.invokedAt ?? a.createdAt
-    const bTime = b.invokedAt ?? b.createdAt
+    const aTime = a.shownAt?.at ?? a.invokedAt ?? a.createdAt
+    const bTime = b.shownAt?.at ?? b.invokedAt ?? b.createdAt
 
     if (aTime !== bTime) {
         return aTime - bTime
     }
 
-    const aSeq = typeof a.seq === 'number' ? a.seq : null
-    const bSeq = typeof b.seq === 'number' ? b.seq : null
+    const aSeq = a.shownAt?.seq ?? (typeof a.seq === 'number' ? a.seq : null)
+    const bSeq = b.shownAt?.seq ?? (typeof b.seq === 'number' ? b.seq : null)
 
     if (aSeq !== null && bSeq !== null && aSeq !== bSeq) {
         return aSeq - bSeq
+    }
+    // A placed subagent call shares its position with the first loaded row.
+    if (typeof a.seq === 'number' && typeof b.seq === 'number' && a.seq !== b.seq) {
+        return a.seq - b.seq
     }
     return a.id.localeCompare(b.id)
 }
