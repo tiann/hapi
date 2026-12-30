@@ -1085,6 +1085,41 @@ describe('cursorModelsSharedCache', () => {
         }
     });
 
+    test('dates a readlink-f-based Unix launcher from the payload beside the symlink TARGET, not the symlink itself', () => {
+        // Opposite of the bare-$0 test above: `readlink -f` fully
+        // canonicalizes $0, so the launcher runs the payload beside its
+        // TARGET directory -- unlike bare $0, which runs beside wherever it
+        // was invoked from. Before this fix, readlink -f was classified the
+        // same as bare $0 (only the literal word "realpath" was recognized
+        // as dereferencing), so this dated the WRONG (symlink-side) payload.
+        const root = mkdtempSync(join(tmpdir(), 'hapi-cursor-unix-readlink-f-payload-'));
+        try {
+            const installDir = join(root, 'install');
+            const binDir = join(root, 'bin');
+            mkdirSync(installDir, { recursive: true });
+            mkdirSync(binDir, { recursive: true });
+            const launcher = join(installDir, 'cursor-agent');
+            writeFileSync(
+                launcher,
+                '#!/bin/sh\nSCRIPT_DIR="$(dirname "$(readlink -f "$0")")"\nNODE_BIN="$SCRIPT_DIR/node"\nexec "$NODE_BIN" "$SCRIPT_DIR/index.js" "$@"\n'
+            );
+            writeFileSync(join(installDir, 'node'), 'node');
+            const installPayload = join(installDir, 'index.js');
+            writeFileSync(installPayload, 'install-payload');
+            writeFileSync(join(binDir, 'node'), 'node');
+            writeFileSync(join(binDir, 'index.js'), 'decoy-symlink-side-payload');
+            const invoked = join(binDir, 'cursor-agent');
+            symlinkSync(launcher, invoked);
+
+            expect(cursorExecutableIdentityFromResolvedPath(invoked)?.realPath).toBe(installPayload);
+
+            writeFileSync(installPayload, 'install-payload-upgraded');
+            expect(cursorExecutableIdentityFromResolvedPath(invoked)?.realPath).toBe(installPayload);
+        } finally {
+            rmSync(root, { recursive: true, force: true });
+        }
+    });
+
     test('refuses identity when a Windows shim logs a sibling PowerShell command before delegating', () => {
         const root = mkdtempSync(join(tmpdir(), 'hapi-cursor-shim-logged-file-'));
         try {

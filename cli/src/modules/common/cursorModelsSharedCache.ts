@@ -758,8 +758,20 @@ function invokedOfficialUnixCursorPayload(resolved: string): string | null {
     if (execLines.some((line) => !/\$NODE_BIN\b/.test(line) || !/\$SCRIPT_DIR\/index\.js\b/.test(line))) {
         return null;
     }
-    const usesRealpath = scriptDirAssignments.some((match) => /\brealpath\b/.test(match[1] ?? ''));
-    const usesBareDollar0 = scriptDirAssignments.some((match) => !/\brealpath\b/.test(match[1] ?? ''));
+    // `readlink -f` fully canonicalizes its argument, same as `realpath` --
+    // a launcher that derives SCRIPT_DIR this way runs the payload beside
+    // the symlink's TARGET, not beside the symlink itself. Treating it as
+    // bare $0 (dirname(resolved)) instead of dirname(realPath) misclassified
+    // it as beside the symlink, letting Cursor upgrade the real payload
+    // while this kept dating the old one as still current. Bare `readlink`
+    // without `-f` is intentionally NOT included here: it only resolves one
+    // level and does not reliably name the final target, unlike the
+    // existing accepted realpath+bare-readlink-fallback pattern tested
+    // elsewhere, which relies on `resolved === realPath` (no actual symlink
+    // in play) rather than on readlink's own semantics.
+    const dereferences = (text: string): boolean => /\brealpath\b/.test(text) || /\breadlink\s+-f\b/.test(text);
+    const usesRealpath = scriptDirAssignments.some((match) => dereferences(match[1] ?? ''));
+    const usesBareDollar0 = scriptDirAssignments.some((match) => !dereferences(match[1] ?? ''));
     if (usesRealpath && usesBareDollar0 && resolved !== realPath) {
         // ACCEPTED RESIDUAL (declined on #1753)
         // Official launchers fall back from realpath to readlink/$0. A

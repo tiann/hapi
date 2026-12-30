@@ -923,6 +923,55 @@ describe('listCursorModels', () => {
         expect(result.cliModelSkus?.map((row) => row.modelId) ?? []).not.toContain('composer-2.5-high')
     })
 
+    test('does not reuse the ACP-active warm fallback once a verifiable executable is upgraded in place', async () => {
+        // Same warm-fallback branch as the unverifiable-selector-swap test
+        // above (cacheEntryMatchesAmbientIdentity), but for a VERIFIABLE
+        // executable: an in-place upgrade leaves cursorSelector and
+        // resolvedPath unchanged (same path, same override), so without a
+        // fingerprint stored on the CacheEntry itself, this warm fallback
+        // could not tell the upgrade happened and would keep serving the
+        // pre-upgrade entry until it expires.
+        const origin = getResolvedCursorExecutableIdentity()
+        expect(origin).not.toBeNull()
+
+        acpProbeMock.runCursorAcpModelProbe.mockResolvedValue({
+            success: true,
+            availableModels: [{ modelId: 'composer-2.5[fast=false]', name: 'composer-2.5' }],
+            currentModelId: 'composer-2.5[fast=false]'
+        })
+
+        const first = await listCursorModels()
+        expect(first.currentModelId).toBe('composer-2.5[fast=false]')
+
+        writeFileSync(
+            cursorAgentIdentityPath(fakeAgent!.path),
+            process.platform === 'win32' ? 'v2-upgraded' : '#!/bin/sh\nexit 0\n# upgraded\n'
+        )
+        if (process.platform !== 'win32') {
+            chmodSync(fakeAgent!.path, 0o755)
+        }
+        const upgraded = getResolvedCursorExecutableIdentity()
+        expect(upgraded).not.toEqual(origin)
+
+        // ACP active now, no snapshot, and the disk envelope belongs to a
+        // DIFFERENT profile -- neither the ACP-snapshot branch nor the
+        // shared-envelope-matches-this-profile branch applies, forcing the
+        // warm in-memory fallback populated by the first call above.
+        vi.mocked(isAgentAcpTransportActive).mockReturnValue(true)
+        setCursorAcpModelsSnapshot(null)
+        writeSharedCursorModelsCache({
+            success: true,
+            availableModels: [{ modelId: 'unrelated-model', name: 'Unrelated' }],
+            currentModelId: 'unrelated-model'
+        }, {
+            capture: { capturedAt: Date.now(), cursorExecutable: null, cursorProfile: '/some/other/profile/.cursor' }
+        })
+
+        const second = await listCursorModels()
+
+        expect(second.currentModelId).not.toBe('composer-2.5[fast=false]')
+    })
+
     test('does not erase a previously confirmed live-discovered family on an ACP-active catalog read', async () => {
         // grok-5 has no ACP wire at all -- it was confirmed only by an
         // earlier live probe, under the same executable this read will

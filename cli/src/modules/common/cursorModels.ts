@@ -329,6 +329,14 @@ interface CacheEntry {
      */
     cursorSelector?: string | null;
     resolvedPath?: string | null;
+    /**
+     * Fingerprint ambient when this entry's response was captured. An
+     * in-place upgrade of a verifiable executable leaves cursorSelector and
+     * resolvedPath unchanged (same path, same override), so without this
+     * cacheEntryMatchesAmbientIdentity could not tell the upgrade happened
+     * and would keep serving the pre-upgrade warm entry until it expires.
+     */
+    cursorExecutable?: CursorExecutableIdentity | null;
 }
 
 const CACHE_TTL_MS = 60_000;
@@ -677,6 +685,7 @@ async function applyInMemoryCache(
                 cache.liveDiscoveredFamilyBases = mergedFamilyBases;
                 cache.cursorSelector = current.cursorSelector ?? null;
                 cache.resolvedPath = current.resolvedPath ?? null;
+                cache.cursorExecutable = current.cursorExecutable ?? null;
                 writeSharedCursorModelsCache(merged, {
                     preserveCapture: true,
                     expectedCapturedAt: current.capturedAt,
@@ -702,6 +711,7 @@ async function applyInMemoryCache(
         cache.liveDiscoveredFamilyBases = liveDiscoveredBases;
         cache.cursorSelector = expectedIdentity?.cursorSelector ?? null;
         cache.resolvedPath = expectedIdentity?.resolvedPath ?? null;
+        cache.cursorExecutable = expectedIdentity?.cursorExecutable ?? null;
         writeSharedCursorModelsCache(
             enriched,
             persist === 'enrichment'
@@ -792,6 +802,7 @@ function rememberInMemoryCacheEnvelope(
     cache.response = envelope.response;
     cache.cursorSelector = envelope.cursorSelector ?? null;
     cache.resolvedPath = envelope.resolvedPath ?? null;
+    cache.cursorExecutable = envelope.cursorExecutable ?? null;
 }
 
 function inMemoryCacheMatchesEnvelope(
@@ -965,8 +976,14 @@ function sharedEnvelopeMatchesProfile(
  * cannot speak to at all since it has no envelope to check.
  */
 function cacheEntryMatchesAmbientIdentity(cache: CacheEntry): boolean {
-    return (cache.cursorSelector ?? null) === (currentCursorSelector() ?? null)
-        && resolvedPathsCompatible(cache.resolvedPath, currentResolvedCursorPath());
+    return executableIdentitiesMatch(
+        cache.cursorExecutable,
+        getResolvedCursorExecutableIdentity(),
+        cache.cursorSelector,
+        currentCursorSelector(),
+        cache.resolvedPath,
+        currentResolvedCursorPath()
+    );
 }
 
 function snapshotResponse(acp: CursorModelsSnapshot): ListCursorModelsResponse {
@@ -1178,6 +1195,7 @@ export async function listCursorModels(options: { cwd?: string } = {}): Promise<
         cache.liveDiscoveredFamilyBases = sharedEnvelope.liveDiscoveredFamilyBases;
         cache.cursorSelector = sharedEnvelope.cursorSelector ?? null;
         cache.resolvedPath = sharedEnvelope.resolvedPath ?? null;
+        cache.cursorExecutable = sharedEnvelope.cursorExecutable ?? null;
         return sharedEnvelope.response;
     }
 
@@ -1251,6 +1269,16 @@ export async function listCursorModels(options: { cwd?: string } = {}): Promise<
             // no executable identity to check (the probe above found nothing usable), so
             // profile + selector are the only evidence left that it is not serving a
             // foreign install's catalog.
+            //
+            // Deliberately NOT fingerprint-gated like the ACP-active branch above: this
+            // path is reached only when BOTH probes just failed/found nothing, so the old
+            // envelope is the ONLY evidence available at all, not a stale alternative to a
+            // fresh one ACP is actively serving. Rejecting it here would also break two
+            // established, intentional behaviors -- serving the last-good catalog through
+            // a Cursor restart/upgrade transition while the new executable's own probe is
+            // still failing to report anything, and trusting a legacy on-disk envelope
+            // that predates the cursorExecutable field entirely (undefined, not null) once
+            // a verifiable launcher happens to be ambient.
             if (sharedEnvelope && sharedEnvelopeMatchesProfile(sharedEnvelope, requestedProfile)) {
                 return sharedEnvelope.response;
             }
