@@ -670,14 +670,32 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
       // Machine-level discovery (scheduleCursorModelsPrewarm, the machine RPC
       // handler) resolves a relative CURSOR_CONFIG_DIR against this runner's
       // OWN invoked cwd, same as getCursorCatalogProfileDir does here. A
-      // spawned session instead resolves it against ITS workspace
+      // FRESH spawned session instead resolves it against ITS workspace
       // (session.path) -- a different directory whenever the session isn't
       // the runner's own cwd. Passing the ALREADY-RESOLVED absolute value
       // through means the child's own resolution (same function, relative
       // value already made absolute) lands on this exact path regardless of
       // its own cwd, instead of two profiles the runner's warm cache and the
       // session's own catalog lookups silently disagree on.
-      const cursorCatalogProfileDir = getCursorCatalogProfileDir({ cwd: getInvokedCwd() });
+      //
+      // Reopening an EXISTING session is the opposite case: that session's
+      // Cursor process already stored its data under a profile resolved
+      // against ITS OWN workspace (this same runner-cwd override did not
+      // exist yet when it first started, or simply never applies to it).
+      // Forcing the runner's own profile on resume would point Cursor at a
+      // different session store than the one this session's data actually
+      // lives in. Resolve against the session's own `directory` instead,
+      // matching what it was always resolved against.
+      //
+      // Only `existingSessionId` means reopen/resume (SpawnSessionOptions'
+      // own doc comment). `reservedSessionId` is a Hub-preallocated stub for
+      // a session that has never actually started -- explicitly documented
+      // there as "must NOT take the reopen path" -- so it stays on the
+      // fresh-spawn branch below, same as no id at all.
+      const isResumingExistingSession = Boolean(options.existingSessionId);
+      const cursorCatalogProfileDir = getCursorCatalogProfileDir({
+        cwd: isResumingExistingSession ? directory : getInvokedCwd()
+      });
       const availability = getAgentAvailability(agent);
       if (!availability.available) {
         const errorMessage = agentUnavailableMessage(availability);

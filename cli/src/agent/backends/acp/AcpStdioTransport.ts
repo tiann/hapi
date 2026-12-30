@@ -1,5 +1,5 @@
 import spawn from 'cross-spawn';
-import type { ChildProcessWithoutNullStreams, SpawnOptions } from 'node:child_process';
+import type { ChildProcess, ChildProcessWithoutNullStreams, SpawnOptions } from 'node:child_process';
 import { basename } from 'node:path';
 import {
     acquireAgentCliSpawnLease,
@@ -133,7 +133,20 @@ export class AcpStdioTransport {
         env?: Record<string, string>;
         cwd?: string;
         flavor?: string;
-        spawnProcess?: typeof spawn;
+        // Not `typeof spawn`: cross-spawn's own type declares `.sync`/`.spawn`
+        // static members alongside the callable signature (a namespace+function
+        // merge), which only cross-spawn's own export actually has. This file's
+        // own `spawn` import was switched from node:child_process to cross-spawn
+        // for Windows .cmd/.bat quoting (see buildAcpStdioSpawnOptions above),
+        // but callers injecting an override (grokSubprocess) can legitimately
+        // supply a plain node:child_process.spawn-shaped function with neither
+        // static member -- the call site below only ever invokes this as a
+        // function, so the narrower structural signature is both correct and
+        // sufficient. `args`/`options` are required, not optional, matching
+        // exactly how the call site always invokes it (3 args) -- making them
+        // optional reintroduces TS's overload-matching ambiguity against
+        // node:child_process.spawn's own 2-arg `(command, options)` overload.
+        spawnProcess?: (command: string, args: readonly string[], options: SpawnOptions) => ChildProcess;
     }): Promise<AcpStdioTransport> {
         const shouldGuardAgentCli = options.flavor === 'cursor'
             || isCursorAgentCliCommand(options.command);

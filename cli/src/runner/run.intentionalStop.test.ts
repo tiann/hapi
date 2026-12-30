@@ -263,29 +263,62 @@ describe('runner intentional-stop marker cleanup', () => {
         child.emit('exit', 0, null)
     })
 
-    it('wires CURSOR_CONFIG_DIR as an already-resolved absolute path into the spawned session child\'s env', async () => {
+    it('wires CURSOR_CONFIG_DIR as an already-resolved absolute path into a FRESH spawned session child\'s env', async () => {
         // Machine-level discovery (scheduleCursorModelsPrewarm, the machine
         // RPC handler) resolves a relative CURSOR_CONFIG_DIR against this
-        // runner's own invoked cwd. A spawned session resolves the SAME
+        // runner's own invoked cwd. A FRESH spawned session resolves the SAME
         // relative value against ITS workspace cwd instead -- a different
         // directory whenever the session isn't the runner's own cwd -- so
         // the runner's own prewarmed profile and the session's own catalog
         // lookups silently disagree unless the runner passes through the
         // ALREADY-RESOLVED absolute value. This proves that value actually
         // reaches the child, not just this runner process's own resolution.
+        // reservedSessionId (not existingSessionId): a Hub-preallocated id
+        // for a session that has never actually started is still a FRESH
+        // spawn, not a reopen (see SpawnSessionOptions' own doc comment).
         const previousConfigDir = process.env.CURSOR_CONFIG_DIR
         process.env.CURSOR_CONFIG_DIR = 'cursor-home-relative'
         try {
             const expectedProfileDir = getCursorCatalogProfileDir({ cwd: getInvokedCwd() })
             const child = makeFakeChild(6500)
             mocks.spawnHappyCLI.mockImplementation(() => child)
-            const spawnPromise = handlers.spawnSession({ directory: home, agent: 'claude', existingSessionId: 'sess-cursor-config-dir' })
+            const spawnPromise = handlers.spawnSession({ directory: home, agent: 'claude', reservedSessionId: 'sess-cursor-config-dir' })
             await confirmSpawn(spawnPromise, 'sess-cursor-config-dir', 6500)
             await expect(spawnPromise).resolves.toEqual({ type: 'success', sessionId: 'sess-cursor-config-dir' })
 
             const spawnOptions = mocks.spawnHappyCLI.mock.calls.at(-1)?.[1] as { env?: Record<string, string> } | undefined
             expect(spawnOptions?.env?.CURSOR_CONFIG_DIR).toBe(expectedProfileDir)
             expect(spawnOptions?.env?.CURSOR_CONFIG_DIR).not.toBe('cursor-home-relative')
+
+            child.emit('exit', 0, null)
+        } finally {
+            if (previousConfigDir === undefined) delete process.env.CURSOR_CONFIG_DIR
+            else process.env.CURSOR_CONFIG_DIR = previousConfigDir
+        }
+    })
+
+    it('wires CURSOR_CONFIG_DIR resolved against the session\'s OWN workspace when reopening an existing session', async () => {
+        // The opposite case from the fresh-spawn test above: an existing
+        // session's Cursor process already stored its data under a profile
+        // resolved against ITS OWN workspace. Forcing the runner's own
+        // profile on resume would point Cursor at a different session store
+        // than the one this session's data actually lives in.
+        const previousConfigDir = process.env.CURSOR_CONFIG_DIR
+        process.env.CURSOR_CONFIG_DIR = 'cursor-home-relative'
+        try {
+            const expectedProfileDir = getCursorCatalogProfileDir({ cwd: home })
+            const runnerOwnProfileDir = getCursorCatalogProfileDir({ cwd: getInvokedCwd() })
+            const child = makeFakeChild(6501)
+            mocks.spawnHappyCLI.mockImplementation(() => child)
+            const spawnPromise = handlers.spawnSession({ directory: home, agent: 'claude', existingSessionId: 'sess-cursor-config-dir-resume' })
+            await confirmSpawn(spawnPromise, 'sess-cursor-config-dir-resume', 6501)
+            await expect(spawnPromise).resolves.toEqual({ type: 'success', sessionId: 'sess-cursor-config-dir-resume' })
+
+            const spawnOptions = mocks.spawnHappyCLI.mock.calls.at(-1)?.[1] as { env?: Record<string, string> } | undefined
+            expect(spawnOptions?.env?.CURSOR_CONFIG_DIR).toBe(expectedProfileDir)
+            if (runnerOwnProfileDir !== expectedProfileDir) {
+                expect(spawnOptions?.env?.CURSOR_CONFIG_DIR).not.toBe(runnerOwnProfileDir)
+            }
 
             child.emit('exit', 0, null)
         } finally {

@@ -1120,6 +1120,14 @@ export async function listCursorModels(options: { cwd?: string } = {}): Promise<
             )
         )
     ) {
+        // KNOWN GAP (tiann/hapi#3213, declined on #1753): defect at cursorModels.ts --
+        // this returns the warm response with no enrichment attempt at all,
+        // even on the first idle request right after an ACP lease clears,
+        // when a CLI probe could run and discover confirmed variants the ACP
+        // snapshot alone never carried. Predates this PR's identity-check
+        // work (confirmed: this bare return already existed before it); that
+        // work tightened WHEN this branch is reachable, not what it does
+        // once reached.
         return cache.response;
     }
     if (

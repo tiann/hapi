@@ -405,7 +405,19 @@ it('preserves overlapping, repeated and newline text in Cursor ACP deltas', asyn
     };
     const createTransport = vi.spyOn(AcpStdioTransport, 'create')
         .mockResolvedValueOnce(transport as unknown as AcpStdioTransport);
-    const backend = createCursorAcpBackend({ cwd: process.cwd() });
+    // createCursorAcpBackend resolves the Cursor executable synchronously at
+    // construction, before AcpStdioTransport.create (mocked above) is ever
+    // reached -- on a clean CI runner with no real Cursor install on PATH,
+    // construction itself throws. The fake executable only needs to exist
+    // for this one synchronous call; the mocked transport handles everything
+    // the backend actually spawns.
+    // createCursorAcpBackend resolves the Cursor executable synchronously at
+    // construction, before AcpStdioTransport.create (mocked above) is ever
+    // reached -- on a clean CI runner with no real Cursor install on PATH,
+    // construction itself throws. The fake executable only needs to exist
+    // for this one synchronous call; the mocked transport handles everything
+    // the backend actually spawns.
+    const backend = withFakeCursorAgent(() => createCursorAcpBackend({ cwd: process.cwd() }));
     const messages: AgentMessage[] = [];
     try {
         await backend.initialize();
