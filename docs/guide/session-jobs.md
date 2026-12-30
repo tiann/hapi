@@ -176,9 +176,10 @@ hapi job run "$HAPI_SESSION_ID" beets \
 3. **Optional estate helper** (not part of upstream HAPI): some operators ship `hapi-job-run-metered` locally to refuse fraction meters without a feeder. Do not assume it exists on PATH for every HAPI install.
 
 ```bash
-# Portable fraction (updater required from t=0):
-hapi job run "$HAPI_SESSION_ID" beets --label 'beets import' --progress unknown --why 'item count only exists after the scan' -- ./beets-import.sh &
+# Portable fraction when the total is already known (updater required from t=0):
+hapi job run "$HAPI_SESSION_ID" beets --label 'beets import' --progress fraction --done 0 --total 1787 -- ./beets-import.sh &
 # …and from t=0, something continuously: hapi job update … --done N --total 1787
+# When the total only exists after the scan, launch with --progress unknown --why '<why>' instead.
 
 # Countdown window with an explicit deadline:
 hapi job run "$HAPI_SESSION_ID" dogfood-1424-48h \
