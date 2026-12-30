@@ -882,6 +882,18 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
           };
         }
 
+        // Only the alias (HAPI_CURSOR_MCP_CONFIG_DIR), not the native
+        // CURSOR_CONFIG_DIR itself: the legacy stream-json launcher reads
+        // CURSOR_CONFIG_DIR verbatim and has no concept of the alias, so
+        // stamping an alias-resolved value here points its native --resume
+        // at a directory that chat was never stored under -- a user with
+        // only the alias configured silently loses resumed chat history
+        // (a chat stored under Cursor's default profile gets looked up in
+        // the alternate profile on the first --resume). Leaving
+        // CURSOR_CONFIG_DIR out of extraEnv entirely in that case preserves
+        // the pre-PR behavior the legacy launcher already relies on.
+        const onlyMcpAliasConfigured = !((process.env.CURSOR_CONFIG_DIR?.length ?? 0) > 0)
+          && (process.env.HAPI_CURSOR_MCP_CONFIG_DIR?.length ?? 0) > 0;
         extraEnv = {
           ...extraEnv,
           // Keep relative PATH lookup on the runner cwd after the child enters the workspace.
@@ -890,7 +902,7 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
           // discovery already resolved, regardless of a relative
           // CURSOR_CONFIG_DIR resolving differently against the session's
           // own workspace cwd.
-          CURSOR_CONFIG_DIR: cursorCatalogProfileDir
+          ...(onlyMcpAliasConfigured ? {} : { CURSOR_CONFIG_DIR: cursorCatalogProfileDir })
         };
 
         // --cursor-worktree only when Cursor itself creates the worktree.

@@ -354,4 +354,35 @@ describe('runner intentional-stop marker cleanup', () => {
             else process.env.CURSOR_CONFIG_DIR = previousConfigDir
         }
     })
+
+    it('leaves CURSOR_CONFIG_DIR out of the spawned env when only the MCP alias is configured', async () => {
+        // The legacy stream-json launcher reads CURSOR_CONFIG_DIR verbatim
+        // and has no concept of HAPI_CURSOR_MCP_CONFIG_DIR -- stamping an
+        // alias-resolved value here points its native --resume at a
+        // directory a pre-existing chat was never stored under, silently
+        // losing resumed chat history for any operator who configured only
+        // the alias. Native CURSOR_CONFIG_DIR unset + only the alias set is
+        // the one case this must NOT stamp.
+        const previousConfigDir = process.env.CURSOR_CONFIG_DIR
+        const previousAlias = process.env.HAPI_CURSOR_MCP_CONFIG_DIR
+        delete process.env.CURSOR_CONFIG_DIR
+        process.env.HAPI_CURSOR_MCP_CONFIG_DIR = 'cursor-mcp-alias-relative'
+        try {
+            const child = makeFakeChild(6504)
+            mocks.spawnHappyCLI.mockImplementation(() => child)
+            const spawnPromise = handlers.spawnSession({ directory: home, agent: 'claude', reservedSessionId: 'sess-mcp-alias-only' })
+            await confirmSpawn(spawnPromise, 'sess-mcp-alias-only', 6504)
+            await expect(spawnPromise).resolves.toEqual({ type: 'success', sessionId: 'sess-mcp-alias-only' })
+
+            const spawnOptions = mocks.spawnHappyCLI.mock.calls.at(-1)?.[1] as { env?: Record<string, string> } | undefined
+            expect(spawnOptions?.env?.CURSOR_CONFIG_DIR).toBeUndefined()
+
+            child.emit('exit', 0, null)
+        } finally {
+            if (previousConfigDir === undefined) delete process.env.CURSOR_CONFIG_DIR
+            else process.env.CURSOR_CONFIG_DIR = previousConfigDir
+            if (previousAlias === undefined) delete process.env.HAPI_CURSOR_MCP_CONFIG_DIR
+            else process.env.HAPI_CURSOR_MCP_CONFIG_DIR = previousAlias
+        }
+    })
 })
