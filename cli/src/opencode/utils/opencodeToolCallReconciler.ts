@@ -380,6 +380,11 @@ export class OpencodeToolCallReconciler {
      * start, mapped to the epoch ms each occurrence was first seen.
      */
     private readonly shownOccurrences = new Map<string, Map<string, number>>();
+    /**
+     * The part each shown occurrence matched, per native call id. A match stays:
+     * a later part with a reused id can lie nearer to the first-seen time.
+     */
+    private readonly boundOccurrences = new Map<string, Map<string, string>>();
 
     /**
      * Parts whose backfill sends the hub confirmed stored, keyed by the
@@ -448,6 +453,7 @@ export class OpencodeToolCallReconciler {
         if (commitMs === undefined || !Number.isFinite(commitMs)) return;
         this.windowStartMs = Math.max(this.windowStartMs, commitMs);
         this.shownOccurrences.clear();
+        this.boundOccurrences.clear();
         for (const [key, call] of this.backfillCalls) {
             if (call.timeCreated < this.windowStartMs) {
                 this.backfillCalls.delete(key);
@@ -715,12 +721,12 @@ export class OpencodeToolCallReconciler {
     }
 
     /**
-     * Matches each shown occurrence to the not-yet-matched stored part with
-     * the same call id whose `time_created` is nearest its first-seen time.
-     * Parts already backfilled or pending retry are excluded, and ties go to
-     * the earlier `(time_created, ordinal)` row. Rows stored without a call
-     * id join through their resolved part ids, so a reused fallback id
-     * still matches at most one shown occurrence.
+     * Matches each shown occurrence to a stored part with the same call id.
+     * A bound occurrence keeps its part while the part is stored. Each other
+     * occurrence takes the unclaimed part whose `time_created` is nearest its
+     * first-seen time; parts already backfilled or pending retry are excluded,
+     * and ties go to the earlier `(time_created, ordinal)` row. Rows stored
+     * without a call id join through their resolved part ids.
      */
     private matchLiveOccurrences(rows: ToolPartRow[], fallbackCallIds: Map<number, string>): Set<number> {
         const matched = new Set<number>();
@@ -737,20 +743,48 @@ export class OpencodeToolCallReconciler {
         for (const [callId, indexes] of rowsByCallId) {
             const occurrences = this.shownOccurrences.get(callId);
             if (!occurrences || occurrences.size === 0) continue;
-            const pool: Array<{ index: number; timeCreated: number }> = [];
+
+            const rowInfo = new Map<number, { key: string | null; timeCreated: number | null }>();
+            const indexByKey = new Map<string, number>();
             for (const index of indexes) {
                 const row = rows[index]!;
                 const messageId = asString(row.message_id);
                 const ordinal = typeof row.ordinal === 'number' ? row.ordinal : null;
-                if (messageId !== null && ordinal !== null) {
-                    const key = partIdentityKey(messageId, ordinal);
-                    if (this.backfilledParts.has(key) || this.backfillCalls.has(key)) continue;
-                }
-                if (typeof row.time_created !== 'number') continue;
-                pool.push({ index, timeCreated: row.time_created });
+                const key = messageId !== null && ordinal !== null ? partIdentityKey(messageId, ordinal) : null;
+                rowInfo.set(index, { key, timeCreated: typeof row.time_created === 'number' ? row.time_created : null });
+                if (key !== null) indexByKey.set(key, index);
             }
-            const firstSeenTimes = [...occurrences.values()].sort((a, b) => a - b);
-            for (const firstSeenMs of firstSeenTimes) {
+
+            let bindings = this.boundOccurrences.get(callId);
+            if (!bindings) {
+                bindings = new Map();
+                this.boundOccurrences.set(callId, bindings);
+            }
+
+            const claimed = new Set<number>();
+            for (const [agentMessageId, boundKey] of [...bindings]) {
+                const index = indexByKey.get(boundKey);
+                if (index === undefined) {
+                    bindings.delete(agentMessageId);
+                    continue;
+                }
+                matched.add(index);
+                claimed.add(index);
+            }
+
+            const pool: Array<{ index: number; timeCreated: number; key: string | null }> = [];
+            for (const index of indexes) {
+                if (claimed.has(index)) continue;
+                const info = rowInfo.get(index)!;
+                if (info.key !== null && (this.backfilledParts.has(info.key) || this.backfillCalls.has(info.key))) continue;
+                if (info.timeCreated === null) continue;
+                pool.push({ index, timeCreated: info.timeCreated, key: info.key });
+            }
+
+            const unbound = [...occurrences.entries()]
+                .filter(([agentMessageId]) => !bindings.has(agentMessageId))
+                .sort((a, b) => a[1] - b[1]);
+            for (const [agentMessageId, firstSeenMs] of unbound) {
                 if (pool.length === 0) break;
                 let best = 0;
                 let bestDistance = Math.abs(pool[0]!.timeCreated - firstSeenMs);
@@ -761,7 +795,10 @@ export class OpencodeToolCallReconciler {
                         bestDistance = distance;
                     }
                 }
-                matched.add(pool[best]!.index);
+                const chosen = pool[best]!;
+                matched.add(chosen.index);
+                // Only identity-bearing parts can keep a stable binding.
+                if (chosen.key !== null) bindings.set(agentMessageId, chosen.key);
                 pool.splice(best, 1);
             }
         }

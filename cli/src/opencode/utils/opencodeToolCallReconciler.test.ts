@@ -474,6 +474,39 @@ describe('OpencodeToolCallReconciler', () => {
         expect(callIds[0]).toMatch(/^call-new#/);
     });
 
+    it('keeps a live match bound when a nearer same-call-id part appears later', async () => {
+        const now = NOW + 10_000;
+        const fixture: DbFixture = {
+            sessions: [['ses_root', null]],
+            parts: [
+                { ...toolPart({ callId: 'shell:0', timeCreated: NOW - 5_000, timeUpdated: NOW - 4_000 }), sessionId: 'ses_root' }
+            ]
+        };
+        const emitted: Emitted[] = [];
+        const reconciler = new OpencodeToolCallReconciler({
+            rootSessionId: 'ses_root',
+            attachedAtMs: ATTACHED_AT,
+            isRuntimeBusy: () => false,
+            onPair: pair => { recordPair(emitted, pair); return 'stored'; },
+            databasePath: '/unused/opencode.db',
+            openDatabase: async () => fakeDb(fixture),
+            now: () => now
+        });
+        reconciler.markSeen('shell:0#3f0e8b9a-1d2c-4e5f-8a9b-0c1d2e3f4a5b');
+        await reconciler.runOnce();
+        expect(emitted).toHaveLength(0);
+
+        fixture.parts.push({
+            ...toolPart({ callId: 'shell:0', timeCreated: NOW - 1_000, timeUpdated: NOW - 500 }),
+            sessionId: 'ses_root'
+        });
+        await reconciler.runOnce();
+
+        const calls = emitted.filter(entry => entry.message.type === 'tool_call');
+        expect(calls).toHaveLength(1);
+        expect(calls[0].createdAt).toBe(NOW - 1_000);
+    });
+
     it('backfills every stored occurrence of a call id an assistant message reused when none was shown live', async () => {
         // OpenCode copies the provider call id into every stored part, so two
         // assistant messages that both ran shell:0 leave two rows sharing the
