@@ -100,7 +100,10 @@ const HUB_OWNED_METADATA_KEYS = [
     'jobKeyRedirects',
     'promptTitle',
     'translateInput',
-    'groupLeaderId'
+    'groupLeaderId',
+    // A forged childSessionId here could point deleteSession's archived-fork
+    // cascade at an arbitrary, unrelated session (#3061 cold-review Major).
+    'codexArchivedFork'
 ] as const
 
 function preserveHubOwnedMetadata(incoming: unknown, current: unknown): unknown {

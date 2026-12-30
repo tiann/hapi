@@ -48,7 +48,12 @@ export const OpencodeClearOperationSchema = z.object({
     replacementSessionId: z.string(),
     state: z.enum(['reserved', 'abort-needed', 'cleanup-confirmed', 'finalizing', 'pending', 'failed', 'completed', 'aborted']),
     updatedAt: z.number(),
-    error: z.string().optional()
+    error: z.string().optional(),
+    /** A confirmed, unrecoverable rejection (e.g. the replacement workspace
+     * is gone) - not a transient failure, so the reconciliation sweep must
+     * not retry it every 5s against an unchanged directory. Cleared the
+     * moment a manual retry actually attempts a fresh spawn. */
+    workspaceMissing: z.boolean().optional()
 })
 export type OpencodeClearOperation = z.infer<typeof OpencodeClearOperationSchema>
 

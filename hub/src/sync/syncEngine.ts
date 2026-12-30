@@ -3160,6 +3160,12 @@ export class SyncEngine {
                 continue
             }
             if (!['cleanup-confirmed', 'finalizing', 'pending', 'failed'].includes(operation.state)) continue
+            // A confirmed missing-workspace rejection is not a transient
+            // failure - retrying every 5s against an unchanged directory
+            // just rewrites operation state and resends a spawn guaranteed
+            // to fail again. Wait for an explicit manual retry (which clears
+            // this flag) instead.
+            if (operation.state === 'failed' && operation.workspaceMissing) continue
             if (session.metadata?.lifecycleState !== 'archived' || session.metadata.archiveReason !== 'Cleared by /clear') {
                 const result = this.store.sessions.updateSessionMetadata(session.id, {
                     ...session.metadata,
@@ -5682,14 +5688,32 @@ export class SyncEngine {
 
     async deleteSession(sessionId: string): Promise<void> {
         this.assertSessionDeletable(sessionId)
+        const source = this.sessionCache.getSession(sessionId)
         const confirmedRejectedOwner = this.archivedForkConfirmedRejectedOwner(sessionId)
         // Deleting the SOURCE of a confirmed-rejected reservation must also
         // discard its provisional child - otherwise the child survives with
         // a forkedFrom reference to a session that no longer exists, visible
-        // in the session list with nothing pointing back at it.
-        const danglingChildId = confirmedRejectedOwner === sessionId
-            ? this.sessionCache.getSession(sessionId)?.metadata?.codexArchivedFork?.childSessionId
+        // in the session list with nothing pointing back at it. Resolve the
+        // child within the source's own namespace, and only once its OWN
+        // persisted metadata confirms the relationship back - codexArchivedFork
+        // is now hub-owned (CLI metadata writes can't forge it), but this
+        // mutual check is cheap insurance against ever cascading into a
+        // session this reservation doesn't actually own.
+        const danglingChildId = confirmedRejectedOwner === sessionId && source
+            ? source.metadata?.codexArchivedFork?.childSessionId
             : undefined
+        const danglingChild = danglingChildId && source
+            ? this.sessionCache.getSessionByNamespace(danglingChildId, source.namespace)
+            : undefined
+        const verifiedDanglingChild = danglingChild?.metadata?.forkedFrom === sessionId ? danglingChild : undefined
+        // Check the child's OWN deletion constraints before touching
+        // anything - clearing the reservation and deleting the source first
+        // cannot be undone if the child then turns out to be blocked (e.g.
+        // an attached job), which would leave it permanently orphaned with
+        // no reservation left to retry or reconcile through.
+        if (verifiedDanglingChild?.active || (verifiedDanglingChild && this.getPrimaryAttachedJob(verifiedDanglingChild.id))) {
+            throw new Error('Archived fork is pending; the provisional child cannot be deleted yet - complete or clear its attached job first')
+        }
         if (confirmedRejectedOwner) {
             try {
                 const owner = this.sessionCache.getSession(confirmedRejectedOwner)
@@ -5703,13 +5727,13 @@ export class SyncEngine {
         this.automaticTitleSuggestionService.forgetSession(sessionId)
         this.releaseSessionEnumerations(sessionId)
         this.receiptService?.forgetSession(sessionId)
-        if (danglingChildId && this.sessionCache.getSession(danglingChildId)) {
+        if (verifiedDanglingChild) {
             try {
-                await this.sessionCache.deleteSession(danglingChildId)
-                this.titleTurnCompletedIds.delete(danglingChildId)
-                this.automaticTitleSuggestionService.forgetSession(danglingChildId)
-                this.releaseSessionEnumerations(danglingChildId)
-                this.receiptService?.forgetSession(danglingChildId)
+                await this.sessionCache.deleteSession(verifiedDanglingChild.id)
+                this.titleTurnCompletedIds.delete(verifiedDanglingChild.id)
+                this.automaticTitleSuggestionService.forgetSession(verifiedDanglingChild.id)
+                this.releaseSessionEnumerations(verifiedDanglingChild.id)
+                this.receiptService?.forgetSession(verifiedDanglingChild.id)
             } catch {
                 // Best-effort - the source is already gone, which is the
                 // primary action the caller requested.
@@ -6103,7 +6127,10 @@ export class SyncEngine {
                 }
             }
         } else if (operation.state === 'failed') {
-            operation = { ...operation, state: 'pending', updatedAt: Date.now(), error: undefined }
+            // A fresh attempt's outcome is uncertain again until proven
+            // otherwise - carrying workspaceMissing forward would make the
+            // reconciliation sweep skip this retry too.
+            operation = { ...operation, state: 'pending', updatedAt: Date.now(), error: undefined, workspaceMissing: undefined }
             if (!this.persistClearOperation(sessionId, namespace, operation)) {
                 return {
                     type: 'error',
@@ -6174,7 +6201,7 @@ export class SyncEngine {
         )
         if (spawned.type === 'error') {
             const message = spawned.workspaceMissing ? `${spawned.message} Restore the workspace, then retry.` : spawned.message
-            this.persistClearOperationState(sessionId, namespace, operation, message)
+            this.persistClearOperationState(sessionId, namespace, operation, message, spawned.workspaceMissing)
             return {
                 type: 'error', message, code: 'spawn_failed',
                 ...(spawned.workspaceMissing ? { workspaceMissing: true } : {}),
@@ -6296,14 +6323,16 @@ export class SyncEngine {
         sessionId: string,
         namespace: string,
         operation: NonNullable<Session['metadata']>['opencodeClearOperation'],
-        error: string
+        error: string,
+        workspaceMissing?: boolean
     ): void {
         if (!operation) return
         this.persistClearOperation(sessionId, namespace, {
             ...operation,
             state: 'failed',
             updatedAt: Date.now(),
-            error: error.slice(0, 500)
+            error: error.slice(0, 500),
+            ...(workspaceMissing ? { workspaceMissing: true } : {})
         })
     }
 

@@ -1000,6 +1000,7 @@ it.each([
         ['jobsTransferredToSessionId', 'foreign-session'],
         ['jobKeyRedirects', { 'foreign-session/beets': 'beets.foreign' }],
         ['groupLeaderId', 'foreign-session'],
+        ['codexArchivedFork', { operationId: '00000000-0000-4000-8000-000000000000', childSessionId: 'victim-session', spawnAttempted: true }],
     ] as const)(
         'ignores a forged hub-owned %s addition from CLI metadata',
         (field, forged) => {

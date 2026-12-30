@@ -402,6 +402,82 @@ describe('archived Codex fork coordination', () => {
         } finally { f.engine.stop() }
     })
 
+    it('never cascades into a session outside the source namespace, even with a matching forkedFrom', async () => {
+        // codexArchivedFork is hub-owned (CLI metadata writes can't forge
+        // it), but this proves the namespace-scoped lookup independently:
+        // even a victim that DOES persist forkedFrom back must not be
+        // touched if it lives in a different namespace than the source.
+        const f = fixture()
+        try {
+            const victim = f.engine.getOrCreateSession('victim', {
+                path: '/tmp/victim', host: 'test', machineId: f.machineId, flavor: 'claude',
+                forkedFrom: f.source.id
+            }, null, 'other-ns')
+
+            f.rpc.spawnSession = async () => ({ type: 'error', message: 'workspace missing', childStarted: false })
+            expect((await f.engine.forkConversation(f.source.id, 'ns')).type).toBe('error')
+            const current = f.store.sessions.getSession(f.source.id)!
+            f.store.sessions.updateSessionMetadata(f.source.id, {
+                ...current.metadata as object,
+                codexArchivedFork: { ...(current.metadata as { codexArchivedFork: object }).codexArchivedFork, childSessionId: victim.id }
+            }, current.metadataVersion, 'ns')
+            ;(f.engine as unknown as { sessionCache: { refreshSession(id: string): void } }).sessionCache.refreshSession(f.source.id)
+            expect(f.engine.getSession(f.source.id)?.metadata?.codexArchivedFork?.confirmedRejected).toBe(true)
+
+            await f.engine.deleteSession(f.source.id)
+            expect(f.engine.getSession(f.source.id)).toBeUndefined()
+            expect(f.engine.getSessionByNamespace(victim.id, 'other-ns')).toBeDefined()
+        } finally { f.engine.stop() }
+    })
+
+    it('never cascades into a same-namespace session that does not persist the relationship back', async () => {
+        // Same-namespace counterpart: a victim that lives alongside the
+        // source but never recorded forkedFrom back to it must not be
+        // touched either - the relationship has to be mutual, not just a
+        // one-directional pointer from the source's own reservation.
+        const f = fixture()
+        try {
+            const victim = f.engine.getOrCreateSession('victim-same-ns', {
+                path: '/tmp/victim', host: 'test', machineId: f.machineId, flavor: 'claude'
+                // No forkedFrom: this session was never actually forked from anything.
+            }, null, 'ns')
+
+            f.rpc.spawnSession = async () => ({ type: 'error', message: 'workspace missing', childStarted: false })
+            expect((await f.engine.forkConversation(f.source.id, 'ns')).type).toBe('error')
+            const current = f.store.sessions.getSession(f.source.id)!
+            f.store.sessions.updateSessionMetadata(f.source.id, {
+                ...current.metadata as object,
+                codexArchivedFork: { ...(current.metadata as { codexArchivedFork: object }).codexArchivedFork, childSessionId: victim.id }
+            }, current.metadataVersion, 'ns')
+            ;(f.engine as unknown as { sessionCache: { refreshSession(id: string): void } }).sessionCache.refreshSession(f.source.id)
+            expect(f.engine.getSession(f.source.id)?.metadata?.codexArchivedFork?.confirmedRejected).toBe(true)
+
+            await f.engine.deleteSession(f.source.id)
+            expect(f.engine.getSession(f.source.id)).toBeUndefined()
+            expect(f.engine.getSession(victim.id)).toBeDefined()
+        } finally { f.engine.stop() }
+    })
+
+    it('preserves the reservation and both rows when the provisional child has an attached job running', async () => {
+        // Clearing the reservation and deleting the source first cannot be
+        // undone if the child then turns out to be blocked - that would
+        // leave it permanently orphaned with no reservation left to retry
+        // or reconcile through. Check both rows' constraints before
+        // touching anything.
+        const f = fixture()
+        try {
+            f.rpc.spawnSession = async () => ({ type: 'error', message: 'workspace missing', childStarted: false })
+            expect((await f.engine.forkConversation(f.source.id, 'ns')).type).toBe('error')
+            const childId = f.engine.getSession(f.source.id)!.metadata!.codexArchivedFork!.childSessionId
+            f.store.sessionJobs.upsert(childId, 'beets', { label: 'beets import', status: 'running', remaining: 4 })
+
+            await expect(f.engine.deleteSession(f.source.id)).rejects.toThrow('attached job')
+            expect(f.engine.getSession(f.source.id)).toBeDefined()
+            expect(f.engine.getSession(childId)).toBeDefined()
+            expect(f.engine.getSession(f.source.id)?.metadata?.codexArchivedFork?.childSessionId).toBe(childId)
+        } finally { f.engine.stop() }
+    })
+
     it('re-protects the reservation once a fresh retry makes the outcome uncertain again', async () => {
         const f = fixture()
         try {

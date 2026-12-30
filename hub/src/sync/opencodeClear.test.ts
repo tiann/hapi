@@ -333,6 +333,36 @@ describe('SyncEngine.clearOpenCodeSession', () => {
         } finally { engine.stop() }
     })
 
+    it('does not retry a confirmed missing-workspace rejection every sweep', async () => {
+        // Unlike an ordinary transient 'failed' state (covered above, which
+        // the sweep retries), a confirmed missing-workspace rejection is
+        // never going to recover against an unchanged directory - retrying
+        // every 5s would just rewrite operation state and resend a spawn
+        // guaranteed to fail again.
+        const { engine } = createEngine()
+        try {
+            const replacementSessionId = 'blocked-on-missing-workspace'
+            createClearSource(engine, {
+                opencodeClearOperation: {
+                    replacementSessionId,
+                    state: 'failed',
+                    workspaceMissing: true,
+                    updatedAt: Date.now(),
+                    error: 'workspace missing'
+                }
+            })
+            const spawnSession = mock(async (...args: unknown[]) => ({
+                type: 'success' as const,
+                sessionId: args[12] as string
+            }))
+            setSpawn(engine, spawnSession)
+
+            await (engine as unknown as { reconcileOpenCodeClears(): Promise<void> }).reconcileOpenCodeClears()
+
+            expect(spawnSession).not.toHaveBeenCalled()
+        } finally { engine.stop() }
+    })
+
     it('safely aborts an inactive unconfirmed reservation and restores held messages', async () => {
         const { store, engine } = createEngine()
         try {
@@ -777,6 +807,31 @@ describe('SyncEngine.clearOpenCodeSession', () => {
                 type: 'success', sessionId: pendingId
             })
             expect(secondSpawn.mock.calls[0]?.[12]).toBe(pendingId)
+        } finally {
+            engine.stop()
+        }
+    })
+
+    it('clears workspaceMissing on a manual retry so the sweep stops skipping it', async () => {
+        const { engine } = createEngine()
+        try {
+            const source = createClearSource(engine)
+            const firstSpawn = mock(async () => ({
+                type: 'error' as const, message: 'workspace missing', childStarted: false, workspaceMissing: true
+            }))
+            setSpawn(engine, firstSpawn)
+            await expect(engine.clearOpenCodeSession(source.id, 'default')).resolves.toMatchObject({
+                type: 'error', code: 'spawn_failed', workspaceMissing: true
+            })
+            expect(engine.getSessionByNamespace(source.id, 'default')?.metadata?.opencodeClearOperation)
+                .toMatchObject({ state: 'failed', workspaceMissing: true })
+
+            const secondSpawn = mock(async (...args: unknown[]) => ({ type: 'success' as const, sessionId: args[12] as string }))
+            setSpawn(engine, secondSpawn)
+            await expect(engine.clearOpenCodeSession(source.id, 'default')).resolves.toMatchObject({ type: 'success' })
+            expect(secondSpawn).toHaveBeenCalledTimes(1)
+            expect(engine.getSessionByNamespace(source.id, 'default')?.metadata?.opencodeClearOperation?.workspaceMissing)
+                .toBeUndefined()
         } finally {
             engine.stop()
         }
