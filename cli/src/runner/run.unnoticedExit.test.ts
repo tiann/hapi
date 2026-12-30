@@ -180,10 +180,21 @@ describe('process of an earlier runner that ends without an exit event', () => {
         expect(mocks.spawnHappyCLI).toHaveBeenCalledTimes(2)
     })
 
-    it('starts no second process next to one that is alive or cannot be identified', async () => {
+    it('starts no second process next to one that is alive', async () => {
         await expect(start('alive')).resolves.toEqual({ type: 'success', sessionId: 'alive' })
+        expect(mocks.spawnHappyCLI).not.toHaveBeenCalled()
+    })
+
+    it('says that nothing was started when the process cannot be identified', async () => {
         mocks.startMarker.mockReturnValue(null)
-        await expect(start('alive')).resolves.toEqual({ type: 'success', sessionId: 'alive' })
+        await expect(start('alive')).resolves.toEqual({ type: 'error', errorMessage: expect.any(String), childStarted: false })
+        expect(mocks.spawnHappyCLI).not.toHaveBeenCalled()
+    })
+
+    it('keeps the old result for a repeated start of a new session, which the hub would delete otherwise', async () => {
+        mocks.startMarker.mockReturnValue(null)
+        await expect(handlers.spawnSession({ directory: home, agent: 'codex', reservedSessionId: 'alive' }))
+            .resolves.toEqual({ type: 'success', sessionId: 'alive' })
         expect(mocks.spawnHappyCLI).not.toHaveBeenCalled()
     })
 
@@ -196,9 +207,10 @@ describe('process of an earlier runner that ends without an exit event', () => {
         report('terminal', OLD_PIDS.alive, 'terminal')
 
         expect(handlers.getChildren()).not.toContainEqual(expect.objectContaining({ pid: OLD_PIDS.alive }))
+        expect(mocks.reportChildExit).not.toHaveBeenCalled()
+        mocks.windowsTable.mockResolvedValue(processTable([OLD_PIDS.alive]))
         await expect(start('alive')).resolves.toEqual({ type: 'success', sessionId: 'alive' })
         expect(mocks.spawnHappyCLI).not.toHaveBeenCalled()
-        expect(mocks.reportChildExit).not.toHaveBeenCalled()
     })
 
     it('still lists all sessions of a process that was started in a terminal', async () => {
@@ -211,11 +223,11 @@ describe('process of an earlier runner that ends without an exit event', () => {
     it('takes a failed query on Windows as no proof', async () => {
         mocks.isWindows.mockReturnValue(true)
         mocks.windowsTable.mockResolvedValue(null)
-        await start('windows')
+        await expect(start('windows')).resolves.toMatchObject({ type: 'error', childStarted: false })
         expect(mocks.spawnHappyCLI).not.toHaveBeenCalled()
 
         mocks.windowsTable.mockResolvedValue(new Map())
-        await start('windows')
+        await expect(start('windows')).resolves.toEqual({ type: 'success', sessionId: 'windows' })
         expect(mocks.windowsTable).toHaveBeenLastCalledWith(expect.any(Number), [OLD_PIDS.windows])
         expect(mocks.spawnHappyCLI).toHaveBeenCalledTimes(1)
 

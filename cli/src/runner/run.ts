@@ -70,14 +70,24 @@ export type SpawnDeduplicator = ((options: SpawnSessionOptions) => Promise<Spawn
 export function createSpawnDeduplicator(
   spawnOnce: (options: SpawnSessionOptions) => Promise<SpawnSessionResult>,
   // Must call onChildExited if the child of this session is gone without an exit event.
-  checkChild: (existingSessionId: string) => Promise<void> = async () => {}
+  // Returns false if it can't tell.
+  checkChild: (existingSessionId: string) => Promise<boolean> = async () => true
 ): SpawnDeduplicator {
   const completedOrInFlight = new Map<string, Promise<SpawnSessionResult>>();
   const childState = new Map<string, 'alive' | 'stopping'>();
   const requests = new Map<string, Promise<SpawnSessionResult>>();
 
   const reuseOrSpawn = async (key: string, options: SpawnSessionOptions): Promise<SpawnSessionResult> => {
-    if (completedOrInFlight.has(key)) await checkChild(key);
+    const isCertain = !completedOrInFlight.has(key) || await checkChild(key);
+    if (!isCertain && options.existingSessionId) {
+      // With the old success, the hub would wait for a process that may be gone,
+      // and refuse to start a Codex session again.
+      return {
+        type: 'error',
+        errorMessage: 'Could not check whether the old process of this session has ended. Nothing was started, try again.',
+        childStarted: false
+      };
+    }
     const existing = completedOrInFlight.get(key);
     if (existing) {
       return await existing;
@@ -1247,10 +1257,11 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
     spawnSession = createSpawnDeduplicator(spawnSessionOnce, async (sessionId) => {
       const getPids = () => [...existingSessionIdByChildPid.keys(), ...persistedResumeProcesses.keys()].filter((pid) =>
         existingSessionIdByChildPid.get(pid) === sessionId || persistedResumeProcesses.get(pid)?.requestedSessionId === sessionId);
-      await pruneExitedChildren(new Set(getPids().filter((pid) => !pidToTrackedSession.get(pid)?.childProcess)));
+      const isCertain = await pruneExitedChildren(new Set(getPids().filter((pid) => !pidToTrackedSession.get(pid)?.childProcess)));
       // An exit clears the result of the session that the process was started for,
       // but not of one that was opened in it later.
       if (getPids().length === 0) spawnSession.onChildExited(sessionId);
+      return isCertain;
     });
     for (const [pid, record] of persistedResumeProcesses) {
       const verified = pidToRequestedSessionId.get(pid) === record.requestedSessionId;
@@ -1875,6 +1886,7 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
       if (persistedResumeProcesses.delete(pid)) persistResumeProcesses();
     };
 
+    // Returns false if it can't tell whether one of the processes has ended.
     const pruneExitedChildren = async (pidsToCheck: Set<number>) => {
       runningExitChecks.add(pidsToCheck);
       // The heartbeat runs during stop RPCs. Synchronous per-PID WMI probes
@@ -1882,8 +1894,9 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
       const heartbeatTable = isWindows() && pidsToCheck.size
         ? await readWindowsProcessTable(10_000, [...pidsToCheck]) : undefined;
       runningExitChecks.delete(pidsToCheck);
+      if (heartbeatTable === null) return false; // Failed query is not exit proof.
+      let isCertain = true;
       for (const pid of pidsToCheck) {
-        if (heartbeatTable === null) continue; // Failed query is not exit proof.
         if (heartbeatTable ? !heartbeatTable.has(pid) : !isProcessAlive(pid)) {
           logger.debug(`[RUNNER RUN] Removing stale session with PID ${pid} (process no longer exists)`);
           onChildExited(pid);
@@ -1896,7 +1909,9 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
           if (generation === 'exited') {
             logger.debug(`[RUNNER RUN] Removing stale session with reused PID ${pid}`);
             discardStaleProcess(pid);
-          } else if (generation === 'verified' && pidToRequestedSessionId.get(pid) !== persisted.requestedSessionId) {
+          } else if (generation === 'quarantined') {
+            isCertain = false;
+          } else if (pidToRequestedSessionId.get(pid) !== persisted.requestedSessionId) {
             pidToRequestedSessionId.set(pid, persisted.requestedSessionId);
             if (persisted.confirmedSessionId) pidToConfirmedSessionId.set(pid, persisted.confirmedSessionId);
             spawnSession.recoverChild(
@@ -1908,6 +1923,7 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
           }
         }
       }
+      return isCertain;
     };
 
     // Start control server
