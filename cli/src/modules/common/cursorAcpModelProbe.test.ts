@@ -3,6 +3,8 @@ import { afterEach, describe, expect, test, vi } from 'vitest';
 const harness = vi.hoisted(() => ({
     initializeError: null as Error | null,
     constructError: null as Error | null,
+    /** Held before onBeforeSpawn fires, simulating an agent-cli spawn lease wait. */
+    deferBeforeSpawn: null as Promise<void> | null,
     snapshot: null as {
         availableModels: Array<{ modelId: string; name?: string }>
         currentModelId: string | null
@@ -10,12 +12,20 @@ const harness = vi.hoisted(() => ({
 }));
 
 vi.mock('@/cursor/utils/cursorAcpBackend', () => ({
-    createCursorAcpBackend: vi.fn(() => {
+    createCursorAcpBackend: vi.fn((opts?: { onBeforeSpawn?: () => void }) => {
         if (harness.constructError) {
             throw harness.constructError;
         }
         return {
             initialize: vi.fn(async () => {
+                // Real AcpStdioTransport.create() can block an arbitrary time
+                // on the agent-cli spawn lease before onBeforeSpawn fires --
+                // deferBeforeSpawn simulates that wait so a test can assert
+                // onCapture has NOT fired while it is still pending.
+                if (harness.deferBeforeSpawn) {
+                    await harness.deferBeforeSpawn;
+                }
+                opts?.onBeforeSpawn?.();
                 if (harness.initializeError) {
                     throw harness.initializeError;
                 }
@@ -37,6 +47,7 @@ import {
 afterEach(() => {
     harness.initializeError = null;
     harness.constructError = null;
+    harness.deferBeforeSpawn = null;
     harness.snapshot = null;
     vi.mocked(createCursorAcpBackend).mockClear();
 });
@@ -59,7 +70,7 @@ describe('runCursorAcpModelProbe', () => {
             currentModelId: 'composer-2.5[fast=true]'
         });
         expect(cursorProbeResponseHasWireCatalog(result)).toBe(true);
-        expect(createCursorAcpBackend).toHaveBeenCalledWith({ cwd: '/tmp/project' });
+        expect(createCursorAcpBackend).toHaveBeenCalledWith(expect.objectContaining({ cwd: '/tmp/project' }));
     });
 
     test('returns bare ACP catalog without bracket wires (#1129)', async () => {
@@ -92,7 +103,38 @@ describe('runCursorAcpModelProbe', () => {
 
         await runCursorAcpModelProbe('/tmp/My Workspace ');
 
-        expect(createCursorAcpBackend).toHaveBeenCalledWith({ cwd: '/tmp/My Workspace ' });
+        expect(createCursorAcpBackend).toHaveBeenCalledWith(expect.objectContaining({ cwd: '/tmp/My Workspace ' }));
+    });
+
+    test('invokes onCapture only after a held spawn wait resolves, not before runCursorAcpModelProbe is called', async () => {
+        // Dimension: the caller must receive an identity captured AFTER
+        // whatever the real agent-cli spawn lease wait does, not one taken
+        // before this function is even invoked. A wait that resolves
+        // instantly (every other test here) cannot distinguish "captured
+        // after the wait" from "captured before create() even runs" --
+        // both look identical with nothing to hold open. Held via a
+        // controllable deferred so the test asserts the call has NOT
+        // happened while the wait is still pending.
+        harness.snapshot = {
+            availableModels: [{ modelId: 'composer-2.5[fast=true]', name: 'composer-2.5' }],
+            currentModelId: 'composer-2.5[fast=true]'
+        };
+        let releaseWait: (() => void) | undefined;
+        harness.deferBeforeSpawn = new Promise((resolve) => {
+            releaseWait = resolve;
+        });
+
+        const onCapture = vi.fn();
+        const resultPromise = runCursorAcpModelProbe('/tmp/project', onCapture);
+
+        await Promise.resolve();
+        await Promise.resolve();
+        expect(onCapture).not.toHaveBeenCalled();
+
+        releaseWait?.();
+        await resultPromise;
+
+        expect(onCapture).toHaveBeenCalledTimes(1);
     });
 
     test('returns error when ACP initialize fails', async () => {

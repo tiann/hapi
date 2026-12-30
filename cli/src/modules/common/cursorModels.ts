@@ -1262,11 +1262,21 @@ export async function listCursorModels(options: { cwd?: string } = {}): Promise<
             // handler supplying a working directory different from this
             // process's own invoked cwd would then have its ACP wire
             // catalog published under the WRONG profile.
-            const acpResponse = await runCursorAcpModelProbe(invokedCwd);
+            // runCursorAcpModelProbe's own spawn can block an arbitrary time
+            // on the agent-cli spawn lease before the real spawn happens --
+            // `capture` above is pinned too early to attribute THIS probe's
+            // own discoveries, the same TOCTOU class fixed for the
+            // untrusted-fallback path below. acpProbeCapture, supplied via
+            // onCapture, reflects identity at the probe's actual spawn
+            // (after its lease wait), not before it.
+            let acpProbeCapture: CursorCatalogCapture | null = null;
+            const acpResponse = await runCursorAcpModelProbe(invokedCwd, (c) => {
+                acpProbeCapture = c;
+            });
             if (cursorProbeResponseHasWireCatalog(acpResponse)) {
                 // `return promise` lets `finally` clear inflight while SKU
                 // enrichment is still running, so a second picker can recapture.
-                return await applyInMemoryCache(acpResponse, 'live', null, capture);
+                return await applyInMemoryCache(acpResponse, 'live', null, acpProbeCapture ?? capture);
             }
 
             let probeResponse: ListCursorModelsResponse | null = null;

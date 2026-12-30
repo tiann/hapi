@@ -2,7 +2,11 @@ import { isCursorAcpCatalogModelId } from '@hapi/protocol';
 import { createCursorAcpBackend } from '@/cursor/utils/cursorAcpBackend';
 import { buildCursorModelsSnapshotFromAcp } from '@/cursor/utils/cursorAcpModelsSnapshot';
 import type { ListCursorModelsResponse } from './cursorModels';
-import { captureCursorCatalogOriginIdentity } from './cursorModelsSharedCache';
+import {
+    captureCursorCatalogOriginIdentity,
+    snapshotLiveCatalogCapture,
+    type CursorCatalogCapture
+} from './cursorModelsSharedCache';
 import { getInvokedCwd } from '@/utils/invokedCwd';
 import { getErrorMessage } from './rpcResponses';
 
@@ -13,19 +17,36 @@ function hasAcpWireCatalog(response: ListCursorModelsResponse): boolean {
 /**
  * Short-lived `agent acp` subprocess: `initialize` + `session/new` to capture the
  * Zed-style wire catalog. Used for New Session when no on-disk ACP cache exists.
+ *
+ * `onCapture`, when supplied, receives the executable identity captured
+ * immediately before the real spawn (after any agent-cli spawn lease wait),
+ * not before this function is even called. A caller that stamps this
+ * probe's discoveries with an identity must use THIS value, not one it
+ * pinned earlier itself -- the lease wait can block arbitrarily long while
+ * another launch holds it, during which Cursor can be upgraded, so a
+ * pre-wait capture can misattribute this probe's own (post-upgrade)
+ * discoveries to a pre-upgrade identity.
  */
-export async function runCursorAcpModelProbe(cwd?: string): Promise<ListCursorModelsResponse> {
+export async function runCursorAcpModelProbe(
+    cwd?: string,
+    onCapture?: (capture: CursorCatalogCapture) => void
+): Promise<ListCursorModelsResponse> {
     // Not `cwd?.trim()` -- a caller-supplied workspace path is allowed to
     // legitimately end in a space; trimming it here can make it resolve to a
     // DIFFERENT (or nonexistent) directory than what the caller actually
     // captured its profile under. Only fall back to ambient resolution when
     // no directory was supplied at all.
     const resolvedCwd = cwd || getInvokedCwd();
-    captureCursorCatalogOriginIdentity({ cwd: resolvedCwd });
     let backend: ReturnType<typeof createCursorAcpBackend> | undefined;
 
     try {
-        backend = createCursorAcpBackend({ cwd: resolvedCwd });
+        backend = createCursorAcpBackend({
+            cwd: resolvedCwd,
+            onBeforeSpawn: () => {
+                captureCursorCatalogOriginIdentity({ cwd: resolvedCwd });
+                onCapture?.(snapshotLiveCatalogCapture({ cwd: resolvedCwd }));
+            }
+        });
         await backend.initialize();
         const sessionId = await backend.newSession({
             cwd: resolvedCwd,

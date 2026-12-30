@@ -2003,7 +2003,7 @@ describe('listCursorModels', () => {
 
             await listCursorModels();
 
-            expect(acpProbeMock.runCursorAcpModelProbe).toHaveBeenCalledWith(invokedCwd);
+            expect(acpProbeMock.runCursorAcpModelProbe).toHaveBeenCalledWith(invokedCwd, expect.any(Function));
         } finally {
             process.chdir(previousCwd);
             if (previousConfigDir === undefined) delete process.env.CURSOR_CONFIG_DIR;
@@ -2014,6 +2014,47 @@ describe('listCursorModels', () => {
             rmSync(invokedCwd, { recursive: true, force: true });
         }
     });
+
+    test('stamps a successful ACP probe response with the identity the probe itself reports, not the identity pinned before it ran', async () => {
+        // Dimension: this is a pure wiring test, not a re-test of WHEN
+        // runCursorAcpModelProbe's onCapture fires (covered directly in
+        // cursorAcpModelProbe.test.ts). It asserts listCursorModels
+        // actually USES the probe-reported capture to stamp its response
+        // instead of its own earlier-pinned `capture` -- the fabricated
+        // identity below deliberately differs from ambient reality, so a
+        // regression that silently kept using the stale pre-probe capture
+        // would still persist `origin`, not this value, and the test would
+        // catch it.
+        const origin = getResolvedCursorExecutableIdentity()
+        expect(origin).not.toBeNull()
+        const fabricatedPostSpawnIdentity = {
+            path: '/fake/post-spawn/agent',
+            realPath: '/fake/post-spawn/agent-real',
+            mtimeMs: 123456,
+            size: 999,
+            ino: 42
+        }
+
+        acpProbeMock.runCursorAcpModelProbe.mockImplementation(async (_cwd, onCapture) => {
+            onCapture?.({
+                capturedAt: Date.now(),
+                cursorExecutable: fabricatedPostSpawnIdentity,
+                cursorProfile: getCursorCatalogProfileDir(),
+                cursorSelector: currentCursorSelector(),
+                resolvedPath: currentResolvedCursorPath()
+            })
+            return {
+                success: true,
+                availableModels: [{ modelId: 'gpt-5.5[fast=false]', name: 'gpt-5.5' }],
+                currentModelId: 'gpt-5.5[fast=false]'
+            }
+        })
+
+        await listCursorModels()
+
+        expect(readSharedCursorModelsCacheEnvelope()?.cursorExecutable).toEqual(fabricatedPostSpawnIdentity)
+        expect(readSharedCursorModelsCacheEnvelope()?.cursorExecutable).not.toEqual(origin)
+    })
 
     test('spawns the CLI list-models probe under this cycle\'s invokedCwd-aware profile, not the ambient one snapshotLiveCatalogCapture resolves', async () => {
         // snapshotLiveCatalogCapture (used to hold the producing capture
