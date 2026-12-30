@@ -1100,6 +1100,43 @@ async function listCursorModelsWhileAcpActive(invokedCwd: string): Promise<ListC
     if (envelopeMatchesProfile && sharedEnvelope) {
         return applyInMemoryCache(sharedEnvelope.response, 'enrichment', sharedEnvelope);
     }
+    // envelopeMatchesProfile above required a fingerprint match whenever one
+    // was verifiable on either side. If Cursor is upgraded in place while a
+    // session child elsewhere is STILL connected under the pre-upgrade
+    // executable, that child's own live-snapshot branch keeps serving it
+    // unconditionally (see its own comment on the acp/snapshotResponse
+    // branch above) -- but THIS process has no in-process snapshot of its
+    // own (ACP connections are per-process), so without this fallback it
+    // would see an empty catalog for the entire upgrade window even though
+    // a session is actively using exactly this catalog right now.
+    // isAgentAcpTransportActive() being true is the same affirmative
+    // evidence that branch relies on: something is genuinely connected
+    // under this profile/selector/resolvedPath, so it is safe to SERVE this
+    // envelope read-only -- but not to persist/adopt it the way the branch
+    // above does, which would attribute the upgraded executable's eventual
+    // confirmations to the pre-upgrade identity this envelope is still
+    // stamped with.
+    if (
+        sharedEnvelope
+        && isAgentAcpTransportActive()
+        && sharedEnvelopeMatchesProfile(sharedEnvelope, requestedProfile)
+        && (sharedEnvelope.response.availableModels?.length ?? 0) > 0
+    ) {
+        // Only the base ACP wire rows (availableModels/currentModelId), NOT
+        // cliModelSkus -- a CLI-confirmed variant SKU needs a FRESH probe's
+        // own confirmation to trust (see the sibling test forbidding exactly
+        // that for a fingerprint-mismatched envelope). The base wire catalog
+        // is different: it is what the CONNECTED backend itself already
+        // reported when it connected, unaffected by what the on-disk
+        // executable looks like now.
+        const { availableModels, currentModelId, parameterized } = sharedEnvelope.response;
+        return {
+            success: true,
+            availableModels,
+            currentModelId,
+            ...(parameterized ? { parameterized: true } : {})
+        };
+    }
     if (
         cache.expiresAt > Date.now()
         && (cache.response.availableModels?.length ?? 0) > 0

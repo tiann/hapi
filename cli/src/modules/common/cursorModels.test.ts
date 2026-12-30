@@ -1232,6 +1232,45 @@ describe('listCursorModels', () => {
         expect(result.cliModelSkus?.map((row) => row.modelId) ?? []).not.toContain('composer-2.5-high')
     })
 
+    test('serves the last-good ACP wire rows as a read-only fallback when ACP is active but the on-disk fingerprint has moved', async () => {
+        // Dimension the sibling test above does not vary: that one asserts
+        // cliModelSkus must NOT survive a fingerprint mismatch -- a CLI
+        // confirmation needs a FRESH probe's own say-so, which this process
+        // cannot get while ACP blocks one. This one asserts the BASE wire
+        // rows (availableModels/currentModelId) MUST survive it when ACP is
+        // genuinely active elsewhere: otherwise a connected session's own
+        // catalog goes empty for this (machine-scoped, no in-process
+        // snapshot) caller for the entire upgrade window, even though that
+        // session is still using exactly this catalog right now.
+        const origin = getResolvedCursorExecutableIdentity()
+        expect(origin).not.toBeNull()
+
+        writeSharedCursorModelsCache({
+            success: true,
+            availableModels: [{ modelId: 'composer-2.5[fast=false]', name: 'composer-2.5' }],
+            currentModelId: 'composer-2.5[fast=false]',
+            cliModelSkus: [{ modelId: 'composer-2.5-high', name: 'Composer 2.5 High' }]
+        })
+
+        writeFileSync(
+            cursorAgentIdentityPath(fakeAgent!.path),
+            process.platform === 'win32' ? 'v2-upgraded' : '#!/bin/sh\nexit 0\n# upgraded\n'
+        )
+        if (process.platform !== 'win32') {
+            chmodSync(fakeAgent!.path, 0o755)
+        }
+        expect(getResolvedCursorExecutableIdentity()).not.toEqual(origin)
+
+        vi.mocked(isAgentAcpTransportActive).mockReturnValue(true)
+        setCursorAcpModelsSnapshot(null)
+
+        const result = await listCursorModels()
+
+        expect(result.availableModels?.map((row) => row.modelId)).toEqual(['composer-2.5[fast=false]'])
+        expect(result.currentModelId).toBe('composer-2.5[fast=false]')
+        expect(result.cliModelSkus ?? []).toEqual([])
+    })
+
     test('does not reuse the ACP-active warm fallback once a verifiable executable is upgraded in place', async () => {
         // Same warm-fallback branch as the unverifiable-selector-swap test
         // above (cacheEntryMatchesAmbientIdentity), but for a VERIFIABLE
