@@ -103,7 +103,13 @@ const HUB_OWNED_METADATA_KEYS = [
     'groupLeaderId',
     // A forged childSessionId here could point deleteSession's archived-fork
     // cascade at an arbitrary, unrelated session (#3061 cold-review Major).
-    'codexArchivedFork'
+    'codexArchivedFork',
+    // forkedFrom is the other half of the mutual-verification check in
+    // deleteSession's cascade - a forged value here could retarget an
+    // existing, unrelated session's forkedFrom pointer at a victim's
+    // childSessionId post-creation, not just at session-creation/adoption
+    // time (#3061 cold-review Major).
+    'forkedFrom'
 ] as const
 
 function preserveHubOwnedMetadata(incoming: unknown, current: unknown): unknown {

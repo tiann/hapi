@@ -499,6 +499,24 @@ describe('archived Codex fork coordination', () => {
         } finally { f.engine.stop() }
     })
 
+    it('rejects assertSessionDeletable up front for a blocked child, not just deleteSession', async () => {
+        // assertSessionDeletable is the preflight other callers rely on
+        // (e.g. duplicate consolidation in codexExtras.ts, which copies
+        // messages and transfers jobs BEFORE its own later deleteSession
+        // call) - it must reject before any such caller mutates sessions,
+        // not only inside deleteSession itself after the fact.
+        const f = fixture()
+        try {
+            f.rpc.spawnSession = async () => ({ type: 'error', message: 'workspace missing', childStarted: false })
+            expect((await f.engine.forkConversation(f.source.id, 'ns')).type).toBe('error')
+            const childId = f.engine.getSession(f.source.id)!.metadata!.codexArchivedFork!.childSessionId
+            f.store.sessionJobs.upsert(childId, 'beets', { label: 'beets import', status: 'running', remaining: 4 })
+
+            expect(() => f.engine.assertSessionDeletable(f.source.id)).toThrow('attached job')
+            expect(() => f.engine.assertSessionDeletable(childId)).toThrow('attached job')
+        } finally { f.engine.stop() }
+    })
+
     it('re-protects the reservation once a fresh retry makes the outcome uncertain again', async () => {
         const f = fixture()
         try {

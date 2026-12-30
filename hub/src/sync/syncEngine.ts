@@ -5672,22 +5672,19 @@ export class SyncEngine {
         })
     }
 
-    /** Throws if a pending operation makes `deleteSession` refuse this session. */
-    assertSessionDeletable(sessionId: string): void {
-        if (this.openCodeRewindPending(sessionId)) throw new Error('OpenCode rewind requires reconciliation')
-        if (this.sessionCache.getSession(sessionId)?.metadata?.codexResumePending) throw new Error('Codex resume startup is unconfirmed; archive to confirm termination before deleting')
-        if (this.historyActionsInFlight.has(sessionId)) throw new Error('Archived fork is pending; reconcile it before deleting the source')
-        // A confirmed pre-exec rejection is not an uncertain outcome - it is
-        // safe to let the user discard it rather than block deletion forever
-        // on a reservation that can never succeed (e.g. an unrestorable
-        // workspace).
-        if (this.archivedForkPending(sessionId) && !this.archivedForkConfirmedRejectedOwner(sessionId)) {
-            throw new Error('Archived fork is pending; reconcile it before deleting the source')
-        }
-    }
-
-    async deleteSession(sessionId: string): Promise<void> {
-        this.assertSessionDeletable(sessionId)
+    /**
+     * Resolves the archived-fork reservation state relevant to deleting
+     * `sessionId`, shared by both `assertSessionDeletable` (so every caller
+     * of the preflight - including duplicate consolidation in
+     * codexExtras.ts - gets the same protection) and `deleteSession` itself
+     * (which additionally needs it to cascade-delete and clear the
+     * reservation).
+     */
+    private archivedForkDeletionState(sessionId: string): {
+        confirmedRejectedOwner: string | undefined
+        verifiedDanglingChild: Session | undefined
+        blockedChild: Session | undefined
+    } {
         const source = this.sessionCache.getSession(sessionId)
         const confirmedRejectedOwner = this.archivedForkConfirmedRejectedOwner(sessionId)
         // Deleting the SOURCE of a confirmed-rejected reservation must also
@@ -5719,9 +5716,34 @@ export class SyncEngine {
         // with no reservation left to retry or reconcile through.
         const blockedChild = verifiedDanglingChild
             ?? (confirmedRejectedOwner && confirmedRejectedOwner !== sessionId ? source : undefined)
+        return { confirmedRejectedOwner, verifiedDanglingChild, blockedChild }
+    }
+
+    /** Throws if a pending operation makes `deleteSession` refuse this session. */
+    assertSessionDeletable(sessionId: string): void {
+        if (this.openCodeRewindPending(sessionId)) throw new Error('OpenCode rewind requires reconciliation')
+        if (this.sessionCache.getSession(sessionId)?.metadata?.codexResumePending) throw new Error('Codex resume startup is unconfirmed; archive to confirm termination before deleting')
+        if (this.historyActionsInFlight.has(sessionId)) throw new Error('Archived fork is pending; reconcile it before deleting the source')
+        // A confirmed pre-exec rejection is not an uncertain outcome - it is
+        // safe to let the user discard it rather than block deletion forever
+        // on a reservation that can never succeed (e.g. an unrestorable
+        // workspace).
+        if (this.archivedForkPending(sessionId) && !this.archivedForkConfirmedRejectedOwner(sessionId)) {
+            throw new Error('Archived fork is pending; reconcile it before deleting the source')
+        }
+        // Shared with deleteSession so every caller of this preflight -
+        // including duplicate consolidation, which mutates sessions before
+        // its own later deleteSession call - rejects up front instead of
+        // mutating first and only discovering the block afterward.
+        const { blockedChild } = this.archivedForkDeletionState(sessionId)
         if (blockedChild?.active || (blockedChild && this.getPrimaryAttachedJob(blockedChild.id))) {
             throw new Error('Archived fork is pending; the provisional child cannot be deleted yet - complete or clear its attached job first')
         }
+    }
+
+    async deleteSession(sessionId: string): Promise<void> {
+        this.assertSessionDeletable(sessionId)
+        const { confirmedRejectedOwner, verifiedDanglingChild } = this.archivedForkDeletionState(sessionId)
         if (confirmedRejectedOwner) {
             try {
                 const owner = this.sessionCache.getSession(confirmedRejectedOwner)
