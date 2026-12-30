@@ -51,6 +51,7 @@ vi.mock('./cursorAcpModelProbe', () => ({
 import { isAgentAcpTransportActive } from '@/agent/backends/acp/agentCliGuard';
 import {
     captureCursorCatalogOriginIdentity,
+    currentCursorSelector,
     currentResolvedCursorPath,
     getCursorCatalogProfileDir,
     getResolvedCursorExecutableIdentity,
@@ -565,6 +566,58 @@ describe('listCursorModels', () => {
             'gpt-5.5-high'
         ]);
     });
+
+    test('merges a successful CLI probe into the last-good disk catalog fallback when the ACP refresh fails', async () => {
+        // Regression relative to the merge base, which always ran
+        // enrichCursorModelsWithCliSkus on this exact read path
+        // (listCursorModelsWhileAcpActive's readSharedCursorModelsCache
+        // branch). This PR's rewrite (identity-gated via
+        // sharedEnvelopeMatchesProfile) returned the disk envelope
+        // unchanged when it matched, discarding a probe result that had
+        // already run and discovered a new variant just a few lines above.
+        acpProbeMock.runCursorAcpModelProbe.mockResolvedValue({ success: false, error: 'no wires' })
+        // Older than CACHED_CATALOG_MAX_AGE_MS (24h): isEnvelopeTrusted
+        // returns false purely on age, so this skips the EARLIER
+        // envelopeTrusted-gated return (applyInMemoryCache, which already
+        // correctly merges) and reaches the code under test instead --
+        // sharedEnvelopeMatchesProfile's own profile+selector(+fingerprint)
+        // check does not look at age at all.
+        writeSharedCursorModelsCache({
+            success: true,
+            availableModels: [{ modelId: 'gpt-5.5[fast=false]', name: 'gpt-5.5' }],
+            currentModelId: 'gpt-5.5[fast=false]'
+        }, {
+            capture: {
+                capturedAt: Date.now() - 25 * 60 * 60 * 1000,
+                cursorExecutable: getResolvedCursorExecutableIdentity(),
+                cursorProfile: getCursorCatalogProfileDir(),
+                cursorSelector: currentCursorSelector(),
+                resolvedPath: currentResolvedCursorPath()
+            }
+        })
+        spawnMock.mockImplementation(() => ({
+            stdout: {
+                on: vi.fn((event: string, handler: (chunk: Buffer) => void) => {
+                    if (event === 'data') {
+                        handler(Buffer.from('gpt-5.5-high - GPT-5.5 High\n'))
+                    }
+                })
+            },
+            stderr: { on: vi.fn() },
+            on: vi.fn((event: string, handler: (code: number) => void) => {
+                if (event === 'exit') {
+                    setTimeout(() => handler(0), 0)
+                }
+            }),
+            kill: vi.fn()
+        }))
+
+        const result = await listCursorModels()
+
+        expect(result.cliModelSkus?.map((row) => row.modelId)).toContain('gpt-5.5-high')
+        expect(result.availableModels?.map((row) => row.modelId)).toEqual(['gpt-5.5[fast=false]'])
+        expect(result.currentModelId).toBe('gpt-5.5[fast=false]')
+    })
 
     test('keeps a family the live probe discovers that the ACP snapshot does not have yet', async () => {
         // Cursor added grok-5 after this catalog was captured -- the ACP

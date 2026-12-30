@@ -1280,7 +1280,21 @@ export async function listCursorModels(options: { cwd?: string } = {}): Promise<
             // that predates the cursorExecutable field entirely (undefined, not null) once
             // a verifiable launcher happens to be ambient.
             if (sharedEnvelope && sharedEnvelopeMatchesProfile(sharedEnvelope, requestedProfile)) {
-                return sharedEnvelope.response;
+                // Regression relative to the merge base, which always ran
+                // enrichCursorModelsWithCliSkus on this read: a probe above
+                // already ran (isAgentAcpTransportActive() false to reach
+                // here) and can have discovered a variant this last-good
+                // envelope does not have yet, but returning the envelope
+                // unchanged discarded that result. Merge it in without
+                // touching capturedAt/revision -- this is a read-time
+                // enrichment of the returned value, not a re-persist.
+                return probeResponse?.success
+                    ? attachCliSkusToResponse(
+                        sharedEnvelope.response,
+                        probeResponse.availableModels ?? [],
+                        sharedEnvelope.liveDiscoveredFamilyBases ?? []
+                    )
+                    : sharedEnvelope.response;
             }
             if (acpResponse.success) {
                 return acpResponse;
