@@ -74,7 +74,7 @@ const HEARTBEAT_MS = 3_600_000
 const OLD_PIDS = {
     gone: 5001, twice: 5002, reused: 5003, handedOver: 5004, alive: 5005,
     windows: 5006, failing: 5007, overtaken: 5008, pruned: 5009, samePid: 5010, toTerminal: 5011, lateReport: 5012,
-    stopped: 5013, shared: 5014,
+    stopped: 5013, shared: 5014, opening: 5015, replaced: 5016,
 }
 type SessionId = keyof typeof OLD_PIDS
 
@@ -293,6 +293,33 @@ describe('process of an earlier runner that ends without an exit event', () => {
         await heartbeat()
         await start('reported')
         expect(mocks.spawnHappyCLI).toHaveBeenCalledTimes(1)
+    })
+
+    it('starts a new process when the old one opens another session and ends while a request waits for Windows', async () => {
+        const query = Promise.withResolvers<WindowsProcessTable>()
+        mocks.isWindows.mockReturnValue(true)
+        mocks.windowsTable.mockReturnValueOnce(query.promise)
+        const request = start('opening')
+        report('opened during the query', OLD_PIDS.opening, 'runner', { hostStartMarker: 'generation', capabilities: { concurrentClients: true } })
+        query.resolve(new Map())
+
+        await expect(request).resolves.toEqual({ type: 'success', sessionId: 'opening' })
+        expect(mocks.spawnHappyCLI).toHaveBeenCalledTimes(1)
+        expect(mocks.reportChildExit.mock.calls.map(([notice]) => notice.sid).sort()).toEqual(['opened during the query', 'opening'])
+    })
+
+    it('leaves a session alone that reports itself from a new process with the PID while a request waits for Windows', async () => {
+        const query = Promise.withResolvers<WindowsProcessTable>()
+        mocks.isWindows.mockReturnValue(true)
+        mocks.windowsTable.mockReturnValueOnce(query.promise)
+        const request = start('replaced')
+        mocks.startMarker.mockReturnValue('another generation')
+        report('newcomer', OLD_PIDS.replaced, 'runner', { hostStartMarker: 'another generation' })
+        query.resolve(new Map())
+        await request
+
+        expect(handlers.getChildren()).toContainEqual(expect.objectContaining({ happySessionId: 'newcomer', pid: OLD_PIDS.replaced }))
+        expect(mocks.reportChildExit).not.toHaveBeenCalledWith(expect.objectContaining({ sid: 'newcomer' }))
     })
 
     it('leaves a new process alone that got the PID while the heartbeat waited for Windows', async () => {

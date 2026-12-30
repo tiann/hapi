@@ -463,10 +463,9 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
     const existingSessionIdByChildPid = new Map<number, string>();
     // The PIDs of each exit check that is still waiting for Windows.
     const runningExitChecks = new Set<Set<number>>();
-    const trackSession = (pid: number, session: TrackedSession) => {
-      // The results of these checks are about the process that had the PID before.
+    // For a PID that belongs to a new process now: the results are about the old one.
+    const cancelExitChecks = (pid: number) => {
       for (const pids of runningExitChecks) pids.delete(pid);
-      pidToTrackedSession.set(pid, session);
     };
     // PIDs the runner is deliberately killing (archive/stop/switch), consumed
     // once when the exit is observed. Their exit must not be reported to the
@@ -650,7 +649,8 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
           };
           invalidateVerifiedExit(sessionId);
           invalidateVerifiedExit(`PID-${pid}`);
-          trackSession(pid, adopted);
+          if (persistedResumeProcesses.get(pid)?.processStartMarker !== processStartMarker) cancelExitChecks(pid);
+          pidToTrackedSession.set(pid, adopted);
           pidToConfirmedSessionId.set(pid, sessionId);
           if (processStartMarker) {
             persistedResumeProcesses.set(pid, {
@@ -679,7 +679,8 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
         };
         invalidateVerifiedExit(sessionId);
         invalidateVerifiedExit(`PID-${pid}`);
-        trackSession(pid, trackedSession);
+        cancelExitChecks(pid);
+        pidToTrackedSession.set(pid, trackedSession);
         logger.debug(`[RUNNER RUN] Registered externally-started session ${sessionId}`);
       }
     };
@@ -964,6 +965,7 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
         const pid = happyProcess.pid;
         // The PID was free, so an earlier child that still has it here is gone.
         if (existingSessionIdByChildPid.has(pid)) onChildExited(pid);
+        cancelExitChecks(pid);
 
         // The OS process now exists, so this is the point where a new generation
         // invalidates exit evidence left by an older child with the same HAPI ID.
@@ -1037,7 +1039,7 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
           message: directoryCreated ? `The path '${directory}' did not exist. We created a new folder and spawned a new session there.` : undefined
         };
 
-        trackSession(pid, trackedSession);
+        pidToTrackedSession.set(pid, trackedSession);
         if (trackedSession.requestedHappySessionId) {
           pidToRequestedSessionId.set(pid, trackedSession.requestedHappySessionId);
           const processStartMarker = getProcessStartMarker(pid);
