@@ -1037,7 +1037,26 @@ async function listCursorModelsWhileAcpActive(invokedCwd: string): Promise<ListC
     // it as this session's own enrichment source, or merging its SKUs
     // below, would leak a foreign profile's catalog into this response.
     const sharedEnvelope = readSharedCursorModelsCacheEnvelope();
-    const envelopeMatchesProfile = sharedEnvelopeMatchesProfile(sharedEnvelope, requestedProfile);
+    // sharedEnvelopeMatchesProfile alone only checks profile+selector+
+    // resolvedPath -- by design (see its own doc comment), for the case
+    // where the executable fingerprint itself is unverifiable. It does NOT
+    // itself compare fingerprints when one IS available, so a verifiable
+    // payload that was upgraded in place (same path, same selector, same
+    // resolvedPath, different fingerprint) still reads as a match here
+    // while ACP is active, serving CLI confirmations from the PRE-upgrade
+    // payload. executableIdentitiesMatch's own "both null" branch already
+    // reduces to the exact same selector+resolvedPath check, so composing
+    // the two adds nothing when fingerprints are unverifiable and closes
+    // exactly this gap when they are.
+    const envelopeMatchesProfile = sharedEnvelopeMatchesProfile(sharedEnvelope, requestedProfile)
+        && executableIdentitiesMatch(
+            sharedEnvelope?.cursorExecutable,
+            getResolvedCursorExecutableIdentity(),
+            sharedEnvelope?.cursorSelector,
+            currentCursorSelector(),
+            sharedEnvelope?.resolvedPath,
+            currentResolvedCursorPath()
+        );
     if (envelopeMatchesProfile && sharedEnvelope) {
         return applyInMemoryCache(sharedEnvelope.response, 'enrichment', sharedEnvelope);
     }

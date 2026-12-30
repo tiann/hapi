@@ -886,6 +886,43 @@ describe('listCursorModels', () => {
         }
     })
 
+    test('does not serve pre-upgrade CLI confirmations from the shared envelope during ACP activity', async () => {
+        // sharedEnvelopeMatchesProfile alone checks profile+selector+
+        // resolvedPath -- all three stay the SAME across an in-place
+        // upgrade of a VERIFIABLE executable (same path, same selector, same
+        // resolvedPath, only the underlying payload/fingerprint changes).
+        // Before this fix, that meant an upgrade mid-ACP-session still read
+        // as a match, serving CLI confirmations captured from the
+        // pre-upgrade payload.
+        const origin = getResolvedCursorExecutableIdentity()
+        expect(origin).not.toBeNull()
+
+        writeSharedCursorModelsCache({
+            success: true,
+            availableModels: [{ modelId: 'composer-2.5[fast=false]', name: 'composer-2.5' }],
+            currentModelId: 'composer-2.5[fast=false]',
+            cliModelSkus: [{ modelId: 'composer-2.5-high', name: 'Composer 2.5 High' }]
+        })
+        expect(readSharedCursorModelsCacheEnvelope()?.cursorExecutable).toEqual(origin)
+
+        writeFileSync(
+            cursorAgentIdentityPath(fakeAgent!.path),
+            process.platform === 'win32' ? 'v2-upgraded' : '#!/bin/sh\nexit 0\n# upgraded\n'
+        )
+        if (process.platform !== 'win32') {
+            chmodSync(fakeAgent!.path, 0o755)
+        }
+        const upgraded = getResolvedCursorExecutableIdentity()
+        expect(upgraded).not.toEqual(origin)
+
+        vi.mocked(isAgentAcpTransportActive).mockReturnValue(true)
+        setCursorAcpModelsSnapshot(null)
+
+        const result = await listCursorModels()
+
+        expect(result.cliModelSkus?.map((row) => row.modelId) ?? []).not.toContain('composer-2.5-high')
+    })
+
     test('does not erase a previously confirmed live-discovered family on an ACP-active catalog read', async () => {
         // grok-5 has no ACP wire at all -- it was confirmed only by an
         // earlier live probe, under the same executable this read will
