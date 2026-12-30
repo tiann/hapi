@@ -5,6 +5,7 @@ import { bumpSessionDeletionEpoch } from './sessionInvalidation'
 import { randomUUID } from 'node:crypto'
 import { preserveSessionTitle } from './sessionTitleLock'
 import { stripIncomingArchivedLifecycle } from '@hapi/protocol'
+import { HUB_OWNED_METADATA_FIELDS } from './hubOwnedMetadata'
 
 import type { StoredSession, VersionedUpdateResult } from './types'
 import { safeJsonParse } from './json'
@@ -79,17 +80,7 @@ const SIMPLE_RESUME_TOKENS: ReadonlyArray<NativeSessionIdField | 'grokCommand'> 
 
 // Hub-owned metadata that must survive sparse CLI metadata replacements.
 // `null` remains the explicit-clear sentinel handled by carryForwardIfMissing.
-const HUB_OWNED_METADATA_FIELDS = [
-    'codexArchivedFork',
-    'codexResumePending',
-    'titleSuggestionAutoAttemptedAt',
-    'titleSuggestionTurn',
-    'promptTitle',
-    'translateInput',
-    'forkedFrom',
-    'groupLeaderId',
-    'conversationBranch'
-] as const
+// The canonical list lives in ./hubOwnedMetadata so every write path agrees.
 
 const CONTRIBUTION_FIELDS = ['externalRefs'] as const
 const ALERT_STATE_FIELDS = ['lastModelError'] as const

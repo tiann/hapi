@@ -1,4 +1,5 @@
 import type { ClientToServerEvents } from '@hapi/protocol'
+import { HUB_OWNED_METADATA_KEYS } from '../../../store/hubOwnedMetadata'
 import { z } from 'zod'
 import { randomUUID } from 'node:crypto'
 import type { CopilotAgentMode } from '@hapi/protocol'
@@ -87,21 +88,7 @@ const updateStateSchema = z.object({
 
 // Hub-only merge/clear/title links. CLI update-metadata must not forge or erase them
 // (same strip/restore as supersededBySessionId — see sessionHandlers.test.ts).
-const HUB_OWNED_METADATA_KEYS = [
-    'codexImportedAt',
-    'opencodeRewind',
-    'supersededBySessionId',
-    'opencodeClearOperation',
-    'opencodeForkPending',
-    'titleSuggestionAutoAttemptedAt',
-    'titleSuggestionTurn',
-    'jobsAcceptedFromSessionIds',
-    'jobsTransferredToSessionId',
-    'jobKeyRedirects',
-    'promptTitle',
-    'translateInput',
-    'groupLeaderId'
-] as const
+// Shared with the create/adopt strip list so the two cannot drift (#3214).
 
 function preserveHubOwnedMetadata(incoming: unknown, current: unknown): unknown {
     if (!incoming || typeof incoming !== 'object' || Array.isArray(incoming)) return incoming
