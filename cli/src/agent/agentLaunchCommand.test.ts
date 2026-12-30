@@ -114,6 +114,19 @@ describe('absolutizeEnvPath', () => {
         const env = { HOME: '/home/x' }
         expect(absolutizeEnvPath(env, '/trusted', 'linux')).toBe(env)
     })
+
+    it('rewrites the exact PATH key on POSIX even when a decoy Path entry comes first', () => {
+        // POSIX env vars are case-sensitive -- Path and PATH are two
+        // different variables there, not a casing difference of the same
+        // one. Object.keys iteration order follows insertion order, so a
+        // case-insensitive match (correct on Windows) finds the decoy Path
+        // first here and rewrites it, leaving the real PATH -- what POSIX
+        // executables, the shell, and cross-spawn actually read -- untouched.
+        const env = { Path: 'rel', PATH: 'rel' }
+        const result = absolutizeEnvPath(env, '/trusted', 'linux')
+        expect(result.PATH).toBe('/trusted/rel')
+        expect(result.Path).toBe('rel')
+    })
 })
 
 describe('filterEnv', () => {

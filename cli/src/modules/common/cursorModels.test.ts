@@ -617,6 +617,11 @@ describe('listCursorModels', () => {
         expect(result.cliModelSkus?.map((row) => row.modelId)).toContain('gpt-5.5-high')
         expect(result.availableModels?.map((row) => row.modelId)).toEqual(['gpt-5.5[fast=false]'])
         expect(result.currentModelId).toBe('gpt-5.5[fast=false]')
+        // Persisted, not just returned to this one call: a later read that
+        // cannot re-probe (ACP active, lease blocks it) must still see this
+        // discovery from disk rather than losing it back to the stale
+        // pre-probe envelope.
+        expect(readSharedCursorModelsCache()?.cliModelSkus?.map((row) => row.modelId)).toContain('gpt-5.5-high')
     })
 
     test('keeps a newly confirmed family (not just a variant of an existing one) in the last-good catalog fallback', async () => {
@@ -664,6 +669,59 @@ describe('listCursorModels', () => {
         const result = await listCursorModels()
 
         expect(result.cliModelSkus?.map((row) => row.modelId)).toContain('grok-5-high')
+        expect(readSharedCursorModelsCache()?.cliModelSkus?.map((row) => row.modelId)).toContain('grok-5-high')
+    })
+
+    test('keeps a last-good fallback discovery visible to a SUBSEQUENT ACP-active read that cannot re-probe', async () => {
+        // The dimension the two tests above do not vary: both only checked
+        // the response from the SAME call that ran the probe. The actual
+        // defect was end-to-end survival -- a second, later read (ACP now
+        // active, lease blocks another CLI probe) reading the envelope
+        // fresh from disk, not this call's own in-memory return value.
+        acpProbeMock.runCursorAcpModelProbe.mockResolvedValue({ success: false, error: 'no wires' })
+        writeSharedCursorModelsCache({
+            success: true,
+            availableModels: [{ modelId: 'gpt-5.5[fast=false]', name: 'gpt-5.5' }],
+            currentModelId: 'gpt-5.5[fast=false]'
+        }, {
+            capture: {
+                capturedAt: Date.now() - 25 * 60 * 60 * 1000,
+                cursorExecutable: getResolvedCursorExecutableIdentity(),
+                cursorProfile: getCursorCatalogProfileDir(),
+                cursorSelector: currentCursorSelector(),
+                resolvedPath: currentResolvedCursorPath()
+            }
+        })
+        spawnMock.mockImplementation(() => ({
+            stdout: {
+                on: vi.fn((event: string, handler: (chunk: Buffer) => void) => {
+                    if (event === 'data') {
+                        handler(Buffer.from('gpt-5.5-high - GPT-5.5 High\n'))
+                    }
+                })
+            },
+            stderr: { on: vi.fn() },
+            on: vi.fn((event: string, handler: (code: number) => void) => {
+                if (event === 'exit') {
+                    setTimeout(() => handler(0), 0)
+                }
+            }),
+            kill: vi.fn()
+        }))
+
+        await listCursorModels()
+
+        // ACP now active; clear only the in-memory warm cache (not the disk
+        // envelope) to simulate a later read with no warm entry of its own
+        // -- it must still see the discovery from disk, not the pre-probe
+        // envelope.
+        _clearInMemoryCursorModelsCacheForTests()
+        vi.mocked(isAgentAcpTransportActive).mockReturnValue(true)
+        setCursorAcpModelsSnapshot(null)
+
+        const second = await listCursorModels()
+
+        expect(second.cliModelSkus?.map((row) => row.modelId)).toContain('gpt-5.5-high')
     })
 
     test('keeps a family the live probe discovers that the ACP snapshot does not have yet', async () => {

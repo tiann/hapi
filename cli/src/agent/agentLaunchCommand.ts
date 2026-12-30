@@ -331,8 +331,21 @@ export function filterEnv(env: NodeJS.ProcessEnv): Record<string, string> {
     return result
 }
 
-/** Case-insensitive PATH key lookup — Windows commonly stores the variable as `Path`, not `PATH`, and a plain object copy of `process.env` loses Node's case-insensitive accessor. */
-export function pathEnvKey(env: Record<string, string>): string {
+/**
+ * PATH key lookup. Windows env vars are genuinely case-insensitive (the OS
+ * commonly stores the variable as `Path`, not `PATH`, and a plain object
+ * copy of `process.env` loses Node's own case-insensitive accessor there),
+ * so a case-insensitive match is correct on that platform. POSIX env vars
+ * are case-SENSITIVE -- `Path` and `PATH` are two different variables, not
+ * a casing difference of the same one -- so matching case-insensitively
+ * there can rewrite a decoy `Path` a caller's own env happens to carry
+ * first, leaving the real `PATH` (what POSIX executables, the shell, and
+ * cross-spawn actually read) untouched.
+ */
+export function pathEnvKey(env: Record<string, string>, platform: NodeJS.Platform = process.platform): string {
+    if (platform !== 'win32' && typeof env.PATH === 'string') {
+        return 'PATH'
+    }
     return Object.keys(env).find((key) => key.toLowerCase() === 'path') ?? 'PATH'
 }
 
@@ -342,7 +355,7 @@ export function absolutizeEnvPath(
     trustedCwd: string,
     platform: NodeJS.Platform = process.platform,
 ): Record<string, string> {
-    const key = pathEnvKey(env)
+    const key = pathEnvKey(env, platform)
     if (typeof env[key] !== 'string') {
         return env
     }

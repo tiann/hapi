@@ -1303,11 +1303,35 @@ export async function listCursorModels(options: { cwd?: string } = {}): Promise<
                 const probedBases = (probeResponse.availableModels ?? [])
                     .map((entry) => cursorCliSkuBaseId(entry.modelId))
                     .filter((base) => base.length > 0);
-                return attachCliSkusToResponse(
+                const mergedFamilyBases = [...new Set([...(sharedEnvelope.liveDiscoveredFamilyBases ?? []), ...probedBases])];
+                const merged = attachCliSkusToResponse(
                     sharedEnvelope.response,
                     probeResponse.availableModels ?? [],
-                    [...new Set([...(sharedEnvelope.liveDiscoveredFamilyBases ?? []), ...probedBases])]
+                    mergedFamilyBases
                 );
+                // Persisted, not just returned to this one caller: an
+                // ACP-active read right after this (lease blocks another
+                // probe) or a reseed would otherwise lose this discovery
+                // the moment it reads the envelope fresh from disk. Revision-
+                // guarded and preserveCapture so a concurrent writer wins
+                // normally and the ACP capture time this envelope was
+                // originally stamped with is untouched.
+                writeSharedCursorModelsCache(merged, {
+                    preserveCapture: true,
+                    expectedCapturedAt: sharedEnvelope.capturedAt,
+                    expectedRevision: sharedEnvelope.revision ?? 0,
+                    expectedAvailableModelIds: catalogAvailableModelIds(sharedEnvelope.response),
+                    extraFamilyBases: mergedFamilyBases
+                });
+                cache.expiresAt = Date.now() + CACHE_TTL_MS;
+                cache.response = merged;
+                cache.capturedAt = sharedEnvelope.capturedAt;
+                cache.revision = sharedEnvelope.revision;
+                cache.liveDiscoveredFamilyBases = mergedFamilyBases;
+                cache.cursorSelector = sharedEnvelope.cursorSelector ?? null;
+                cache.resolvedPath = sharedEnvelope.resolvedPath ?? null;
+                cache.cursorExecutable = sharedEnvelope.cursorExecutable ?? null;
+                return merged;
             }
             if (acpResponse.success) {
                 return acpResponse;
