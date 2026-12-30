@@ -515,12 +515,15 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
       logger.debug(`[RUNNER RUN] Session webhook: ${sessionId}, PID: ${pid}, started by: ${sessionMetadata.startedBy || 'unknown'}`);
       logger.debug(`[RUNNER RUN] Current tracked sessions before webhook: ${Array.from(pidToTrackedSession.keys()).join(', ')}`);
 
-      // Only one of them still has this PID: this terminal session or the runner's child. If it
-      // is the child, this report came late. The runner's own children run until their exit event.
+      // Only one of them still has this PID: this terminal session or the runner's child.
+      // If the child is not certainly gone, this report may just have come late.
       if (sessionMetadata.startedBy === 'terminal' && existingSessionIdByChildPid.has(pid)) {
         const child = persistedResumeProcesses.get(pid);
-        if (pidToTrackedSession.get(pid)?.childProcess || (child && probeRecoveredProcessGeneration(pid, child) !== 'exited')) {
-          logger.debug(`[RUNNER RUN] Ignoring late report of terminal session ${sessionId}: PID ${pid} belongs to a child of the runner`);
+        const isGone = child
+          ? probeRecoveredProcessGeneration(pid, child, undefined, true) === 'exited'
+          : hasVerifiedExit(`PID-${pid}`);
+        if (!isGone) {
+          logger.debug(`[RUNNER RUN] Ignoring report of terminal session ${sessionId}: PID ${pid} may still belong to a child of the runner`);
           return;
         }
         onChildExited(pid);
