@@ -526,15 +526,10 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
       logger.debug(`[RUNNER RUN] Session webhook: ${sessionId}, PID: ${pid}, started by: ${sessionMetadata.startedBy || 'unknown'}`);
       logger.debug(`[RUNNER RUN] Current tracked sessions before webhook: ${Array.from(pidToTrackedSession.keys()).join(', ')}`);
 
-      // Only one of them still has this PID: this terminal session or the runner's child.
-      // If the child is not certainly gone, this report may just have come late.
+      // The report may be older than the child, so it does not prove that the child is gone.
       if (sessionMetadata.startedBy === 'terminal' && isRunnerChild(pid)) {
-        const child = persistedResumeProcesses.get(pid);
-        if (!child || probeRecoveredProcessGeneration(pid, child, undefined, true) !== 'exited') {
-          logger.debug(`[RUNNER RUN] Ignoring report of terminal session ${sessionId}: PID ${pid} may still belong to a child of the runner`);
-          return;
-        }
-        onChildExited(pid);
+        logger.debug(`[RUNNER RUN] Ignoring report of terminal session ${sessionId}: PID ${pid} is on record for a child of the runner`);
+        return;
       }
 
       // Check if we already have this PID (runner-spawned)
@@ -1678,6 +1673,8 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
           if (session.happySessionId) rememberVerifiedExit(session.happySessionId);
           if (session.requestedHappySessionId) rememberVerifiedExit(session.requestedHappySessionId);
           rememberVerifiedExit(`PID-${pid}`);
+          // Meanwhile, a new process may have got the PID and replaced this one.
+          if (pidToTrackedSession.get(pid) !== session) return await finishWithOrphanSweep('stopped');
           pidToTrackedSession.delete(pid);
           pidToRequestedSessionId.delete(pid);
           pidToConfirmedSessionId.delete(pid);
@@ -1740,6 +1737,7 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
           if (requestedSessionId) rememberVerifiedExit(requestedSessionId);
           if (confirmedSessionId) rememberVerifiedExit(confirmedSessionId);
           rememberVerifiedExit(`PID-${pid}`);
+          if (persistedResumeProcesses.get(pid)?.processStartMarker !== persisted.processStartMarker) return await finishWithOrphanSweep('stopped');
           pidToRequestedSessionId.delete(pid);
           pidToConfirmedSessionId.delete(pid);
           if (persistedResumeProcesses.delete(pid)) persistResumeProcesses();
