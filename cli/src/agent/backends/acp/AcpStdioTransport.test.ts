@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, test, vi } from 'vitest';
+import type { ChildProcess } from 'node:child_process';
 
 const guard = vi.hoisted(() => ({
     register: vi.fn(),
@@ -256,6 +257,29 @@ describe('AcpStdioTransport agent CLI guard', () => {
         expect(guard.register).toHaveBeenCalledTimes(1);
         await transport.close();
         expect(guard.unregister).toHaveBeenCalledTimes(1);
+    });
+
+    test('does not register the Cursor ACP guard for Grok resolving to a bare-agent alias', async () => {
+        // Grok can resolve to a command whose basename is literally `agent`
+        // (a supported alias) or `cursor-agent` -- isCursorAgentCliCommand
+        // cannot tell that apart from Cursor's own binary by basename
+        // alone. An explicit flavor other than 'cursor' must be
+        // authoritative over the basename heuristic, or a Grok session
+        // registers as a Cursor ACP transport and blocks a separate Cursor
+        // install's own discovery.
+        guard.register.mockClear();
+        const customSpawn = vi.fn(() => spawnMock() as unknown as ChildProcess);
+        await AcpStdioTransport.create({
+            command: 'agent',
+            args: ['--cwd', '/work', 'agent', 'stdio'],
+            flavor: 'grok',
+            spawnProcess: customSpawn
+        });
+        expect(guard.register).not.toHaveBeenCalled();
+        // The guarded branch bypasses spawnProcess entirely and calls the
+        // module-level spawn directly -- confirms this took the UNguarded
+        // branch, which honors the caller's own spawn override.
+        expect(customSpawn).toHaveBeenCalledTimes(1);
     });
 });
 

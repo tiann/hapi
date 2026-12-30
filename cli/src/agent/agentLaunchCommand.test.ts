@@ -13,13 +13,18 @@ import {
 
 describe('getCursorPathOverride', () => {
     it('preserves an absolute HAPI_CURSOR_PATH that ends in a space, verbatim', () => {
-        // Same discipline as getCursorResolveCwd above: a POSIX executable
-        // name is allowed to legitimately end in a space. Trimming here
-        // either rejects the selected file (the trimmed path does not
-        // exist) or resolves a DIFFERENT file at the trimmed path -- both
-        // silently diverge from what the operator configured.
-        const result = getCursorPathOverride({ HAPI_CURSOR_PATH: '/opt/cursor/agent ' })
-        expect(result).toEqual({ kind: 'absolute', path: '/opt/cursor/agent ' })
+        // Same discipline as getCursorResolveCwd above: an executable name
+        // is allowed to legitimately end in a space. Trimming here either
+        // rejects the selected file (the trimmed path does not exist) or
+        // resolves a DIFFERENT file at the trimmed path -- both silently
+        // diverge from what the operator configured. isAbsoluteLaunchPath
+        // classifies via process.platform with no override, so the fixture
+        // itself must be absolute on the HOST platform, not just POSIX.
+        const trailingSpacePath = process.platform === 'win32'
+            ? 'C:\\opt\\cursor\\agent '
+            : '/opt/cursor/agent '
+        const result = getCursorPathOverride({ HAPI_CURSOR_PATH: trailingSpacePath })
+        expect(result).toEqual({ kind: 'absolute', path: trailingSpacePath })
     })
 
     it('still treats a whitespace-only HAPI_CURSOR_PATH as unset', () => {
@@ -30,12 +35,17 @@ describe('getCursorPathOverride', () => {
 
 describe('getCursorResolveCwd', () => {
     it('preserves a pinned runner directory that ends in a space, verbatim', () => {
-        // A POSIX directory name is allowed to legitimately end in a space.
+        // A directory name is allowed to legitimately end in a space.
         // Trimming the pinned value here would resolve relative PATH
         // entries against a DIFFERENT base than the one the runner actually
-        // recorded via pinCursorResolveCwdToProcess.
-        const result = getCursorResolveCwd({ [HAPI_CURSOR_RESOLVE_CWD_ENV]: '/trusted/runner dir ' })
-        expect(result).toBe('/trusted/runner dir ')
+        // recorded via pinCursorResolveCwdToProcess. isAbsoluteLaunchPath
+        // classifies via process.platform with no override, so the fixture
+        // must be absolute on the HOST platform, not just POSIX.
+        const trailingSpaceDir = process.platform === 'win32'
+            ? 'C:\\trusted\\runner dir '
+            : '/trusted/runner dir '
+        const result = getCursorResolveCwd({ [HAPI_CURSOR_RESOLVE_CWD_ENV]: trailingSpaceDir })
+        expect(result).toBe(trailingSpaceDir)
     })
 })
 

@@ -148,8 +148,17 @@ export class AcpStdioTransport {
         // node:child_process.spawn's own 2-arg `(command, options)` overload.
         spawnProcess?: (command: string, args: readonly string[], options: SpawnOptions) => ChildProcess;
     }): Promise<AcpStdioTransport> {
-        const shouldGuardAgentCli = options.flavor === 'cursor'
-            || isCursorAgentCliCommand(options.command);
+        // An explicit flavor is authoritative, not just an additional
+        // signal: Grok can resolve to a command whose basename is literally
+        // `agent` (a supported alias), which isCursorAgentCliCommand cannot
+        // tell apart from Cursor's own binary. Falling through to the
+        // basename heuristic whenever flavor disagrees with it would
+        // register a Grok session as a Cursor ACP transport, blocking a
+        // separate Cursor install's own discovery. The heuristic stays for
+        // callers that pass no flavor at all (untyped/legacy).
+        const shouldGuardAgentCli = options.flavor
+            ? options.flavor === 'cursor'
+            : isCursorAgentCliCommand(options.command);
         if (shouldGuardAgentCli) {
             await acquireAgentCliSpawnLease(resolveHapiHomeDir());
             try {

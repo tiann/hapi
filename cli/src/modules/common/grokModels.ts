@@ -156,6 +156,7 @@ async function runGrokModelsProbe(cwd: string): Promise<ListGrokModelsForCwdResp
     const transport = await AcpStdioTransport.create({
         command,
         args: ['--cwd', cwd, 'agent', '--reasoning-effort', 'low', 'stdio'],
+        flavor: 'grok',
         spawnProcess: grokSubprocess(command).spawn,
         env: Object.fromEntries(
             Object.entries(process.env).filter((entry): entry is [string, string] => entry[1] !== undefined)
