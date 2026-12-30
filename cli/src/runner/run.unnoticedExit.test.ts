@@ -2,6 +2,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { EventEmitter } from 'node:events'
+import { setTimeout as sleep } from 'node:timers/promises'
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { WindowsProcessTable } from '@/utils/windowsProcessStop'
 import type { startRunnerControlServer } from './controlServer'
@@ -12,6 +13,7 @@ const mocks = vi.hoisted(() => ({
     isProcessAlive: vi.fn<(pid: number) => boolean>(),
     startMarker: vi.fn<(pid: number) => string | null>(),
     windowsTable: vi.fn<(timeout?: number, pids?: number[]) => Promise<WindowsProcessTable | null>>(),
+    killTree: vi.fn<() => Promise<boolean>>(),
     spawnHappyCLI: vi.fn(),
     reportChildExit: vi.fn(),
 }))
@@ -40,6 +42,8 @@ vi.mock('@/utils/process', async importOriginal => ({
     isProcessAlive: mocks.isProcessAlive,
     getProcessStartMarker: mocks.startMarker,
     getProcessThreadGroupId: () => null,
+    killProcessByChildProcess: mocks.killTree,
+    killProcessTreeByPid: mocks.killTree,
 }))
 vi.mock('@/utils/windowsProcessStop', async importOriginal => ({
     ...await importOriginal<typeof import('@/utils/windowsProcessStop')>(),
@@ -67,8 +71,14 @@ import { startRunner } from './run'
 type RunnerHandlers = Parameters<typeof startRunnerControlServer>[0]
 
 const HEARTBEAT_MS = 3_600_000
-const OLD_PIDS = { gone: 5001, twice: 5002, reused: 5003, alive: 5004, windows: 5005, pruned: 5006, failing: 5007, samePid: 5008 }
+const OLD_PIDS = {
+    gone: 5001, twice: 5002, reused: 5003, handedOver: 5004, alive: 5005,
+    windows: 5006, failing: 5007, overtaken: 5008, pruned: 5009, samePid: 5010,
+}
 type SessionId = keyof typeof OLD_PIDS
+
+const processTable = (pids: number[]): WindowsProcessTable =>
+    new Map(pids.map(pid => [pid, { parentPid: 1, marker: 'generation', name: '', commandLine: '' }]))
 
 describe('process of an earlier runner that ends without an exit event', () => {
     let handlers: RunnerHandlers
@@ -78,7 +88,18 @@ describe('process of an earlier runner that ends without an exit event', () => {
     let nextPid = 6000
     const stopped = new Error('runner stopped')
 
-    const start = (sessionId: SessionId) => handlers.spawnSession({ directory: home, agent: 'codex', existingSessionId: sessionId })
+    const start = (sessionId: SessionId | 'other', agent: 'codex' | 'claude' = 'codex') =>
+        handlers.spawnSession({ directory: home, agent, existingSessionId: sessionId })
+    const createChild = (pid = nextPid++) => Object.assign(new EventEmitter(), { pid })
+    const createReportingChild = (args: string[], pid?: number) => {
+        const child = createChild(pid)
+        const sessionId = args[args.indexOf('--existing-session-id') + 1]
+        // By then, the runner waits for the new process to report itself.
+        setImmediate(() => handlers.onHappySessionWebhook(sessionId, {
+            path: home, host: 'localhost', machineId: 'machine', hostPid: child.pid, startedBy: 'runner', lifecycleState: 'running',
+        } as never))
+        return child
+    }
     const endProcessOf = (sessionId: SessionId) => mocks.isProcessAlive.mockImplementation(pid => pid !== OLD_PIDS[sessionId])
 
     beforeAll(async () => {
@@ -120,18 +141,11 @@ describe('process of an earlier runner that ends without an exit event', () => {
     beforeEach(() => {
         vi.clearAllMocks()
         mocks.windowsTable.mockReset()
+        vi.stubEnv('HAPI_RUNNER_WEBHOOK_TIMEOUT_MS', '')
         mocks.isWindows.mockReturnValue(false)
         mocks.isProcessAlive.mockReturnValue(true)
         mocks.startMarker.mockReturnValue('generation')
-        mocks.spawnHappyCLI.mockImplementation((args: string[]) => {
-            const pid = nextPid++
-            const sessionId = args[args.indexOf('--existing-session-id') + 1]
-            // By then, the runner waits for the new process to report itself.
-            setImmediate(() => handlers.onHappySessionWebhook(sessionId, {
-                path: home, host: 'localhost', machineId: 'machine', hostPid: pid, startedBy: 'runner', lifecycleState: 'running',
-            } as never))
-            return Object.assign(new EventEmitter(), { pid })
-        })
+        mocks.spawnHappyCLI.mockImplementation((args: string[]) => createReportingChild(args))
     })
 
     it('starts a new process, after the hub was told about the end of the old one', async () => {
@@ -155,6 +169,16 @@ describe('process of an earlier runner that ends without an exit event', () => {
         expect(mocks.spawnHappyCLI).toHaveBeenCalledTimes(1)
     })
 
+    it('starts a new process when the PID belongs to the new process of another session', async () => {
+        mocks.spawnHappyCLI.mockImplementationOnce((args: string[]) => createReportingChild(args, OLD_PIDS.handedOver))
+        await start('other')
+        expect(mocks.reportChildExit).toHaveBeenCalledExactlyOnceWith({ sid: 'handedOver', pid: OLD_PIDS.handedOver, processStartMarker: 'generation' })
+
+        await start('handedOver')
+        await start('other')
+        expect(mocks.spawnHappyCLI).toHaveBeenCalledTimes(2)
+    })
+
     it('starts no second process next to one that is alive or cannot be identified', async () => {
         await expect(start('alive')).resolves.toEqual({ type: 'success', sessionId: 'alive' })
         mocks.startMarker.mockReturnValue(null)
@@ -172,13 +196,17 @@ describe('process of an earlier runner that ends without an exit event', () => {
         await start('windows')
         expect(mocks.windowsTable).toHaveBeenLastCalledWith(expect.any(Number), [OLD_PIDS.windows])
         expect(mocks.spawnHappyCLI).toHaveBeenCalledTimes(1)
+
+        // The new process sends an exit event, so it needs no query.
+        await start('windows')
+        expect(mocks.windowsTable).toHaveBeenCalledTimes(2)
     })
 
     it('gives requests during a start the result of that start', async () => {
         const laterQueries = Promise.withResolvers<WindowsProcessTable>()
         mocks.isWindows.mockReturnValue(true)
         mocks.windowsTable.mockResolvedValueOnce(new Map()).mockReturnValue(laterQueries.promise)
-        const child = Object.assign(new EventEmitter(), { pid: nextPid++ })
+        const child = createChild()
         mocks.spawnHappyCLI.mockReturnValue(child)
 
         const requests = [start('failing'), start('failing')]
@@ -193,6 +221,27 @@ describe('process of an earlier runner that ends without an exit event', () => {
         expect(mocks.spawnHappyCLI).toHaveBeenCalledTimes(1)
     })
 
+    it('starts only one new process when the heartbeat notices the end during a request', async () => {
+        const firstQuery = Promise.withResolvers<WindowsProcessTable>()
+        mocks.isWindows.mockReturnValue(true)
+        mocks.windowsTable.mockReturnValueOnce(firstQuery.promise)
+            .mockImplementationOnce(async (_timeout, pids) => processTable(pids!.filter(pid => pid !== OLD_PIDS.overtaken)))
+        mocks.spawnHappyCLI.mockImplementation(() => {
+            const child = createChild()
+            setImmediate(() => child.emit('exit', 1, null))
+            return child
+        })
+
+        const first = start('overtaken')
+        await heartbeat()
+        const second = start('overtaken')
+        await Promise.race([second, sleep(50)]) // Time for a process of its own to start and end.
+        firstQuery.resolve(new Map())
+
+        await expect(second).resolves.toEqual(await first)
+        expect(mocks.spawnHappyCLI).toHaveBeenCalledTimes(1)
+    })
+
     it('is noticed by the heartbeat without a start', async () => {
         endProcessOf('pruned')
         await heartbeat()
@@ -202,18 +251,27 @@ describe('process of an earlier runner that ends without an exit event', () => {
 
     it('leaves a new process alone that got the PID while the heartbeat waited for Windows', async () => {
         const heartbeatQuery = Promise.withResolvers<WindowsProcessTable>()
+        const kill = Promise.withResolvers<boolean>()
         mocks.isWindows.mockReturnValue(true)
-        mocks.windowsTable.mockReturnValueOnce(heartbeatQuery.promise).mockResolvedValue(new Map())
+        mocks.windowsTable.mockReturnValueOnce(heartbeatQuery.promise).mockResolvedValueOnce(new Map())
         const pruning = heartbeat()
-        const listed = mocks.windowsTable.mock.lastCall![1]!.filter(pid => pid !== OLD_PIDS.samePid)
+        const otherPids = mocks.windowsTable.mock.lastCall![1]!.filter(pid => pid !== OLD_PIDS.samePid)
 
-        nextPid = OLD_PIDS.samePid
-        await start('samePid')
-        heartbeatQuery.resolve(new Map(listed.map(pid => [pid, { parentPid: 1, marker: 'generation', name: '', commandLine: '' }])))
+        // The new process does not report itself in time. The runner drops its session, but cannot end it.
+        vi.stubEnv('HAPI_RUNNER_WEBHOOK_TIMEOUT_MS', '1')
+        mocks.killTree.mockReturnValue(kill.promise)
+        mocks.spawnHappyCLI.mockReturnValue(createChild(OLD_PIDS.samePid))
+        const request = start('samePid', 'claude')
+        await vi.waitFor(() => expect(mocks.killTree).toHaveBeenCalled())
+        heartbeatQuery.resolve(processTable(otherPids))
         await pruning
+        kill.resolve(false)
+        const result = await request
 
+        expect(result.type).toBe('error')
         expect(mocks.reportChildExit).toHaveBeenCalledTimes(1)
-        await start('samePid')
+        mocks.windowsTable.mockResolvedValue(processTable([OLD_PIDS.samePid]))
+        await expect(start('samePid', 'claude')).resolves.toEqual(result)
         expect(mocks.spawnHappyCLI).toHaveBeenCalledTimes(1)
     })
 })

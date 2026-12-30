@@ -69,25 +69,15 @@ export type SpawnDeduplicator = ((options: SpawnSessionOptions) => Promise<Spawn
 
 export function createSpawnDeduplicator(
   spawnOnce: (options: SpawnSessionOptions) => Promise<SpawnSessionResult>,
-  // Must call onChildExited if a recovered child is gone. It sends no exit event.
-  checkRecoveredChild: (existingSessionId: string) => Promise<void> = async () => {}
+  // Must call onChildExited if the child of this session is gone without an exit event.
+  checkChild: (existingSessionId: string) => Promise<void> = async () => {}
 ): SpawnDeduplicator {
   const completedOrInFlight = new Map<string, Promise<SpawnSessionResult>>();
   const childState = new Map<string, 'alive' | 'stopping'>();
-  const recoveredChildren = new Set<string>();
-  const runningChecks = new Map<string, Promise<void>>();
+  const requests = new Map<string, Promise<SpawnSessionResult>>();
 
-  const dedupe = async (options: SpawnSessionOptions): Promise<SpawnSessionResult> => {
-    const key = options.existingSessionId ?? options.reservedSessionId;
-    if (!key) {
-      return await spawnOnce(options);
-    }
-    if (recoveredChildren.has(key)) {
-      // Requests at the same time share one check, so that they also share the new child.
-      const check = runningChecks.get(key) ?? checkRecoveredChild(key).finally(() => runningChecks.delete(key));
-      runningChecks.set(key, check);
-      await check;
-    }
+  const reuseOrSpawn = async (key: string, options: SpawnSessionOptions): Promise<SpawnSessionResult> => {
+    if (completedOrInFlight.has(key)) await checkChild(key);
     const existing = completedOrInFlight.get(key);
     if (existing) {
       return await existing;
@@ -109,8 +99,17 @@ export function createSpawnDeduplicator(
     });
     return await task;
   };
+  const dedupe = async (options: SpawnSessionOptions): Promise<SpawnSessionResult> => {
+    const key = options.existingSessionId ?? options.reservedSessionId;
+    if (!key) {
+      return await spawnOnce(options);
+    }
+    // Requests at the same time get the same answer, even if the child exits meanwhile.
+    const request = requests.get(key) ?? reuseOrSpawn(key, options).finally(() => requests.delete(key));
+    requests.set(key, request);
+    return await request;
+  };
   dedupe.recoverChild = (existingSessionId: string, result: SpawnSessionResult) => {
-    recoveredChildren.add(existingSessionId);
     childState.set(existingSessionId, 'alive');
     completedOrInFlight.set(existingSessionId, Promise.resolve(result));
   };
@@ -123,7 +122,6 @@ export function createSpawnDeduplicator(
     }
   };
   dedupe.onChildExited = (existingSessionId: string) => {
-    recoveredChildren.delete(existingSessionId);
     childState.delete(existingSessionId);
     completedOrInFlight.delete(existingSessionId);
   };
@@ -463,6 +461,8 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
     // existingSessionId identifies the HAPI row, not a permanent spawn request.
     // Keep the dedupe entry only while this runner still owns the child PID.
     const existingSessionIdByChildPid = new Map<number, string>();
+    // The PIDs of each exit check that is still waiting for Windows.
+    const runningExitChecks = new Set<Set<number>>();
     // PIDs the runner is deliberately killing (archive/stop/switch), consumed
     // once when the exit is observed. Their exit must not be reported to the
     // hub as an unexpected child death: those flows already end the session
@@ -942,13 +942,18 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
         }
         happyProcess.removeListener('error', captureSpawnErrorBeforePidCheck);
 
+        const pid = happyProcess.pid;
+        // The PID was free, so an earlier child that still has it here is gone, and
+        // the result of a running check is not about the new child.
+        if (existingSessionIdByChildPid.has(pid)) onChildExited(pid);
+        for (const pids of runningExitChecks) pids.delete(pid);
+
         // The OS process now exists, so this is the point where a new generation
         // invalidates exit evidence left by an older child with the same HAPI ID.
         for (const id of [options.sessionId, options.existingSessionId, options.reservedSessionId]) {
           if (id) invalidateVerifiedExit(id);
         }
 
-        const pid = happyProcess.pid;
         const trackHubId = options.existingSessionId ?? options.reservedSessionId;
         if (trackHubId) {
           existingSessionIdByChildPid.set(pid, trackHubId);
@@ -1218,7 +1223,8 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
     // check, a start before the next heartbeat would get the old result: nothing
     // starts, and the hub waits for the session in vain.
     spawnSession = createSpawnDeduplicator(spawnSessionOnce, (existingSessionId) => pruneExitedChildren(new Set(
-      [...existingSessionIdByChildPid].flatMap(([pid, id]) => id === existingSessionId ? [pid] : [])
+      [...existingSessionIdByChildPid.keys()].filter((pid) =>
+        existingSessionIdByChildPid.get(pid) === existingSessionId && !pidToTrackedSession.get(pid)?.childProcess)
     )));
     for (const [pid, record] of persistedResumeProcesses) {
       const verified = pidToRequestedSessionId.get(pid) === record.requestedSessionId;
@@ -1842,14 +1848,14 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
     };
 
     const pruneExitedChildren = async (pidsToCheck: Set<number>) => {
-      const trackedBefore = new Map(pidToTrackedSession);
+      runningExitChecks.add(pidsToCheck);
       // The heartbeat runs during stop RPCs. Synchronous per-PID WMI probes
       // can block their acknowledgements even after tree shutdown is async.
       const heartbeatTable = isWindows() && pidsToCheck.size
         ? await readWindowsProcessTable(10_000, [...pidsToCheck]) : undefined;
+      runningExitChecks.delete(pidsToCheck);
       for (const pid of pidsToCheck) {
         if (heartbeatTable === null) continue; // Failed query is not exit proof.
-        if (pidToTrackedSession.get(pid) !== trackedBefore.get(pid)) continue; // The PID went to a new process meanwhile.
         if (heartbeatTable ? !heartbeatTable.has(pid) : !isProcessAlive(pid)) {
           logger.debug(`[RUNNER RUN] Removing stale session with PID ${pid} (process no longer exists)`);
           onChildExited(pid);
