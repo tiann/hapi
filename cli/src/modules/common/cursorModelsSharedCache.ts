@@ -772,13 +772,38 @@ function invokedOfficialUnixCursorPayload(resolved: string): string | null {
     // elsewhere, which relies on `resolved === realPath` (no actual symlink
     // in play) rather than on readlink's own semantics.
     const dereferences = (text: string): boolean => /\brealpath\b/.test(text) || /\breadlink\s+-f\b/.test(text);
+    // Bare `readlink` (no `-f`) resolves only ONE level -- for a launcher
+    // invoked through a single-level symlink this names the same final
+    // target `realpath`/`readlink -f` would, but for a symlink CHAIN it
+    // names an INTERMEDIATE path that is itself still a symlink, not the
+    // actual payload location. Tracked separately from a truly bare $0
+    // (which never dereferences at all, and legitimately runs beside the
+    // symlink itself): conflating the two misclassified this case as a
+    // direct $0 lookup, fingerprinting the payload beside the symlink
+    // instead of beside its target, so an upgrade of the real payload left
+    // the old catalog looking current.
+    const usesOneLevelReadlink = (text: string): boolean =>
+        /\breadlink\b/.test(text) && !/\breadlink\s+-f\b/.test(text);
     const usesRealpath = scriptDirAssignments.some((match) => dereferences(match[1] ?? ''));
-    const usesBareDollar0 = scriptDirAssignments.some((match) => !dereferences(match[1] ?? ''));
-    if (usesRealpath && usesBareDollar0 && resolved !== realPath) {
+    const usesOneLevelReadlinkOnDollar0 = scriptDirAssignments.some((match) =>
+        usesOneLevelReadlink(match[1] ?? ''));
+    const usesTrulyBareDollar0 = scriptDirAssignments.some((match) => {
+        const assignment = match[1] ?? '';
+        return !dereferences(assignment) && !usesOneLevelReadlink(assignment);
+    });
+    if (usesRealpath && usesTrulyBareDollar0 && resolved !== realPath) {
         // ACCEPTED RESIDUAL (declined on #1753)
         // Official launchers fall back from realpath to readlink/$0. A
         // symlink makes those branches disagree about which payload runs,
         // so identity stays unverifiable rather than dating the wrong file.
+        return null;
+    }
+    if (usesOneLevelReadlinkOnDollar0 && resolved !== realPath) {
+        // Whether this resolves beside `resolved` or beside `realPath`
+        // depends on symlink chain depth, which this cannot determine
+        // without re-deriving readlink's own one-level semantics. Stay
+        // unverifiable rather than guess, same discipline as the realpath
+        // vs bare-$0 ambiguity above.
         return null;
     }
     const payloadDir = usesRealpath ? dirname(realPath) : dirname(resolved);
