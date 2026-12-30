@@ -1175,16 +1175,33 @@ export async function listCursorModels(options: { cwd?: string } = {}): Promise<
     // invokedCwd to offer. Falling back to getInvokedCwd() here covers
     // callers with no session context at all (the runner's own prewarm).
     const invokedCwd = options.cwd ?? getInvokedCwd();
-    if (isAgentAcpTransportActive()) {
-        return listCursorModelsWhileAcpActive(invokedCwd);
-    }
-
     // Resolved once, up front: every in-memory cache read/write below (and the
-    // inflight dedup further down) must agree on the same profile a concurrent
+    // inflight dedup right after) must agree on the same profile a concurrent
     // request for a DIFFERENT profile would resolve differently, or this
     // process-wide warm cache would hand one profile's catalog back to
     // another's request.
     const requestedProfile = getCursorCatalogProfileDir({ cwd: invokedCwd });
+
+    // Checked BEFORE isAgentAcpTransportActive(), deliberately: a discovery
+    // cycle for THIS EXACT profile already in flight (started by an earlier
+    // call to this function, before ACP became active) can itself be the
+    // reason the transport guard now reports active -- the probe spawns
+    // Cursor under the same cross-process spawn lease a live ACP session
+    // uses. Checking the guard first would route a second concurrent
+    // request for the SAME profile straight to listCursorModelsWhileAcpActive,
+    // which has no visibility into this in-flight work and can report an
+    // empty catalog mere seconds before the real discovery completes.
+    // Joining it here instead means the second caller gets the SAME result
+    // the first one is about to produce.
+    const existingInflight = inflightByProfile.get(requestedProfile);
+    if (existingInflight) {
+        return existingInflight;
+    }
+
+    if (isAgentAcpTransportActive()) {
+        return listCursorModelsWhileAcpActive(invokedCwd);
+    }
+
     const cache = getCacheEntry(requestedProfile);
 
     const acp = getCursorAcpModelsSnapshot();
@@ -1305,10 +1322,8 @@ export async function listCursorModels(options: { cwd?: string } = {}): Promise<
         return applyInMemoryCache(sharedEnvelope.response, 'enrichment', sharedEnvelope);
     }
 
-    const existingInflight = inflightByProfile.get(requestedProfile);
-    if (existingInflight) {
-        return existingInflight;
-    }
+    // existingInflight was already checked at the top of this function (no
+    // await between there and here can let a concurrent call set a new one).
 
     const thisInflight: Promise<ListCursorModelsResponse> = (async () => {
         try {

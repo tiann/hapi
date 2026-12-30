@@ -3488,6 +3488,41 @@ describe('listCursorModels', () => {
         expect(secondResult.currentModelId).toBe('composer-2.5[fast=true]')
     })
 
+    test('joins an in-flight discovery for the SAME profile even once the probe makes the ACP guard report active', async () => {
+        // Dimension the test above does not vary: there,
+        // isAgentAcpTransportActive() stays false throughout. Here the
+        // in-flight PROBE ITSELF flips it true (it spawns Cursor under the
+        // same cross-process spawn lease a live ACP session uses) -- before
+        // this fix, a second concurrent call for the SAME profile would see
+        // the guard now active and get routed to
+        // listCursorModelsWhileAcpActive, which has no visibility into this
+        // in-flight cycle and can report an empty catalog moments before
+        // the real discovery completes.
+        let release: ((value: { success: true; availableModels: Array<{ modelId: string; name: string }>; currentModelId: string }) => void) | undefined
+        acpProbeMock.runCursorAcpModelProbe.mockImplementation(() => {
+            vi.mocked(isAgentAcpTransportActive).mockReturnValue(true)
+            return new Promise((resolve) => {
+                release = resolve
+            })
+        })
+
+        const first = listCursorModels()
+        const second = listCursorModels()
+
+        // One cycle, not two -- the second call joined the first's in-flight
+        // promise instead of taking the ACP-active bypass.
+        expect(acpProbeMock.runCursorAcpModelProbe).toHaveBeenCalledTimes(1)
+
+        release?.({
+            success: true,
+            availableModels: [{ modelId: 'composer-2.5[fast=true]', name: 'composer-2.5' }],
+            currentModelId: 'composer-2.5[fast=true]'
+        })
+        const [firstResult, secondResult] = await Promise.all([first, second])
+        expect(firstResult.availableModels?.map((row) => row.modelId)).toEqual(['composer-2.5[fast=true]'])
+        expect(secondResult.availableModels?.map((row) => row.modelId)).toEqual(['composer-2.5[fast=true]'])
+    })
+
     test('does not let a concurrent request for a different Cursor profile join this one\'s in-flight discovery', async () => {
         // The module-level in-flight promise used to be a single shared
         // slot with no profile check at all: ANY concurrent caller joined
