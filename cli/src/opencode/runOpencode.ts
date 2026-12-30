@@ -711,6 +711,12 @@ export async function runOpencode(opts: {
             // hub failures retain ownership in the loop above until recovery.
             const message = extractErrorInfo(error).responseErrorText
                 || (error instanceof Error ? error.message : String(error));
+            // KNOWN GAP (tiann/hapi#3216, declined on #3061): this message
+            // (including the hub's workspace-restoration instructions) only
+            // ever reaches this debug log, never a client-visible session
+            // field - web and native users who issued /clear see the
+            // source archive with no replacement and no in-session
+            // restoration instructions.
             logger.debug(`[opencode] Fresh-session clear spawn failed: ${message}`, error);
             throw error;
         }

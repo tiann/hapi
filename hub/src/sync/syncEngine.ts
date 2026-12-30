@@ -6854,6 +6854,14 @@ export class SyncEngine {
         return this.store.messages.getFirstMessages(sessionId, 1).length === 0
     }
 
+    // KNOWN GAP (tiann/hapi#3215, declined on #3061): once a source reads
+    // true here (state !== 'aborted', including the 'failed' state a
+    // confirmed missing-workspace clear rejection leaves), both
+    // resumeSessionUnlocked and reopenSessionUnlocked short-circuit as
+    // "replaced by /clear" before reaching clearOpenCodeSessionOnce's
+    // existing retry-reset logic - so restoring the workspace directory
+    // gives the user no way back in through the normal resume/reopen
+    // workflow. Needs a new retry entry point, not a quick patch.
     private isOpenCodeClearSource(session: Session): boolean {
         const metadata = session.metadata
         return metadata?.flavor === 'opencode'

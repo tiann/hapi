@@ -874,6 +874,12 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
           const combined = current + text;
           return combined.length > MAX_TAIL_CHARS ? combined.slice(-MAX_TAIL_CHARS) : combined;
         };
+        // KNOWN GAP (tiann/hapi#3216, declined on #3061): captured child
+        // stderr - including the OpenCode wrapper's own workspace-
+        // restoration diagnostic on a runner-backed /clear - only ever
+        // reaches this debug log, never a client-visible session field.
+        // Web and native users who issued /clear see the source archive
+        // with no replacement and no in-session restoration instructions.
         const logStderrTail = () => {
           const trimmed = stderrTail.trim();
           if (!trimmed) {
