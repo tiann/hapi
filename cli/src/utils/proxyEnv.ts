@@ -24,14 +24,16 @@ export function ensureLoopbackProxyBypass(env: NodeJS.ProcessEnv = process.env):
     const hasWildcard = (value: string): boolean =>
         value.split(',').some((entry) => entry.trim() === '*');
 
-    // The transport prefers the lowercase value when both are set.
+    // The transport prefers the lowercase value, so a wildcard there already
+    // bypasses every destination.
     if (hasWildcard(lower)) {
         return;
     }
+
+    // A wildcard in the other spelling used to leave a lowercase list as it
+    // was, which is how loopback ended up proxied. Give that list the loopback
+    // entries and nothing else, so remote hosts keep their routing.
     if (hasWildcard(upper)) {
-        // Keep the uppercase wildcard, and give the value the transport
-        // actually reads the loopback entries: that keeps loopback off the
-        // proxy without widening the bypass to every remote host.
         if (!lower.trim()) {
             return;
         }
@@ -49,16 +51,13 @@ export function ensureLoopbackProxyBypass(env: NodeJS.ProcessEnv = process.env):
         return;
     }
 
-    // Read both spellings: the transport prefers the lowercase one when both
-    // are set, so merging them keeps a bypass entry from the other spelling.
-    const entries: string[] = [];
-    for (const raw of [upper, lower]) {
-        if (!raw) continue;
-        for (const entry of raw.split(',')) {
-            const trimmed = entry.trim();
-            if (trimmed.length > 0) entries.push(trimmed);
-        }
-    }
+    // Unchanged base behavior for ordinary lists: the uppercase value wins and
+    // the result is written to both spellings.
+    const existing = upper || lower;
+    const entries = existing
+        .split(',')
+        .map((entry) => entry.trim())
+        .filter((entry) => entry.length > 0);
 
     const present = new Set(entries.map((entry) => entry.toLowerCase()));
     for (const host of LOOPBACK_HOSTS) {

@@ -44,17 +44,19 @@ describe('ensureLoopbackProxyBypass', () => {
         expect(env.no_proxy).toBe('internal.example,localhost,127.0.0.1,::1');
     });
 
-    it('keeps a lowercase wildcard as it is', () => {
+    it('leaves a lowercase wildcard in charge', () => {
         const env: NodeJS.ProcessEnv = { NO_PROXY: 'internal.example', no_proxy: '*' };
         ensureLoopbackProxyBypass(env);
         expect(env.NO_PROXY).toBe('internal.example');
         expect(env.no_proxy).toBe('*');
     });
 
-    it('merges entries from both spellings before adding loopback', () => {
-        const env: NodeJS.ProcessEnv = { NO_PROXY: 'npmjs.org', no_proxy: 'example.com' };
+    it('keeps the base list selection for ordinary lists', () => {
+        // Unchanged from before this fix: the uppercase list wins and is
+        // written to both spellings, so remote routing stays as it was.
+        const env: NodeJS.ProcessEnv = { NO_PROXY: 'internal.example', no_proxy: 'other.example' };
         ensureLoopbackProxyBypass(env);
-        expect(env.NO_PROXY).toBe('npmjs.org,example.com,localhost,127.0.0.1,::1');
-        expect(env.no_proxy).toBe('npmjs.org,example.com,localhost,127.0.0.1,::1');
+        expect(env.NO_PROXY).toBe('internal.example,localhost,127.0.0.1,::1');
+        expect(env.no_proxy).toBe('internal.example,localhost,127.0.0.1,::1');
     });
 });
