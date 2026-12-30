@@ -75,9 +75,10 @@ function proxyConfigured(): boolean {
  */
 function loopbackBypassesProxy(host: string): boolean {
     const env = process.env
-    // Both transports fall back to the uppercase value when the lowercase one
-    // is unset or empty.
-    const effective = (env.no_proxy ?? '').trim() || (env.NO_PROXY ?? '').trim()
+    // The transports pick the first nonempty raw value (a whitespace-only
+    // lowercase list wins and matches nothing), so choose before trimming.
+    const raw = (env.no_proxy ?? '') !== '' ? env.no_proxy as string : (env.NO_PROXY ?? '')
+    const effective = raw.trim()
     if (!effective) return false
     return effective.split(',')
         .map((entry) => entry.trim().toLowerCase())

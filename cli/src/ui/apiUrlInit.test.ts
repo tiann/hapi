@@ -36,6 +36,14 @@ describe('sendsTokenCleartext', () => {
         })
     })
 
+    it('does not fall back past a whitespace-only lowercase value', () => {
+        // The transports take the nonempty whitespace list, which matches no
+        // host, so the request can reach the proxy even with NO_PROXY=*.
+        withProxyEnv({ HTTP_PROXY: 'http://proxy.corp.example:3128', NO_PROXY: '*', no_proxy: '   ' }, () => {
+            expect(sendsTokenCleartext('http://localhost:3006')).toBe(true)
+        })
+    })
+
     it('honors the uppercase bypass when the lowercase value is empty', () => {
         // Both transports fall back to the uppercase list when the lowercase
         // value is empty, so loopback stays direct.
@@ -91,9 +99,11 @@ describe('warnIfTokenSentCleartext', () => {
     })
 
     it('does not warn for loopback', () => {
-        const lines: string[] = []
-        expect(warnIfTokenSentCleartext('http://localhost:3006', (m) => lines.push(m))).toBe(false)
-        expect(lines).toHaveLength(0)
+        withProxyEnv({}, () => {
+            const lines: string[] = []
+            expect(warnIfTokenSentCleartext('http://localhost:3006', (m) => lines.push(m))).toBe(false)
+            expect(lines).toHaveLength(0)
+        })
     })
 })
 
