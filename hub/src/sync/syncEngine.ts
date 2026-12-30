@@ -5706,12 +5706,20 @@ export class SyncEngine {
             ? this.sessionCache.getSessionByNamespace(danglingChildId, source.namespace)
             : undefined
         const verifiedDanglingChild = danglingChild?.metadata?.forkedFrom === sessionId ? danglingChild : undefined
-        // Check the child's OWN deletion constraints before touching
-        // anything - clearing the reservation and deleting the source first
-        // cannot be undone if the child then turns out to be blocked (e.g.
-        // an attached job), which would leave it permanently orphaned with
-        // no reservation left to retry or reconcile through.
-        if (verifiedDanglingChild?.active || (verifiedDanglingChild && this.getPrimaryAttachedJob(verifiedDanglingChild.id))) {
+        // Check the CHILD's own deletion constraints before touching
+        // anything, regardless of which row this call is actually deleting:
+        // deleting the source cascades into the child (verifiedDanglingChild
+        // above), but deleting the child directly reaches this same
+        // reservation from the other side - sessionId itself is the blocked
+        // row then, and confirmedRejectedOwner (already mutually verified by
+        // archivedForkConfirmedRejectedOwner) is the SOURCE whose reservation
+        // is about to be cleared. Either direction, clearing the reservation
+        // first cannot be undone if the child then turns out to be blocked
+        // (e.g. an attached job), which would leave it permanently orphaned
+        // with no reservation left to retry or reconcile through.
+        const blockedChild = verifiedDanglingChild
+            ?? (confirmedRejectedOwner && confirmedRejectedOwner !== sessionId ? source : undefined)
+        if (blockedChild?.active || (blockedChild && this.getPrimaryAttachedJob(blockedChild.id))) {
             throw new Error('Archived fork is pending; the provisional child cannot be deleted yet - complete or clear its attached job first')
         }
         if (confirmedRejectedOwner) {

@@ -478,6 +478,27 @@ describe('archived Codex fork coordination', () => {
         } finally { f.engine.stop() }
     })
 
+    it('preserves the reservation when deleting the blocked child directly, not just source-first', async () => {
+        // The other direction of the same hazard: deleting the child
+        // directly still reaches the reservation (from the child's own
+        // forkedFrom side), so the precondition must also check sessionId
+        // itself here, not only the cascade target computed when deleting
+        // the source - otherwise the reservation gets cleared before the
+        // child's own delete call rejects on its attached job.
+        const f = fixture()
+        try {
+            f.rpc.spawnSession = async () => ({ type: 'error', message: 'workspace missing', childStarted: false })
+            expect((await f.engine.forkConversation(f.source.id, 'ns')).type).toBe('error')
+            const childId = f.engine.getSession(f.source.id)!.metadata!.codexArchivedFork!.childSessionId
+            f.store.sessionJobs.upsert(childId, 'beets', { label: 'beets import', status: 'running', remaining: 4 })
+
+            await expect(f.engine.deleteSession(childId)).rejects.toThrow('attached job')
+            expect(f.engine.getSession(f.source.id)).toBeDefined()
+            expect(f.engine.getSession(childId)).toBeDefined()
+            expect(f.engine.getSession(f.source.id)?.metadata?.codexArchivedFork?.childSessionId).toBe(childId)
+        } finally { f.engine.stop() }
+    })
+
     it('re-protects the reservation once a fresh retry makes the outcome uncertain again', async () => {
         const f = fixture()
         try {
