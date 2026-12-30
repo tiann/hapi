@@ -1,6 +1,6 @@
 import { afterAll, afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import { setCursorAcpModelsSnapshot } from '@/cursor/utils/cursorAcpModelsBridge'
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { delimiter, join } from 'node:path'
 
@@ -777,6 +777,98 @@ describe('listCursorModels', () => {
         }))
 
         const result = await listCursorModels()
+
+        expect(result.cliModelSkus?.map((row) => row.modelId) ?? []).not.toContain('gpt-5.5-high')
+        expect(readSharedCursorModelsCache()?.cliModelSkus?.map((row) => row.modelId) ?? []).not.toContain('gpt-5.5-high')
+        expect(readSharedCursorModelsCacheEnvelope()?.cursorExecutable).toEqual(origin)
+    })
+
+    test('does not attribute a probe to the pre-upgrade envelope when the executable rolls back before the probe exits', async () => {
+        // Dimension the sibling test above does not vary: there, the
+        // upgrade is still in place when the identity check runs, so
+        // checking AMBIENT identity at that moment would also (by luck)
+        // catch it. Here the upgrade happens before the probe starts (so
+        // the probe genuinely runs against the upgraded binary) and rolls
+        // BACK to the original before the probe resolves -- an ambient
+        // check at response time would see "origin" again and wrongly
+        // match the envelope, merging and persisting the upgraded
+        // executable's discovery under the pre-upgrade stamp. Comparing
+        // against `capture` (pinned before either probe awaits, not
+        // re-resolved after) is immune to this because capture already
+        // reflects "upgraded" by the time the CLI probe is invoked.
+        const origin = getResolvedCursorExecutableIdentity()
+        expect(origin).not.toBeNull()
+        const identityPath = cursorAgentIdentityPath(fakeAgent!.path)
+        const backupPath = `${identityPath}.orig-backup`
+        acpProbeMock.runCursorAcpModelProbe.mockResolvedValue({ success: false, error: 'no wires' })
+        writeSharedCursorModelsCache({
+            success: true,
+            availableModels: [{ modelId: 'gpt-5.5[fast=false]', name: 'gpt-5.5' }],
+            currentModelId: 'gpt-5.5[fast=false]'
+        }, {
+            capture: {
+                capturedAt: Date.now() - 25 * 60 * 60 * 1000,
+                cursorExecutable: origin,
+                cursorProfile: getCursorCatalogProfileDir(),
+                cursorSelector: currentCursorSelector(),
+                resolvedPath: currentResolvedCursorPath()
+            }
+        })
+
+        // Upgrade BEFORE listCursorModels() runs, so `capture` (snapshotted
+        // at this call's own start) reflects the upgraded identity. Swaps
+        // the original payload aside via rename rather than overwriting it,
+        // so "rolling back" later can rename it back -- a byte-for-byte
+        // restoration (same inode, same mtime) rather than a fresh write
+        // that would get a new mtime and never truly match `origin` again.
+        renameSync(identityPath, backupPath)
+        writeFileSync(
+            identityPath,
+            process.platform === 'win32' ? 'v2-upgraded' : '#!/bin/sh\nexit 0\n# upgraded\n'
+        )
+        if (process.platform !== 'win32') {
+            chmodSync(fakeAgent!.path, 0o755)
+        }
+        const upgraded = getResolvedCursorExecutableIdentity()
+        expect(upgraded).not.toEqual(origin)
+
+        let releaseListModels: (() => void) | undefined
+        const listModelsHeld = new Promise<void>((resolve) => {
+            releaseListModels = resolve
+        })
+        spawnMock.mockImplementation(() => ({
+            stdout: {
+                on: vi.fn((event: string, handler: (chunk: Buffer) => void) => {
+                    if (event === 'data') {
+                        handler(Buffer.from('gpt-5.5-high - GPT-5.5 High\n'))
+                    }
+                })
+            },
+            stderr: { on: vi.fn() },
+            on: vi.fn((event: string, handler: (code: number) => void) => {
+                if (event === 'exit') {
+                    void listModelsHeld.then(() => handler(0))
+                }
+            }),
+            kill: vi.fn()
+        }))
+
+        const resultPromise = listCursorModels()
+        await vi.waitFor(() => {
+            expect(spawnMock).toHaveBeenCalled()
+        })
+
+        // Roll back to the original executable WHILE the probe is still in
+        // flight -- before it resolves. Rename, not rewrite: restores the
+        // exact original file (same inode, same mtime), not a fresh write
+        // of identical bytes that would get a new mtime and never truly
+        // match `origin` again.
+        rmSync(identityPath)
+        renameSync(backupPath, identityPath)
+        expect(getResolvedCursorExecutableIdentity()).toEqual(origin)
+
+        releaseListModels?.()
+        const result = await resultPromise
 
         expect(result.cliModelSkus?.map((row) => row.modelId) ?? []).not.toContain('gpt-5.5-high')
         expect(readSharedCursorModelsCache()?.cliModelSkus?.map((row) => row.modelId) ?? []).not.toContain('gpt-5.5-high')

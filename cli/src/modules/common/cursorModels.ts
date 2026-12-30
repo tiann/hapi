@@ -1303,21 +1303,25 @@ export async function listCursorModels(options: { cwd?: string } = {}): Promise<
                 // sharedEnvelopeMatchesProfile checks profile+selector+
                 // resolvedPath only, not the fingerprint -- those three stay
                 // the SAME across an in-place Cursor upgrade. The probe that
-                // just ran reflects whatever executable is CURRENTLY
-                // ambient, which can be the upgraded one even though this
+                // just ran reflects whatever executable `capture` pinned
+                // BEFORE either probe awaited (not a fresh ambient resolve
+                // here), which can be the upgraded one even though this
                 // envelope's own recorded identity is the pre-upgrade
                 // payload. Merging and persisting its results under this
                 // envelope's stamp would attribute a newer executable's
                 // confirmations to the older one's provenance, which a
                 // rollback could then trust as if the old executable had
-                // advertised them.
+                // advertised them. Re-resolving ambient identity here instead
+                // of using `capture` would itself be a TOCTOU window: an
+                // upgrade-then-rollback entirely within the probe's own
+                // await would read back as "origin" and wrongly match.
                 if (!executableIdentitiesMatch(
                     sharedEnvelope.cursorExecutable,
-                    getResolvedCursorExecutableIdentity(),
+                    capture.cursorExecutable,
                     sharedEnvelope.cursorSelector,
-                    currentCursorSelector(),
+                    capture.cursorSelector,
                     sharedEnvelope.resolvedPath,
-                    currentResolvedCursorPath()
+                    capture.resolvedPath
                 )) {
                     return sharedEnvelope.response;
                 }
