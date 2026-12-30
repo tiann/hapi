@@ -27,6 +27,8 @@ Jobs enrich **Layer 0** session summaries (same layer as cite / inspect / ping).
 
 ## When to attach
 
+**Reconnect safety.** A terminal wake retries while the runner reconnects. An uncertain Codex startup is not permission to stop or archive its process. `--detach` separates the supervisor from the launching shell, not from OS service limits or cleanup. For jobs that must survive an explicit archive or loss of their SSH connection, run the workload under an independent supervisor and attach its progress instead.
+
 **Default is not to attach.** A job is worth the operator's list chrome only when a process must keep running after this agent goes idle *and* someone would reopen the chat to ask "how's it doing?". Short work — tests, builds, installs, typechecks, one-shot scripts — never belongs here, even when the command takes a while.
 
 Attach a job **before** (or immediately when) you start process-shaped work that will keep running after the agent goes idle:

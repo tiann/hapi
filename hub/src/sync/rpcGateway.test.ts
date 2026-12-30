@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'bun:test'
 import type { Server, Socket } from 'socket.io'
 import { getSessionStopPreparationMethod, PERMISSION_REQUEST_NOT_FOUND_MESSAGE, RPC_METHODS } from '@hapi/protocol/rpcMethods'
-import { RpcRegistry } from '../socket/rpcRegistry'
+import { RpcRegistry, rpcKey } from '../socket/rpcRegistry'
 import { PermissionRequestNotFoundError, RpcGateway, RpcTargetMissingError } from './rpcGateway'
 
 function createGateway() {
@@ -56,6 +56,18 @@ function createGateway() {
 }
 
 describe('RpcGateway RPC timeouts', () => {
+    it('proves no spawn only before dispatch, never from a lost acknowledgement', async () => {
+        const registry = new RpcRegistry()
+        const sockets = new Map()
+        const gateway = new RpcGateway({ of: () => ({ sockets }) } as never, registry)
+        const spawn = () => gateway.spawnSession('m', '/work', 'codex')
+        expect(await spawn()).toMatchObject({ type: 'error', childStarted: false })
+        registry.register({ id: 'socket' } as Socket, rpcKey('machine', 'm', 'm:spawn-happy-session'), () => true)
+        expect(await spawn()).toMatchObject({ type: 'error', childStarted: false })
+        sockets.set('socket', { timeout: () => ({ emitWithAck: async () => { throw new Error('ack lost') } }) })
+        expect(await spawn()).toEqual({ type: 'error', message: 'ack lost' })
+    })
+
     it('allows Codex startup and preflight to finish before the outer RPC expires', async () => {
         const { gateway, timeouts } = createGateway()
         await gateway.spawnSession('machine-1', 'C:\\workspace', 'codex')
@@ -261,10 +273,10 @@ describe('RpcGateway no-target diagnostics (tiann/hapi#916)', () => {
         } }) })
         const old = fixture('old', 42)
         const newer = fixture('new', 43)
-        registry.register(old as unknown as Socket, `session-1:${RPC_METHODS.KillSession}`)
-        registry.register(newer as unknown as Socket, `session-1:${RPC_METHODS.KillSession}`)
-        registry.register(old as unknown as Socket, `session-1:${getSessionStopPreparationMethod('machine-1', 42)}`)
-        registry.register(newer as unknown as Socket, `session-1:${getSessionStopPreparationMethod('machine-1', 43)}`)
+        registry.register(old as unknown as Socket, rpcKey('session', 'session-1', `session-1:${RPC_METHODS.KillSession}`), () => true)
+        registry.register(newer as unknown as Socket, rpcKey('session', 'session-1', `session-1:${RPC_METHODS.KillSession}`), () => true)
+        registry.register(old as unknown as Socket, rpcKey('session', 'session-1', `session-1:${getSessionStopPreparationMethod('machine-1', 42)}`), () => true)
+        registry.register(newer as unknown as Socket, rpcKey('session', 'session-1', `session-1:${getSessionStopPreparationMethod('machine-1', 43)}`), () => true)
         const sockets = new Map([['old', old], ['new', newer]])
         const gateway = new RpcGateway({ of: () => ({ sockets }) } as unknown as Server, registry)
         const options = { prepareOnly: true, expectedMachineId: 'machine-1', expectedPid: 42, expectedProcessStartMarker: 'old-generation' }
@@ -278,7 +290,7 @@ describe('RpcGateway no-target diagnostics (tiann/hapi#916)', () => {
     it('does not fall back to the newer generic wrapper when an older process alias is unavailable', async () => {
         const registry = new RpcRegistry()
         const newer = { id: 'new' } as Socket
-        registry.register(newer, `session-1:${RPC_METHODS.KillSession}`)
+        registry.register(newer, rpcKey('session', 'session-1', `session-1:${RPC_METHODS.KillSession}`), () => true)
         const gateway = new RpcGateway({ of: () => { throw new Error('must not call generic socket') } } as unknown as Server, registry)
         await expect(gateway.killSession('session-1', { prepareOnly: true, expectedMachineId: 'machine-1',
             expectedPid: 42, expectedProcessStartMarker: 'old-generation' })).rejects.toBeInstanceOf(RpcTargetMissingError)

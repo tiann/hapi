@@ -33,3 +33,16 @@ export const SESSION_LIFECYCLE_ARCHIVED = 'archived'
 export function isLiveLifecycleState(value: unknown): boolean {
     return value === SESSION_LIFECYCLE_RUNNING || value === SESSION_LIFECYCLE_IDLE
 }
+
+/**
+ * Whether archiving does something for this session. An inactive one with an
+ * unconfirmed Codex start has no live lifecycle, but archiving is the only way
+ * to confirm that no process is left and make it resumable again.
+ */
+export function canArchiveSession(session: {
+    active: boolean
+    metadata?: { lifecycleState?: string; codexResumePending?: unknown } | null
+}): boolean {
+    return session.active || isLiveLifecycleState(session.metadata?.lifecycleState)
+        || Boolean(session.metadata?.codexResumePending)
+}

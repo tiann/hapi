@@ -44,6 +44,10 @@ vi.mock('@/ui/logger', () => ({
 vi.mock('@/ui/doctor', () => ({ getEnvironmentInfo: () => ({}) }))
 vi.mock('@/agent/agentAvailability', () => ({ getAgentAvailability: () => ({ available: true }), agentUnavailableMessage: () => '' }))
 vi.mock('@/modules/common/cursorModelsPrewarm', () => ({ scheduleCursorModelsPrewarm: () => {} }))
+// Startup now awaits this before reportChildExitToHub is wired up - unmocked,
+// it probes the real PATH for grok-alias binaries, which can race that
+// assignment on a host where something coincidentally matches.
+vi.mock('@/agent/grokCommand', () => ({ identifyGrokAliases: async () => {} }))
 vi.mock('@/codex/shared/registry', () => ({
     readRuntimes: mocks.readRuntimes,
     findRuntime: mocks.findRuntime,

@@ -199,6 +199,10 @@ export class PermissionHandler extends BasePermissionHandler<PermissionResponse,
             this.session.setPermissionMode(response.mode);
         }
 
+        if (response.approved) {
+            this.approveNewlyAllowedRequests();
+        }
+
         // Handle ask_user_question
         if (isAskUserQuestionToolName(pending.toolName)) {
             const answers = response.answers ?? {};
@@ -259,9 +263,26 @@ export class PermissionHandler extends BasePermissionHandler<PermissionResponse,
     }
 
     /**
-     * Creates the canCallTool callback for the SDK
+     * Claude can ask about several calls at once. After an approval, release the
+     * waiting requests that session grants or the current mode now cover,
+     * including a mode picked while they waited.
      */
-    handleToolCall = async (toolName: string, input: unknown, mode: EnhancedMode, options: { signal: AbortSignal }): Promise<PermissionResult> => {
+    private approveNewlyAllowedRequests(): void {
+        for (const [id, pending] of this.pendingRequests) {
+            // A plan always needs its own answer.
+            if (isExitPlanModeToolName(pending.toolName)) continue;
+            const decision = this.decideWithoutAsking(pending.toolName, pending.input);
+            if (!decision) continue;
+            this.pendingRequests.delete(id);
+            pending.resolve(decision);
+            this.finalizeRequest(id, { status: 'approved' });
+        }
+    }
+
+    /**
+     * Decide a call from the session grants and permission mode; null means ask the user
+     */
+    private decideWithoutAsking(toolName: string, input: unknown): PermissionResult | null {
         const isQuestionTool = isQuestionToolName(toolName);
 
         // Check if tool is explicitly allowed
@@ -306,16 +327,36 @@ export class PermissionHandler extends BasePermissionHandler<PermissionResponse,
             return { behavior: 'allow', updatedInput: input as Record<string, unknown> };
         }
 
+        return null;
+    }
+
+    /**
+     * Creates the canCallTool callback for the SDK
+     */
+    handleToolCall = async (toolName: string, input: unknown, mode: EnhancedMode, options: { signal: AbortSignal; toolUseId?: string }): Promise<PermissionResult> => {
+        const decision = this.decideWithoutAsking(toolName, input);
+        if (decision) {
+            return decision;
+        }
+
         //
         // Approval flow
         //
 
-        let toolCallId = this.resolveToolCallId(toolName, input);
+        // Prefer the id Claude sends. Matching on the input is only a fallback for
+        // builds that omit it: Claude fills in schema defaults before asking (e.g.
+        // AskUserQuestion's multiSelect), so the input can differ from the
+        // transcript's tool_use block (hapi#1740).
+        let toolCallId = options.toolUseId ?? this.resolveToolCallId(toolName, input);
         if (!toolCallId) { // What if we got permission before tool call
             await delay(1000);
             toolCallId = this.resolveToolCallId(toolName, input);
             if (!toolCallId) {
                 throw new Error(`Could not resolve tool call ID for ${toolName}`);
+            }
+            // Claude may have withdrawn the request during the wait.
+            if (options.signal.aborted) {
+                throw new Error('Permission request aborted');
             }
         }
         return this.handlePermissionRequest(toolCallId, toolName, input, options.signal);
@@ -398,7 +439,7 @@ export class PermissionHandler extends BasePermissionHandler<PermissionResponse,
     }
 
     /**
-     * Resolves tool call ID based on tool name and input
+     * Resolves tool call ID based on tool name and input, for requests without a tool_use_id
      */
     private resolveToolCallId(name: string, args: any): string | null {
         // Search in reverse (most recent first)

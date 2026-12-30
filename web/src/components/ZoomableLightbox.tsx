@@ -137,9 +137,11 @@ export function ZoomableLightbox(props: ZoomableLightboxProps) {
     const scaleRef = useRef(scale)
     const offsetRef = useRef(offset)
     const baseScaleRef = useRef(1)
+    const userChangedViewRef = useRef(false)
     const viewportRef = useRef<HTMLDivElement>(null)
     const contentRef = useRef<HTMLDivElement>(null)
-    const toolbarRef = useRef<HTMLDivElement>(null)
+    // State, not a ref: the portal mounts the toolbar after this component's first layout effect.
+    const [toolbar, setToolbar] = useState<HTMLDivElement | null>(null)
     const activePointersRef = useRef(new Map<number, Point>())
     const dragRef = useRef<{ pointerId: number; startX: number; startY: number; originX: number; originY: number } | null>(null)
     const pinchRef = useRef<{ startDistance: number; startScale: number; startCenter: Point; origin: Point } | null>(null)
@@ -186,6 +188,7 @@ export function ZoomableLightbox(props: ZoomableLightboxProps) {
     }, [fitContentWidth, fitContentHeight, fitOnOpen, toolbarHeight, updateOffset, updateScale])
 
     const resetView = useCallback(() => {
+        userChangedViewRef.current = false
         updateScale(baseScaleRef.current)
         updateOffset({ x: 0, y: 0 })
     }, [updateOffset, updateScale])
@@ -210,6 +213,7 @@ export function ZoomableLightbox(props: ZoomableLightboxProps) {
     }, [])
 
     const zoomBy = useCallback((delta: number) => {
+        userChangedViewRef.current = true
         updateScale((current) => clampScale(current + delta, getMinInteractiveScale()))
     }, [getMinInteractiveScale, updateScale])
 
@@ -263,6 +267,7 @@ export function ZoomableLightbox(props: ZoomableLightboxProps) {
         if (activePointersRef.current.size >= 2 && pinchRef.current) {
             const pointers = Array.from(activePointersRef.current.values())
             const [first, second] = pointers
+            userChangedViewRef.current = true
             const distance = getPointDistance(first, second)
             const center = getPointCenter(first, second)
             const pinch = pinchRef.current
@@ -283,6 +288,7 @@ export function ZoomableLightbox(props: ZoomableLightboxProps) {
 
         const drag = dragRef.current
         if (!drag || drag.pointerId !== event.pointerId) return
+        userChangedViewRef.current = true
         updateOffset({
             x: drag.originX + event.clientX - drag.startX,
             y: drag.originY + event.clientY - drag.startY,
@@ -330,14 +336,20 @@ export function ZoomableLightbox(props: ZoomableLightboxProps) {
 
         let frame = 0
         let attempt = 0
+        let fitted = false
         const maxAttempts = 16
 
         const scheduleFit = () => {
             frame = requestAnimationFrame(() => {
+                // The timed retries correct a fit made before layout settled.
+                // They must not undo a zoom or pan made since that fit.
+                if (fitted && userChangedViewRef.current) return
                 const content = contentRef.current
                 const hadSize = (fitContentWidth !== undefined && fitContentHeight !== undefined)
                     || (content ? measureContentSize(content) : null)
                 applyFitScale()
+                userChangedViewRef.current = false
+                fitted = Boolean(hadSize)
                 attempt += 1
                 if (!hadSize && attempt < maxAttempts) {
                     scheduleFit()
@@ -357,8 +369,6 @@ export function ZoomableLightbox(props: ZoomableLightboxProps) {
     }, [fitContentKey, fitContentWidth, fitContentHeight, fitOnOpen, open, applyFitScale])
 
     useLayoutEffect(() => {
-        if (!open) return undefined
-        const toolbar = toolbarRef.current
         if (!toolbar) return undefined
 
         const apply = () => {
@@ -379,7 +389,7 @@ export function ZoomableLightbox(props: ZoomableLightboxProps) {
             resize.disconnect()
             window.removeEventListener('resize', apply)
         }
-    }, [open])
+    }, [toolbar])
 
     useEffect(() => {
         if (!open) return
@@ -446,7 +456,7 @@ export function ZoomableLightbox(props: ZoomableLightboxProps) {
                         </div>
                     </div>
                     <div
-                        ref={toolbarRef}
+                        ref={setToolbar}
                         className="pointer-events-none absolute inset-x-0 top-0 z-10 pt-[env(safe-area-inset-top,0px)]"
                         onPointerDown={(event) => event.stopPropagation()}
                     >
