@@ -266,6 +266,44 @@ describe('cursorModelsSharedCache', () => {
         expect(readSharedCursorModelsCache()?.cliModelSkus?.map((row) => row.modelId) ?? []).not.toContain('gpt-5.5-high');
     });
 
+    test('does not reject a same-identity live write just because a DIFFERENT profile published a later capturedAt', () => {
+        // The age-rejection check ("an older session must not replace a
+        // newer live capture") used to compare `existing.capturedAt`
+        // against this write's own capturedAt with no identity gate --
+        // `existing` can belong to a totally different profile sharing this
+        // cache file, whose own timestamp says nothing about whether THIS
+        // write is older than anything in ITS OWN lineage. A's second
+        // publish here is legitimately newer than A's own first, but older
+        // than B's unrelated capturedAt in between -- it must still land.
+        const binaryA = join(testHapiHome, 'cursor-agent-age-a');
+        writeFileSync(binaryA, Buffer.concat([Buffer.from([0x7f, 0x45, 0x4c, 0x46]), Buffer.alloc(4096, 1)]));
+        const binaryB = join(testHapiHome, 'cursor-agent-age-b');
+        writeFileSync(binaryB, Buffer.concat([Buffer.from([0x7f, 0x45, 0x4c, 0x46]), Buffer.alloc(4096, 2)]));
+        const identityA = cursorExecutableIdentityFromResolvedPath(binaryA)!;
+        const identityB = cursorExecutableIdentityFromResolvedPath(binaryB)!;
+        const t0 = Date.now();
+
+        writeSharedCursorModelsCache({
+            success: true,
+            availableModels: [{ modelId: 'gpt-5.5[fast=false]', name: 'gpt-5.5' }],
+            currentModelId: 'gpt-5.5[fast=false]'
+        }, { capture: { capturedAt: t0, cursorExecutable: identityA, cursorProfile: '/home/profile-a/.cursor' } });
+
+        writeSharedCursorModelsCache({
+            success: true,
+            availableModels: [{ modelId: 'claude-opus-4-8[fast=false]', name: 'claude-opus-4-8' }],
+            currentModelId: 'claude-opus-4-8[fast=false]'
+        }, { capture: { capturedAt: t0 + 10_000, cursorExecutable: identityB, cursorProfile: '/home/profile-b/.cursor' } });
+
+        writeSharedCursorModelsCache({
+            success: true,
+            availableModels: [{ modelId: 'gpt-5.6[fast=false]', name: 'gpt-5.6' }],
+            currentModelId: 'gpt-5.6[fast=false]'
+        }, { capture: { capturedAt: t0 + 5_000, cursorExecutable: identityA, cursorProfile: '/home/profile-a/.cursor' } });
+
+        expect(readSharedCursorModelsCache()?.currentModelId).toBe('gpt-5.6[fast=false]');
+    });
+
     test('does not let a concurrent capture for a different Cursor profile corrupt an ambient write\'s own profile stamp', () => {
         // captureCursorCatalogOriginIdentity/liveCatalogCapture's fallback
         // used to be single process-wide slots, not keyed by profile. Once

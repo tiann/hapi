@@ -692,6 +692,18 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
       // a session that has never actually started -- explicitly documented
       // there as "must NOT take the reopen path" -- so it stays on the
       // fresh-spawn branch below, same as no id at all.
+      //
+      // KNOWN GAP (tiann/hapi#3217, declined on #1753): defect at cli/src/runner/run.ts --
+      // this closes the LEGACY case (a session created before this
+      // mechanism existed, stored under its workspace profile) but opens
+      // the opposite one: a session created AFTER this landed stores its
+      // data under the RUNNER's profile (the fresh-spawn branch below), and
+      // reopening that same session now resolves under the WORKSPACE
+      // profile instead whenever the two cwds differ. Neither a single
+      // static rule nor this PR's diff can make both directions correct at
+      // once; closing it needs either abandoning the runner-cwd override
+      // for sessions entirely, or persisting the profile actually used at
+      // creation and restoring that exact value on reopen.
       const isResumingExistingSession = Boolean(options.existingSessionId);
       const cursorCatalogProfileDir = getCursorCatalogProfileDir({
         cwd: isResumingExistingSession ? directory : getInvokedCwd()

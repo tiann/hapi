@@ -1151,6 +1151,14 @@ export function writeSharedCursorModelsCache(
                 : live.capturedAt;
             if (
                 !options.preserveCapture
+                // Only within the SAME identity: existing can belong to a
+                // DIFFERENT profile sharing this cache file, whose own
+                // timestamp says nothing about whether THIS write is older
+                // than anything in its own lineage. Comparing across
+                // identities rejected a legitimate same-profile live publish
+                // just because an unrelated profile happened to publish
+                // something with a later capturedAt.
+                && existingIdentityMatches
                 && typeof existing?.capturedAt === 'number'
                 && existing.capturedAt > capturedAt
             ) {
@@ -1181,6 +1189,14 @@ export function writeSharedCursorModelsCache(
             }
             if (
                 !options.preserveCapture
+                // Same identity gate as the pre-write check above: `latest`
+                // (re-read right before the atomic rename, to catch a race
+                // that landed in between) can belong to a DIFFERENT profile
+                // sharing this cache file just as easily as `existing`
+                // could -- an unrelated profile's later capturedAt must not
+                // reject this one's own legitimately newer-than-its-own-
+                // lineage write either.
+                && cursorCaptureIdentityMatchesExisting(writtenExecutable, writtenProfile, writtenSelector, writtenResolvedPath, latest)
                 && typeof latest?.capturedAt === 'number'
                 && latest.capturedAt > capturedAt
             ) {
