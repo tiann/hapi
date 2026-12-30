@@ -377,7 +377,7 @@ hapi job --help
 
 Requires HAPI 0.34.5 or newer on both the hub and the CLI. Run `hapi --version` to check, and upgrade if `hapi job` is not recognized.
 
-`--why` is newer than that minimum: an older CLI rejects it with `unexpected flag: --why`. If `hapi job --help` does not list `--why`, upgrade the CLI before using the examples above; the rest of `hapi job` works on the older build.
+`--why` and `job attach` are newer than that minimum: an older CLI rejects `--why` with `unexpected flag: --why` and does not know the `attach` action. Check `hapi job --help` for the flag and the subcommand you need before following the examples above, and upgrade the CLI if they are missing.
 
 | Method | Path | Notes |
 |--------|------|-------|
