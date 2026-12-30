@@ -61,7 +61,12 @@ function proxyConfigured(): boolean {
     return Boolean(env.HTTP_PROXY || env.http_proxy || env.HTTPS_PROXY || env.https_proxy)
 }
 
-/** True when NO_PROXY keeps this host off the proxy. */
+/**
+ * True when NO_PROXY keeps this host off the proxy, using the transport's own
+ * matching rules: `*` bypasses everything, a bare entry is an exact host match
+ * (so `localhost` does not cover `hub.localhost`), and a leading dot or a
+ * dotted suffix entry covers subdomains.
+ */
 function proxyBypassed(host: string): boolean {
     const env = process.env
     const noProxy = (env.NO_PROXY ?? env.no_proxy ?? '').trim()
@@ -69,9 +74,21 @@ function proxyBypassed(host: string): boolean {
     if (noProxy === '*') return true
     const target = host.toLowerCase()
     return noProxy.split(',')
-        .map(entry => entry.trim().toLowerCase().replace(/^\./, ''))
+        .map(entry => entry.trim().toLowerCase())
         .filter(entry => entry.length > 0)
-        .some(entry => target === entry || target.endsWith('.' + entry))
+        .some(entry => {
+            if (entry === '*') return true
+            if (entry.startsWith('.')) {
+                const suffix = entry.slice(1)
+                return suffix.length > 0 && (target === suffix || target.endsWith(entry))
+            }
+            // Bare entries are exact matches unless they are themselves dotted,
+            // which the transport treats as a subdomain rule.
+            if (entry.includes('.')) {
+                return target === entry || target.endsWith('.' + entry)
+            }
+            return target === entry
+        })
 }
 
 /** True when a CLI token is configured in the environment or settings. Never prompts. */

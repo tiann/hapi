@@ -38,15 +38,41 @@ describe('sendsTokenCleartext', () => {
     })
 
     it('does not trust a .localhost subdomain once a proxy is configured', () => {
-        const saved = process.env.HTTP_PROXY
+        const savedProxy = process.env.HTTP_PROXY
+        const savedNoProxy = process.env.NO_PROXY
+        const savedNoProxyLower = process.env.no_proxy
         process.env.HTTP_PROXY = 'http://proxy.corp.example:3128'
+        delete process.env.NO_PROXY
+        delete process.env.no_proxy
         try {
             // The CLI only bypasses the proxy for localhost and the loopback IPs.
             expect(sendsTokenCleartext('http://hub.localhost:3006')).toBe(true)
             expect(sendsTokenCleartext('http://localhost:3006')).toBe(false)
         } finally {
-            if (saved === undefined) delete process.env.HTTP_PROXY
-            else process.env.HTTP_PROXY = saved
+            if (savedProxy === undefined) delete process.env.HTTP_PROXY
+            else process.env.HTTP_PROXY = savedProxy
+            if (savedNoProxy === undefined) delete process.env.NO_PROXY
+            else process.env.NO_PROXY = savedNoProxy
+            if (savedNoProxyLower === undefined) delete process.env.no_proxy
+            else process.env.no_proxy = savedNoProxyLower
+        }
+    })
+
+    it('treats the bare localhost bypass entry as an exact match only', () => {
+        const savedProxy = process.env.HTTP_PROXY
+        const savedNoProxy = process.env.NO_PROXY
+        process.env.HTTP_PROXY = 'http://proxy.corp.example:3128'
+        process.env.NO_PROXY = 'localhost,127.0.0.1,::1'
+        try {
+            // The CLI adds these entries at startup; they do not cover subdomains,
+            // so a proxied request to hub.localhost must still warn.
+            expect(sendsTokenCleartext('http://hub.localhost:3006')).toBe(true)
+            expect(sendsTokenCleartext('http://localhost:3006')).toBe(false)
+        } finally {
+            if (savedProxy === undefined) delete process.env.HTTP_PROXY
+            else process.env.HTTP_PROXY = savedProxy
+            if (savedNoProxy === undefined) delete process.env.NO_PROXY
+            else process.env.NO_PROXY = savedNoProxy
         }
     })
 
