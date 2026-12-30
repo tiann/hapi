@@ -68,7 +68,9 @@ export type SpawnDeduplicator = ((options: SpawnSessionOptions) => Promise<Spawn
 }
 
 export function createSpawnDeduplicator(
-  spawnOnce: (options: SpawnSessionOptions) => Promise<SpawnSessionResult>
+  spawnOnce: (options: SpawnSessionOptions) => Promise<SpawnSessionResult>,
+  // Must call onChildExited when the child of this session is gone.
+  checkChild: (existingSessionId: string) => Promise<void> = async () => {}
 ): SpawnDeduplicator {
   const completedOrInFlight = new Map<string, Promise<SpawnSessionResult>>();
   const childState = new Map<string, 'alive' | 'stopping'>();
@@ -78,6 +80,7 @@ export function createSpawnDeduplicator(
     if (!key) {
       return await spawnOnce(options);
     }
+    if (completedOrInFlight.has(key)) await checkChild(key);
     const existing = completedOrInFlight.get(key);
     if (existing) {
       return await existing;
@@ -1202,7 +1205,12 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
       }
     };
 
-    spawnSession = createSpawnDeduplicator(spawnSessionOnce);
+    // A child that an earlier runner started sends no exit event. Without this
+    // check, a start before the next heartbeat would get the old result: nothing
+    // starts, and the hub waits for the session in vain.
+    spawnSession = createSpawnDeduplicator(spawnSessionOnce, (existingSessionId) => pruneExitedChildren(new Set(
+      [...existingSessionIdByChildPid].flatMap(([pid, id]) => id === existingSessionId ? [pid] : [])
+    )));
     for (const [pid, record] of persistedResumeProcesses) {
       const verified = pidToRequestedSessionId.get(pid) === record.requestedSessionId;
       existingSessionIdByChildPid.set(pid, record.requestedSessionId);
@@ -1824,6 +1832,39 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
       if (persistedResumeProcesses.delete(pid)) persistResumeProcesses();
     };
 
+    const pruneExitedChildren = async (pidsToCheck: Set<number>) => {
+      // The heartbeat runs during stop RPCs. Synchronous per-PID WMI probes
+      // can block their acknowledgements even after tree shutdown is async.
+      const heartbeatTable = isWindows() && pidsToCheck.size
+        ? await readWindowsProcessTable(10_000, [...pidsToCheck]) : undefined;
+      for (const pid of pidsToCheck) {
+        if (heartbeatTable === null) continue; // Failed query is not exit proof.
+        if (heartbeatTable ? !heartbeatTable.has(pid) : !isProcessAlive(pid)) {
+          logger.debug(`[RUNNER RUN] Removing stale session with PID ${pid} (process no longer exists)`);
+          onChildExited(pid);
+          continue;
+        }
+        const persisted = persistedResumeProcesses.get(pid);
+        if (persisted) {
+          const currentMarker = heartbeatTable ? heartbeatTable.get(pid)?.marker ?? null : undefined;
+          const generation = probeRecoveredProcessGeneration(pid, persisted, currentMarker, !!heartbeatTable);
+          if (generation === 'exited') {
+            logger.debug(`[RUNNER RUN] Removing stale session with reused PID ${pid}`);
+            discardStaleProcess(pid);
+          } else if (generation === 'verified' && pidToRequestedSessionId.get(pid) !== persisted.requestedSessionId) {
+            pidToRequestedSessionId.set(pid, persisted.requestedSessionId);
+            if (persisted.confirmedSessionId) pidToConfirmedSessionId.set(pid, persisted.confirmedSessionId);
+            spawnSession.recoverChild(
+              persisted.requestedSessionId,
+              persisted.confirmedSessionId
+                ? { type: 'success', sessionId: persisted.confirmedSessionId }
+                : { type: 'error', errorMessage: `Session ${persisted.requestedSessionId} is still starting` }
+            );
+          }
+        }
+      }
+    };
+
     // Start control server
     const { port: controlPort, stop: stopControlServer } = await startRunnerControlServer({
       getChildren: getCurrentChildren,
@@ -2022,40 +2063,10 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
       }
 
       // Prune stale sessions
-      const pidsToCheck = new Set([
+      await pruneExitedChildren(new Set([
         ...pidToTrackedSession.keys(),
         ...existingSessionIdByChildPid.keys()
-      ]);
-      // The heartbeat runs during stop RPCs. Synchronous per-PID WMI probes
-      // can block their acknowledgements even after tree shutdown is async.
-      const heartbeatTable = isWindows() && pidsToCheck.size
-        ? await readWindowsProcessTable(10_000, [...pidsToCheck]) : undefined;
-      for (const pid of pidsToCheck) {
-        if (heartbeatTable === null) continue; // Failed query is not exit proof.
-        if (heartbeatTable ? !heartbeatTable.has(pid) : !isProcessAlive(pid)) {
-          logger.debug(`[RUNNER RUN] Removing stale session with PID ${pid} (process no longer exists)`);
-          onChildExited(pid);
-          continue;
-        }
-        const persisted = persistedResumeProcesses.get(pid);
-        if (persisted) {
-          const currentMarker = heartbeatTable ? heartbeatTable.get(pid)?.marker ?? null : undefined;
-          const generation = probeRecoveredProcessGeneration(pid, persisted, currentMarker, !!heartbeatTable);
-          if (generation === 'exited') {
-            logger.debug(`[RUNNER RUN] Removing stale session with reused PID ${pid}`);
-            discardStaleProcess(pid);
-          } else if (generation === 'verified' && pidToRequestedSessionId.get(pid) !== persisted.requestedSessionId) {
-            pidToRequestedSessionId.set(pid, persisted.requestedSessionId);
-            if (persisted.confirmedSessionId) pidToConfirmedSessionId.set(pid, persisted.confirmedSessionId);
-            spawnSession.recoverChild(
-              persisted.requestedSessionId,
-              persisted.confirmedSessionId
-                ? { type: 'success', sessionId: persisted.confirmedSessionId }
-                : { type: 'error', errorMessage: `Session ${persisted.requestedSessionId} is still starting` }
-            );
-          }
-        }
-      }
+      ]));
 
       // Check if runner needs update.
       // Skip entirely when the operator owns process supervision (systemd, tmux,
