@@ -27,10 +27,26 @@ describe('ensureLoopbackProxyBypass', () => {
         expect(env.NO_PROXY).toBe('example.com,localhost,127.0.0.1,::1');
     });
 
-    it('leaves a wildcard NO_PROXY untouched', () => {
+    it('mirrors a wildcard into both spellings', () => {
         const env: NodeJS.ProcessEnv = { NO_PROXY: '*' };
         ensureLoopbackProxyBypass(env);
         expect(env.NO_PROXY).toBe('*');
-        expect(env.no_proxy).toBeUndefined();
+        expect(env.no_proxy).toBe('*');
+    });
+
+    it('does not let a stale lowercase list outlive an uppercase wildcard', () => {
+        // The transport prefers no_proxy when both are set, so a wildcard in
+        // NO_PROXY alone would leave loopback routed through the proxy.
+        const env: NodeJS.ProcessEnv = { NO_PROXY: '*', no_proxy: 'example.com' };
+        ensureLoopbackProxyBypass(env);
+        expect(env.NO_PROXY).toBe('*');
+        expect(env.no_proxy).toBe('*');
+    });
+
+    it('merges entries from both spellings before adding loopback', () => {
+        const env: NodeJS.ProcessEnv = { NO_PROXY: 'npmjs.org', no_proxy: 'example.com' };
+        ensureLoopbackProxyBypass(env);
+        expect(env.NO_PROXY).toBe('npmjs.org,example.com,localhost,127.0.0.1,::1');
+        expect(env.no_proxy).toBe('npmjs.org,example.com,localhost,127.0.0.1,::1');
     });
 });

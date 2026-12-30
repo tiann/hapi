@@ -176,9 +176,9 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
     // `hapi runner start` spawns this process with stdio ignored, so a warning
     // on stderr would never reach anyone: send it to the runner log instead.
     setCleartextWarningSink((message) => {
-        // stderr so a foreground supervisor sees a warning stream, and the log
-        // file because a detached runner has no visible stdio at all.
-        process.stderr.write(message + '\n');
+        // console.warn goes to stderr without throwing when the reader is gone,
+        // and the log file covers a detached runner whose stdio is ignored.
+        console.warn(message);
         logger.debug(`[WARN] ${message}`);
     });
   // We don't have cleanup function at the time of server construction
