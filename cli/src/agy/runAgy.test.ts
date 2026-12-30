@@ -36,10 +36,12 @@ vi.mock('@/claude/utils/startHappyServer', () => ({
 import { runAgy } from './runAgy'
 
 const catalog = [
-    { modelId: 'gemini-4-argon-medium' },
-    { modelId: 'gemini-4-argon-high' },
-    { modelId: 'gemini-4-argon-max' },
-    { modelId: 'gpt-oss-120b-medium' },
+    { modelId: 'gemini-4-argon-medium', name: 'Gemini 4 Argon (Medium)' },
+    { modelId: 'gemini-4-argon-high', name: 'Gemini 4 Argon (High)' },
+    { modelId: 'gemini-4-argon-max', name: 'Gemini 4 Argon (Max)' },
+    { modelId: 'gemini-4-neon-low', name: 'Gemini Neon (Low)' },
+    { modelId: 'gemini-4-neon-high', name: 'Gemini Neon (High)' },
+    { modelId: 'gpt-oss-120b-medium', name: 'GPT-OSS 120B (Medium)' },
 ]
 
 function getConfigHandler() {
@@ -89,6 +91,44 @@ describe('runAgy model and effort config', () => {
         if (!existing) {
             expect(mocks.bootstrap).toHaveBeenCalledWith(expect.objectContaining({ model: 'gemini-4-argon-medium', effort: 'high' }))
         }
+    })
+
+    it('normalizes a display-label model on spawn and reconciles against ACP availableModels if startup catalog was empty', async () => {
+        await runAgy({
+            model: 'Gemini Neon (High)',
+            effort: 'high',
+            workingDirectory: '/tmp',
+        })
+        expect(mocks.loop).toHaveBeenLastCalledWith(expect.objectContaining({
+            model: 'gemini-4-neon',
+            effort: 'high',
+        }))
+
+        // Startup probe fallback (empty catalog) followed by ACP session models metadata:
+        mocks.listModels.mockResolvedValueOnce({ success: true, availableModels: [] })
+        const instance = { setPermissionMode: vi.fn(), setModel: vi.fn(), setEffort: vi.fn(), pushKeepAlive: vi.fn() } as
+            Record<string, ReturnType<typeof vi.fn>> & {
+                adoptReportedModel?: (modelId: string | null, availableModels?: typeof catalog) => void
+            }
+        mocks.loop.mockImplementationOnce(async ({ messageQueue, onSessionReady }: {
+            messageQueue: MessageQueue2<AgyMode>
+            onSessionReady: (session: typeof instance) => void
+        }) => {
+            onSessionReady(instance)
+            expect(instance.setModel).toHaveBeenLastCalledWith('Gemini Neon (High)')
+            expect(instance.setEffort).toHaveBeenLastCalledWith(null)
+            instance.adoptReportedModel!('gemini-4-neon-high', catalog)
+            expect(instance.setModel).toHaveBeenLastCalledWith('gemini-4-neon')
+            expect(instance.setEffort).toHaveBeenLastCalledWith('high')
+            mocks.onUserMessage.mock.calls[1]![0]({ content: { text: 'go' } }, 'after-acp')
+            expect((await messageQueue.waitForMessagesAndGetAsString())?.mode)
+                .toMatchObject({ model: 'gemini-4-neon', effort: 'high' })
+        })
+        await runAgy({
+            model: 'Gemini Neon (High)',
+            effort: 'high',
+            workingDirectory: '/tmp',
+        })
     })
 
     it.each([false, true])('bootstraps before a slow catalog, buffers early input, and orders RPC after initialization (existing=%s)', async (existing) => {
