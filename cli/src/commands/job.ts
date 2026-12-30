@@ -566,6 +566,11 @@ export function parseJobArgs(args: string[]): ParsedJobArgs {
             }
         }
 
+        // A numeric `sleep N` is a countdown, not an unknown total: say so before
+        // the unknown-progress validator asks for a reason the caller cannot give.
+        if (result.action === 'run' && result.command && result.progress !== undefined) {
+            assertNumericSleepUsesUntil(result.progress, result.command)
+        }
         const untilMs = result.untilMs ?? (result.durationMs !== undefined
             ? parseUntilTimestamp(`${result.durationMs / 1000}s`)
             : undefined)
@@ -584,7 +589,7 @@ export function parseJobArgs(args: string[]): ParsedJobArgs {
             result.total = stamped.total
             result.unit = result.unit ?? stamped.unit
         }
-        if (result.action === 'run' && result.command) {
+        if (result.action === 'run' && result.command && result.progress === undefined) {
             assertNumericSleepUsesUntil(result.progress!, result.command)
         }
     }

@@ -118,6 +118,16 @@ describe('parseJobArgs', () => {
         ])).toThrow(/--why is only valid with --progress unknown/)
     })
 
+    it('keeps the numeric-sleep diagnostic ahead of the --why requirement', () => {
+        expect(() => parseJobArgs([
+            'run', 'sid', 'wait', '--label', 'Wait', '--progress', 'unknown', '--', 'sleep', '300'
+        ])).toThrow(/known-duration countdown/)
+        expect(() => parseJobArgs([
+            'run', 'sid', 'wait', '--label', 'Wait', '--progress', 'unknown',
+            '--why', 'no total exists', '--', 'sleep', '300'
+        ])).toThrow(/known-duration countdown/)
+    })
+
     it('does not let a missing --why value swallow the next flag', () => {
         expect(() => parseJobArgs([
             'run', 'sid', 'k', '--label=scan', '--progress=unknown', '--why', '--detach', '--', './scan.sh'
