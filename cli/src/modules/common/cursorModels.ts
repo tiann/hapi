@@ -1044,7 +1044,22 @@ async function listCursorModelsWhileAcpActive(invokedCwd: string): Promise<ListC
     const requestedProfile = getCursorCatalogProfileDir({ cwd: invokedCwd });
     const cache = getCacheEntry(requestedProfile);
     const acp = getCursorAcpModelsSnapshot();
-    if (acp && acp.availableModels.length > 0 && snapshotMatchesCurrentExecutable(acp)) {
+    // No identity gate here, deliberately: isAgentAcpTransportActive() being
+    // true (the only reason this function runs at all) already proves a
+    // backend is actually connected RIGHT NOW. That backend's own snapshot
+    // is self-authoritative for itself regardless of what the on-disk
+    // executable looks like this instant -- an in-place upgrade does not
+    // retroactively change an already-running process's behavior. Gating on
+    // snapshotMatchesCurrentExecutable here (as an earlier round of this PR
+    // did) declined a still-100%-valid live snapshot purely because the
+    // disk file changed underneath the still-running, unaffected backend --
+    // a regression relative to the merge base, which served this
+    // unconditionally. The actual stale-snapshot-after-reconnect hazard this
+    // guarded against is already closed at the source: disconnectBackend /
+    // cleanup null the snapshot on every teardown (cursorAcpRemoteLauncher.ts),
+    // so a snapshot surviving to this point was never left behind by a
+    // backend that has since gone away.
+    if (acp && acp.availableModels.length > 0) {
         return applyInMemoryCache(snapshotResponse(acp), 'live', null, catalogCaptureFromAcpSnapshot(acp, requestedProfile));
     }
     // Session child writes the on-disk cache; prefer it over this process's

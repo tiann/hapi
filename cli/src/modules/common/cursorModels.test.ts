@@ -2560,6 +2560,42 @@ describe('listCursorModels', () => {
         ])
     })
 
+    test('serves the live ACP snapshot from the actively-connected backend even though the on-disk executable has since been upgraded', async () => {
+        // Dimension the "leftover snapshot" tests above do not vary: there,
+        // the ACP snapshot and the shared disk envelope carry the EXACT same
+        // payload, so passing cannot distinguish "served via the live
+        // acp-snapshot branch" from "served via some other fallback that
+        // happens to agree." Here the snapshot carries a model the disk
+        // envelope / warm cache never saw, so only the live-serve branch can
+        // produce it. The connection itself is never torn down (no
+        // setCursorAcpModelsSnapshot(null)) -- only the on-disk file
+        // changes, simulating an in-place upgrade of an install while the
+        // already-running, already-connected backend process is unaffected.
+        const origin = getResolvedCursorExecutableIdentity()
+        expect(origin).not.toBeNull()
+
+        vi.mocked(isAgentAcpTransportActive).mockReturnValue(true)
+        setCursorAcpModelsSnapshot({
+            availableModels: [{ modelId: 'composer-2.5[fast=false]', name: 'composer-2.5' }],
+            currentModelId: 'composer-2.5[fast=false]',
+            cursorExecutable: origin,
+            capturedAt: Date.now()
+        })
+
+        writeFileSync(
+            cursorAgentIdentityPath(fakeAgent!.path),
+            process.platform === 'win32' ? 'v2-upgraded' : '#!/bin/sh\nexit 0\n# upgraded\n'
+        )
+        if (process.platform !== 'win32') {
+            chmodSync(fakeAgent!.path, 0o755)
+        }
+        expect(getResolvedCursorExecutableIdentity()).not.toEqual(origin)
+
+        const result = await listCursorModels()
+
+        expect(result.currentModelId).toBe('composer-2.5[fast=false]')
+    })
+
     test('does not enrich from a different profile\'s envelope while ACP transport is active', async () => {
         // With no ACP snapshot set, listCursorModelsWhileAcpActive falls
         // through to "session child writes the on-disk cache; prefer it
