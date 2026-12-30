@@ -467,6 +467,8 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
     const cancelExitChecks = (pid: number) => {
       for (const pids of runningExitChecks) pids.delete(pid);
     };
+    const isRunnerChild = (pid: number) =>
+      existingSessionIdByChildPid.has(pid) || pidToTrackedSession.get(pid)?.startedBy === 'runner';
     // PIDs the runner is deliberately killing (archive/stop/switch), consumed
     // once when the exit is observed. Their exit must not be reported to the
     // hub as an unexpected child death: those flows already end the session
@@ -516,12 +518,9 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
 
       // Only one of them still has this PID: this terminal session or the runner's child.
       // If the child is not certainly gone, this report may just have come late.
-      if (sessionMetadata.startedBy === 'terminal' && existingSessionIdByChildPid.has(pid)) {
+      if (sessionMetadata.startedBy === 'terminal' && isRunnerChild(pid)) {
         const child = persistedResumeProcesses.get(pid);
-        const isGone = child
-          ? probeRecoveredProcessGeneration(pid, child, undefined, true) === 'exited'
-          : hasVerifiedExit(`PID-${pid}`);
-        if (!isGone) {
+        if (!child || probeRecoveredProcessGeneration(pid, child, undefined, true) !== 'exited') {
           logger.debug(`[RUNNER RUN] Ignoring report of terminal session ${sessionId}: PID ${pid} may still belong to a child of the runner`);
           return;
         }
@@ -649,7 +648,11 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
           };
           invalidateVerifiedExit(sessionId);
           invalidateVerifiedExit(`PID-${pid}`);
-          if (persistedResumeProcesses.get(pid)?.processStartMarker !== processStartMarker) cancelExitChecks(pid);
+          if (persistedResumeProcesses.get(pid)?.processStartMarker !== processStartMarker) {
+            // The heartbeat does the same when a PID has another start marker.
+            if (existingSessionIdByChildPid.get(pid) !== sessionId) discardStaleProcess(pid);
+            cancelExitChecks(pid);
+          }
           pidToTrackedSession.set(pid, adopted);
           pidToConfirmedSessionId.set(pid, sessionId);
           if (processStartMarker) {
@@ -964,7 +967,7 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
 
         const pid = happyProcess.pid;
         // The PID was free, so an earlier child that still has it here is gone.
-        if (existingSessionIdByChildPid.has(pid)) onChildExited(pid);
+        if (isRunnerChild(pid)) onChildExited(pid);
         cancelExitChecks(pid);
 
         // The OS process now exists, so this is the point where a new generation
@@ -1668,6 +1671,8 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
           pidToRequestedSessionId.delete(pid);
           pidToConfirmedSessionId.delete(pid);
           if (persistedResumeProcesses.delete(pid)) persistResumeProcesses();
+          // A child of an earlier runner sends no exit event that would do this.
+          if (!session.childProcess) releaseRecoveredSpawnDedupe(pid, existingSessionIdByChildPid, spawnSession);
           logger.debug(`[RUNNER RUN] Removed terminated session ${sessionId} from tracking`);
           return await finishWithOrphanSweep('stopped');
         }

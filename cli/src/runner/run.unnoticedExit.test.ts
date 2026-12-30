@@ -74,7 +74,7 @@ const HEARTBEAT_MS = 3_600_000
 const OLD_PIDS = {
     gone: 5001, twice: 5002, reused: 5003, handedOver: 5004, alive: 5005,
     windows: 5006, failing: 5007, overtaken: 5008, pruned: 5009, samePid: 5010, toTerminal: 5011, lateReport: 5012,
-    stopped: 5013, shared: 5014, opening: 5015, replaced: 5016,
+    stopped: 5013, shared: 5014, opening: 5015, replaced: 5016, remarked: 5017, archived: 5018,
 }
 type SessionId = keyof typeof OLD_PIDS
 
@@ -201,6 +201,13 @@ describe('process of an earlier runner that ends without an exit event', () => {
         expect(mocks.reportChildExit).not.toHaveBeenCalled()
     })
 
+    it('still lists all sessions of a process that was started in a terminal', async () => {
+        const pid = 7003
+        report('first', pid, 'terminal', { capabilities: { concurrentClients: true } })
+        report('second', pid, 'terminal', { capabilities: { concurrentClients: true } })
+        expect(handlers.getChildren().filter(child => child.pid === pid).map(child => child.happySessionId)).toEqual(['first', 'second'])
+    })
+
     it('takes a failed query on Windows as no proof', async () => {
         mocks.isWindows.mockReturnValue(true)
         mocks.windowsTable.mockResolvedValue(null)
@@ -295,6 +302,24 @@ describe('process of an earlier runner that ends without an exit event', () => {
         expect(mocks.spawnHappyCLI).toHaveBeenCalledTimes(1)
     })
 
+    it('starts a new process for a session that is only known from its own report when a new one has the PID', async () => {
+        const pid = 7002
+        report('reported before', pid, 'runner', { hostStartMarker: 'generation' })
+        await heartbeat()
+        mocks.startMarker.mockImplementation(other => other === pid ? 'another generation' : 'generation')
+        mocks.spawnHappyCLI.mockImplementationOnce(() => {
+            setImmediate(() => report('without an ID', pid, 'runner'))
+            return createChild(pid)
+        })
+        await expect(handlers.spawnSession({ directory: home })).resolves.toEqual({ type: 'success', sessionId: 'without an ID' })
+        expect(mocks.reportChildExit).toHaveBeenCalledExactlyOnceWith({ sid: 'reported before', pid, processStartMarker: 'generation' })
+
+        await start('reported before')
+        expect(mocks.spawnHappyCLI).toHaveBeenCalledTimes(2)
+        await heartbeat()
+        expect(handlers.getChildren()).toContainEqual(expect.objectContaining({ happySessionId: 'without an ID', pid }))
+    })
+
     it('starts a new process when the old one opens another session and ends while a request waits for Windows', async () => {
         const query = Promise.withResolvers<WindowsProcessTable>()
         mocks.isWindows.mockReturnValue(true)
@@ -308,7 +333,7 @@ describe('process of an earlier runner that ends without an exit event', () => {
         expect(mocks.reportChildExit.mock.calls.map(([notice]) => notice.sid).sort()).toEqual(['opened during the query', 'opening'])
     })
 
-    it('leaves a session alone that reports itself from a new process with the PID while a request waits for Windows', async () => {
+    it('starts a new process when a session reports itself from another one with the PID while a request waits for Windows', async () => {
         const query = Promise.withResolvers<WindowsProcessTable>()
         mocks.isWindows.mockReturnValue(true)
         mocks.windowsTable.mockReturnValueOnce(query.promise)
@@ -316,10 +341,18 @@ describe('process of an earlier runner that ends without an exit event', () => {
         mocks.startMarker.mockReturnValue('another generation')
         report('newcomer', OLD_PIDS.replaced, 'runner', { hostStartMarker: 'another generation' })
         query.resolve(new Map())
-        await request
 
+        await expect(request).resolves.toEqual({ type: 'success', sessionId: 'replaced' })
+        expect(mocks.spawnHappyCLI).toHaveBeenCalledTimes(1)
+        expect(mocks.reportChildExit).not.toHaveBeenCalled()
         expect(handlers.getChildren()).toContainEqual(expect.objectContaining({ happySessionId: 'newcomer', pid: OLD_PIDS.replaced }))
-        expect(mocks.reportChildExit).not.toHaveBeenCalledWith(expect.objectContaining({ sid: 'newcomer' }))
+    })
+
+    it('starts no second process for a session that reports itself with another start marker', async () => {
+        mocks.startMarker.mockReturnValue('another generation')
+        report('remarked', OLD_PIDS.remarked, 'runner', { hostStartMarker: 'another generation' })
+        await expect(start('remarked')).resolves.toEqual({ type: 'success', sessionId: 'remarked' })
+        expect(mocks.spawnHappyCLI).not.toHaveBeenCalled()
     })
 
     it('leaves a new process alone that got the PID while the heartbeat waited for Windows', async () => {
@@ -377,6 +410,15 @@ describe('process of an earlier runner that ends without an exit event', () => {
         expect(mocks.spawnHappyCLI).toHaveBeenCalledTimes(1)
     })
 
+    it('starts a new process after the runner has stopped the old one, although its PID is in use again', async () => {
+        report('archived', OLD_PIDS.archived, 'runner', { hostStartMarker: 'generation' })
+        mocks.killTree.mockResolvedValue(true)
+        await expect(handlers.stopSession('archived')).resolves.toBe('stopped')
+        await start('archived')
+        expect(mocks.spawnHappyCLI).toHaveBeenCalledTimes(1)
+        expect(mocks.reportChildExit).not.toHaveBeenCalled()
+    })
+
     it('ignores late reports of a terminal session that had the PID before the new process', async () => {
         endProcessOf('lateReport')
         mocks.startMarker.mockReturnValue(null)
@@ -392,5 +434,15 @@ describe('process of an earlier runner that ends without an exit event', () => {
         await start('lateReport')
         expect(mocks.spawnHappyCLI).toHaveBeenCalledTimes(1)
         expect(mocks.reportChildExit).toHaveBeenCalledTimes(1) // The old process.
+    })
+
+    it('ignores the late report of a terminal session for a new process without an ID', async () => {
+        const child = createChild()
+        mocks.spawnHappyCLI.mockReturnValue(child)
+        const request = handlers.spawnSession({ directory: home })
+        await vi.waitFor(() => expect(mocks.spawnHappyCLI).toHaveBeenCalled())
+        report('terminal', child.pid, 'terminal')
+        report('new', child.pid, 'runner')
+        await expect(request).resolves.toEqual({ type: 'success', sessionId: 'new' })
     })
 })
