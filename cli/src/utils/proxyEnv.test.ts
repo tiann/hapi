@@ -27,19 +27,27 @@ describe('ensureLoopbackProxyBypass', () => {
         expect(env.NO_PROXY).toBe('example.com,localhost,127.0.0.1,::1');
     });
 
-    it('mirrors a wildcard into both spellings', () => {
+    it('leaves a wildcard NO_PROXY untouched when no lowercase list exists', () => {
         const env: NodeJS.ProcessEnv = { NO_PROXY: '*' };
         ensureLoopbackProxyBypass(env);
         expect(env.NO_PROXY).toBe('*');
-        expect(env.no_proxy).toBe('*');
+        expect(env.no_proxy).toBeUndefined();
     });
 
-    it('does not let a stale lowercase list outlive an uppercase wildcard', () => {
-        // The transport prefers no_proxy when both are set, so a wildcard in
-        // NO_PROXY alone would leave loopback routed through the proxy.
-        const env: NodeJS.ProcessEnv = { NO_PROXY: '*', no_proxy: 'example.com' };
+    it('adds loopback to the lowercase list instead of widening it to every host', () => {
+        // The transport reads no_proxy when both are set, so the uppercase
+        // wildcard alone would leave loopback proxied; making the lowercase
+        // value '*' would route remote hubs around a proxy they need.
+        const env: NodeJS.ProcessEnv = { NO_PROXY: '*', no_proxy: 'internal.example' };
         ensureLoopbackProxyBypass(env);
         expect(env.NO_PROXY).toBe('*');
+        expect(env.no_proxy).toBe('internal.example,localhost,127.0.0.1,::1');
+    });
+
+    it('keeps a lowercase wildcard as it is', () => {
+        const env: NodeJS.ProcessEnv = { NO_PROXY: 'internal.example', no_proxy: '*' };
+        ensureLoopbackProxyBypass(env);
+        expect(env.NO_PROXY).toBe('internal.example');
         expect(env.no_proxy).toBe('*');
     });
 

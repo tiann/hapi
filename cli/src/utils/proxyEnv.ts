@@ -19,10 +19,40 @@
 const LOOPBACK_HOSTS = ['localhost', '127.0.0.1', '::1'];
 
 export function ensureLoopbackProxyBypass(env: NodeJS.ProcessEnv = process.env): void {
+    const upper = env.NO_PROXY ?? '';
+    const lower = env.no_proxy ?? '';
+    const hasWildcard = (value: string): boolean =>
+        value.split(',').some((entry) => entry.trim() === '*');
+
+    // The transport prefers the lowercase value when both are set.
+    if (hasWildcard(lower)) {
+        return;
+    }
+    if (hasWildcard(upper)) {
+        // Keep the uppercase wildcard, and give the value the transport
+        // actually reads the loopback entries: that keeps loopback off the
+        // proxy without widening the bypass to every remote host.
+        if (!lower.trim()) {
+            return;
+        }
+        const entries = lower
+            .split(',')
+            .map((entry) => entry.trim())
+            .filter((entry) => entry.length > 0);
+        const present = new Set(entries.map((entry) => entry.toLowerCase()));
+        for (const host of LOOPBACK_HOSTS) {
+            if (!present.has(host)) {
+                entries.push(host);
+            }
+        }
+        env.no_proxy = entries.join(',');
+        return;
+    }
+
     // Read both spellings: the transport prefers the lowercase one when both
     // are set, so merging them keeps a bypass entry from the other spelling.
     const entries: string[] = [];
-    for (const raw of [env.NO_PROXY, env.no_proxy]) {
+    for (const raw of [upper, lower]) {
         if (!raw) continue;
         for (const entry of raw.split(',')) {
             const trimmed = entry.trim();
@@ -31,15 +61,6 @@ export function ensureLoopbackProxyBypass(env: NodeJS.ProcessEnv = process.env):
     }
 
     const present = new Set(entries.map((entry) => entry.toLowerCase()));
-    if (present.has('*')) {
-        // Mirror the wildcard into both spellings. Leaving the other value as
-        // it was would let the lowercase-preferring transport route loopback
-        // through the proxy.
-        env.NO_PROXY = '*';
-        env.no_proxy = '*';
-        return;
-    }
-
     for (const host of LOOPBACK_HOSTS) {
         if (!present.has(host)) {
             entries.push(host);
