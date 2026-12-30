@@ -226,6 +226,64 @@ describe('listCursorModels machine RPC handler', () => {
         }
     });
 
+    it('falls back to the registered workingDirectory when the client-supplied cwd does not exist yet', async () => {
+        // Dimension distinct from the policy-rejection test below: this cwd
+        // PASSES containment (isWithinBrowseRoots true) but hasn't been
+        // created on disk yet -- New Session allows picking a directory
+        // that will be created at launch. resolveForCheck tolerates this
+        // (walks up to the nearest existing ancestor, joins the missing
+        // tail back on), which is correct for classifying containment but
+        // wrong for trusting as a probe cwd: Cursor's own ACP process
+        // cannot start in a directory that doesn't exist, leaving the
+        // picker empty on a cold machine.
+        mkdirSync(join(testHome, 'locks', 'agent-acp-active'), { recursive: true });
+        writeFileSync(join(testHome, 'locks', 'agent-acp-active', 'pid'), String(process.pid));
+
+        const notYetCreatedWorkspace = join(testHome, 'not-yet-created-workspace');
+        mkdirSync(join(testHome, 'cursor-home'), { recursive: true });
+
+        const previousConfigDir = process.env.CURSOR_CONFIG_DIR;
+        const previousPath = process.env.PATH;
+        process.env.CURSOR_CONFIG_DIR = 'cursor-home';
+        process.env.PATH = '';
+        try {
+            const workingDirProfile = getCursorCatalogProfileDir({ cwd: testHome });
+            writeSharedCursorModelsCache({
+                success: true,
+                availableModels: [{ modelId: 'workingdir-sentinel[fast=true]', name: 'sentinel' }],
+                currentModelId: 'workingdir-sentinel[fast=true]'
+            }, {
+                capture: { capturedAt: Date.now(), cursorExecutable: null, cursorProfile: workingDirProfile }
+            });
+
+            const policyRpc = new RpcHandlerManager({ scopePrefix: 'machine-missing-dir-test' });
+            registerCursorModelHandlers(policyRpc, testHome, {
+                resolveForCheck: async (path) => path,
+                isWithinBrowseRoots: () => true
+            });
+            const raw = await policyRpc.handleRequest({
+                method: `machine-missing-dir-test:${RPC_METHODS.ListCursorModels}`,
+                params: JSON.stringify({ cwd: notYetCreatedWorkspace })
+            });
+            const result = JSON.parse(raw) as {
+                success: boolean;
+                availableModels?: Array<{ modelId: string }>;
+                currentModelId?: string | null;
+            };
+
+            expect(result).toEqual({
+                success: true,
+                availableModels: [{ modelId: 'workingdir-sentinel[fast=true]', name: 'sentinel' }],
+                currentModelId: 'workingdir-sentinel[fast=true]'
+            });
+        } finally {
+            if (previousConfigDir === undefined) delete process.env.CURSOR_CONFIG_DIR;
+            else process.env.CURSOR_CONFIG_DIR = previousConfigDir;
+            if (previousPath === undefined) delete process.env.PATH;
+            else process.env.PATH = previousPath;
+        }
+    });
+
     it('falls back to the registered workingDirectory when the client-supplied cwd fails the workspace policy', async () => {
         // The counterpart check: a cwd the policy rejects (outside the
         // machine's configured workspace roots) must NOT be trusted --

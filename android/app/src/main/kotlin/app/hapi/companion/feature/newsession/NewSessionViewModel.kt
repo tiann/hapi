@@ -355,6 +355,8 @@ class NewSessionViewModel(
     private var agyKey: String? = null
     private var cursorJob: Job? = null
     private var cursorKey: String? = null
+    private var cursorMachineId: String? = null
+    private var cursorFetchedCwd: String? = null
     private var opencodeModelsJob: Job? = null
     private var opencodeModelsKey: String? = null
     private var opencodeVariantsJob: Job? = null
@@ -1159,15 +1161,21 @@ class NewSessionViewModel(
         val cwdGateOpen = cwd.isNotEmpty() && cwdExists == true
 
         // Unlike opencode/grok/kimi below, cursor is NOT gated on
-        // cwdGateOpen: the machine RPC's cwd is optional and falls back to
-        // the runner's own directory when empty, so a not-yet-typed or
-        // not-yet-existing directory must still fetch something rather than
-        // sit Idle (merge-base behavior, preserved).
+        // cwdGateOpen for whether to fetch at all: the machine RPC's cwd is
+        // optional and falls back to the runner's own directory when empty,
+        // so a not-yet-typed or not-yet-existing directory must still fetch
+        // something rather than sit Idle (merge-base behavior, preserved).
+        // cwdGateOpen is still used inside refreshCursorModels to decide
+        // WHAT KEY to fetch under, so a later switch to a different
+        // confirmed workspace (relative CURSOR_CONFIG_DIR) re-fetches that
+        // workspace's own catalog.
         if (agent == "cursor" && machineId != null) {
-            refreshCursorModels(machineId, cwd)
+            refreshCursorModels(machineId, cwd, cwdGateOpen)
         } else {
             cursorJob?.cancel()
             cursorKey = null
+            cursorMachineId = null
+            cursorFetchedCwd = null
             flavorCatalogs.update { it.copy(cursor = Load.Idle) }
         }
 
@@ -1314,21 +1322,37 @@ class NewSessionViewModel(
         }
     }
 
-    private fun refreshCursorModels(machineId: String, cwd: String) {
-        // Deliberately NOT keyed on cwd like the sibling ForCwd flavors below:
-        // unlike Grok/Opencode/Kimi, Cursor's catalog does not need a fresh
-        // probe for every directory edit, and re-keying on every keystroke
-        // would reset an already-loaded catalog (and any pending variant
-        // selection) to Loading mid-interaction. cwd is still passed through
-        // to the request -- using whatever directory is already known at the
-        // moment this machine's cursor catalog is first fetched (e.g. a
-        // restored draft's remembered directory) lets the server resolve the
-        // selected workspace's profile when it can, without forcing a reload
-        // on every later directory change.
-        if (cursorKey == machineId && flavorCatalogs.value.cursor !is Load.Idle) return
-        cursorKey = machineId
+    private fun refreshCursorModels(machineId: String, cwd: String, cwdGateOpen: Boolean) {
+        // Nothing has actually changed since the last request for this
+        // machine -- in particular, a directory becoming confirmed to exist
+        // a moment after an earlier ungated fetch already used that exact
+        // same value is not a workspace change, and must not refetch.
+        if (cursorMachineId == machineId && cursorFetchedCwd == cwd) return
+        val isFirstFetchForMachine = cursorMachineId != machineId
+        // Keyed on machine+workspace once the workspace is confirmed to
+        // exist (the same debounce opencode/grok/kimi use below), so a
+        // later switch to a DIFFERENT confirmed workspace (relative
+        // CURSOR_CONFIG_DIR can differ per directory) re-fetches that
+        // workspace's own catalog. Before a workspace is confirmed, typing
+        // in the field must not retrigger a fetch on every keystroke --
+        // except the very first fetch for a machine, which must still
+        // produce something from the runner's own ambient profile rather
+        // than sit Idle (merge-base behavior, preserved).
+        if (!isFirstFetchForMachine && !cwdGateOpen) return
+
+        val hadCatalog = flavorCatalogs.value.cursor is Load.Ready
+        cursorMachineId = machineId
+        cursorFetchedCwd = cwd
+        val key = "$machineId|$cwd"
+        cursorKey = key
         cursorJob?.cancel()
-        flavorCatalogs.update { it.copy(cursor = Load.Loading) }
+        // A re-key away from an already-Ready catalog (a workspace switch,
+        // not the first load) keeps showing the previous catalog -- and the
+        // user's current selection -- until the new workspace's response
+        // arrives, rather than resetting to Loading mid-interaction.
+        if (!hadCatalog) {
+            flavorCatalogs.update { it.copy(cursor = Load.Loading) }
+        }
         cursorJob = scope.launch {
             val state = try {
                 val response = gateway.cursorModels(machineId, cwd.ifEmpty { null })
@@ -1342,7 +1366,7 @@ class NewSessionViewModel(
             } catch (error: Exception) {
                 Load.Failed(error.message ?: strings.cursorLoadFailed)
             }
-            if (cursorKey != machineId) return@launch
+            if (cursorKey != key) return@launch
             flavorCatalogs.update { it.copy(cursor = state) }
             if (state is Load.Ready) reconcileCursorSelections()
         }

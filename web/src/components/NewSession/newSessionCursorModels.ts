@@ -22,6 +22,22 @@ export function shouldShowCursorModelsUnavailable(args: {
         && pickCursorModelsForPicker(args.availableModels).length === 0
 }
 
+/**
+ * A totally empty response is ambiguous between "this workspace genuinely
+ * has no models" and "discovery is still blocked by a busy probe for a
+ * different profile" (KNOWN GAP, tiann/hapi#3226,
+ * cli/src/modules/common/cursorModels.ts) -- the two are indistinguishable
+ * in shape. Defer model/variant reconciliation rather than clearing an
+ * explicit pick (e.g. a parameterized wire id the empty catalog no longer
+ * recognizes) on a result that might just be blocked.
+ */
+export function shouldDeferCursorModelReconciliation(
+    availableModels: readonly CursorModelSummary[],
+    cliModelSkus?: readonly CursorModelSummary[]
+): boolean {
+    return availableModels.length === 0 && (cliModelSkus?.length ?? 0) === 0
+}
+
 export function buildNewSessionCursorModelCatalog(
     availableModels: readonly CursorModelSummary[],
     currentModel: string,

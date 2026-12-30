@@ -1857,16 +1857,15 @@ class NewSessionViewModelTest {
     }
 
     @Test
-    fun `cursor model fetch sends the already-known directory but does not re-key on a later edit`() = runTest {
+    fun `cursor model fetch does not re-key on an unconfirmed directory edit`() = runTest {
         // Dimension: distinct from the machine-switch test above, which
-        // varies machineId. This varies cwd instead -- the server needs a
-        // workspace hint when one is already known (e.g. a restored draft's
-        // directory present before the user even picks Cursor as the
-        // agent), but re-fetching on every later keystroke would reset an
-        // already-loaded catalog (and any pending model/variant selection)
-        // back to Loading mid-interaction, which the dual-picker defer test
-        // above depends on NOT happening.
-        val gateway = FakeGateway()
+        // varies machineId. This varies cwd instead -- typing in the
+        // directory field before it is confirmed to exist must not
+        // refetch on every keystroke, which would reset an already-loaded
+        // catalog (and any pending model/variant selection) back to
+        // Loading mid-interaction, as the dual-picker defer test above
+        // depends on NOT happening.
+        val gateway = FakeGateway().apply { existsAnswer = { false } }
         val vm = buildViewModel(gateway, FakeMachineStore(listOf(machine("m1"))), FakePrefs())
         advanceUntilIdle()
         vm.setDirectory("/workspace/a")
@@ -1879,6 +1878,51 @@ class NewSessionViewModelTest {
         advanceUntilIdle()
 
         assertEquals(listOf<Pair<String, String?>>("m1" to "/workspace/a"), gateway.cursorCalls)
+    }
+
+    @Test
+    fun `cursor model fetch re-keys once a different workspace is confirmed to exist`() = runTest {
+        // With a relative CURSOR_CONFIG_DIR, a different confirmed
+        // workspace can have a different Cursor profile -- switching to it
+        // must re-fetch rather than silently keeping the first catalog
+        // (tiann/hapi#1753 review). The catalog shown (and any current
+        // selection) is preserved until the new workspace's response
+        // arrives, instead of resetting to Loading mid-interaction.
+        val gateway = FakeGateway().apply {
+            cursorResults = mutableListOf(
+                CursorModelsResponse(
+                    success = true,
+                    availableModels = listOf(CursorModelSummary(modelId = "alpha-2", name = null)),
+                    cliModelSkus = emptyList(),
+                ),
+                CursorModelsResponse(
+                    success = true,
+                    availableModels = listOf(CursorModelSummary(modelId = "beta-1", name = null)),
+                    cliModelSkus = emptyList(),
+                ),
+            )
+        }
+        val vm = buildViewModel(gateway, FakeMachineStore(listOf(machine("m1"))), FakePrefs())
+        advanceUntilIdle()
+        vm.setDirectory("/workspace/a")
+        vm.setAgent("cursor")
+        advanceUntilIdle()
+
+        val first = vm.uiState.value.cursor
+        assertTrue(first is CursorUi.Ready)
+        assertEquals(listOf("auto", "alpha-2"), first.modelOptions.map { it.value })
+        vm.setModel("alpha-2")
+        runCurrent()
+
+        vm.setDirectory("/workspace/b")
+        advanceUntilIdle()
+
+        assertTrue(gateway.cursorCalls.any { it == "m1" to "/workspace/b" })
+        val second = vm.uiState.value.cursor
+        assertTrue(second is CursorUi.Ready)
+        assertEquals(listOf("auto", "beta-1"), second.modelOptions.map { it.value })
+        // alpha-2 no longer exists in workspace b's catalog -> reconciled to auto.
+        assertEquals("auto", vm.uiState.value.form.model)
     }
 
     @Test

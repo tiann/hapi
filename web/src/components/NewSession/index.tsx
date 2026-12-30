@@ -38,6 +38,7 @@ import {
     resolveNewSessionCursorBaseSelectValue,
     resolveNewSessionCursorEffortSelectValue,
     resolveWireIdForBaseChange,
+    shouldDeferCursorModelReconciliation,
     shouldShowCursorModelsUnavailable
 } from './newSessionCursorModels'
 import { buildCursorEffortPickerOptions, resolveCursorVariantOptions } from '@/lib/cursorModelOptions'
@@ -597,6 +598,7 @@ export function NewSession(props: {
             agent !== 'cursor'
             || cursorModelsState.isLoading
             || cursorModelsState.error
+            || shouldDeferCursorModelReconciliation(cursorModelsState.availableModels, cursorModelsState.cliModelSkus)
         ) {
             return
         }
@@ -614,6 +616,8 @@ export function NewSession(props: {
     }, [
         agent,
         availableCursorCatalog,
+        cursorModelsState.availableModels,
+        cursorModelsState.cliModelSkus,
         cursorModelsState.error,
         cursorModelsState.isLoading,
         cursorSelectedBase,
