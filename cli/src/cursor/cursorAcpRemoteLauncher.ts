@@ -333,18 +333,25 @@ class CursorAcpRemoteLauncher extends RemoteLauncherBase {
                 this.messageBuffer.addMessage(`[MODEL:${spawnModel}]`, 'system');
             }
 
-            // cwd: session.path keeps this in agreement with the
-            // capture line above -- covered directly by the
-            // 'launchedCatalogCapture is session.path-aware' spy test in
-            // cursorAcpRemoteLauncher.test.ts (this call site specifically).
-            captureCursorCatalogOriginIdentity({ cwd: session.path });
-            this.launchedCatalogCapture = snapshotLiveCatalogCapture({ cwd: session.path });
+            // Captured inside onBeforeSpawn, not here: AcpStdioTransport.create
+            // can block an arbitrary time on the agent-cli spawn lease before
+            // the real spawn happens, and the on-disk executable can be
+            // upgraded during that wait -- capturing here would stamp the
+            // pre-wait identity on a process that is actually post-upgrade.
+            // cwd: session.path keeps this in agreement with the capture --
+            // covered directly by the 'launchedCatalogCapture is
+            // session.path-aware' spy test in cursorAcpRemoteLauncher.test.ts
+            // (this call site specifically).
             backend = createCursorAcpBackend({
                 cwd: session.path,
                 model: spawnModel,
                 autoReview,
                 worktree: session.cursorWorktree,
-                addDirs: session.cursorAddDirs
+                addDirs: session.cursorAddDirs,
+                onBeforeSpawn: () => {
+                    captureCursorCatalogOriginIdentity({ cwd: session.path });
+                    this.launchedCatalogCapture = snapshotLiveCatalogCapture({ cwd: session.path });
+                }
             });
             this.backend = backend;
             registerAcpSessionTitleSync(backend, session.client, titleSync);
@@ -455,16 +462,19 @@ class CursorAcpRemoteLauncher extends RemoteLauncherBase {
                         await this.disconnectBackend(backend);
                         if (this.shouldExit) return;
                         // Mechanical mirror of the initial-connect site
-                        // above (same cwd argument on both calls); proven
-                        // there via a spy test, not re-asserted per call site.
-                        captureCursorCatalogOriginIdentity({ cwd: session.path });
-                        this.launchedCatalogCapture = snapshotLiveCatalogCapture({ cwd: session.path });
+                        // above (same cwd argument, same onBeforeSpawn
+                        // timing); proven there via a spy test, not
+                        // re-asserted per call site.
                         backend = createCursorAcpBackend({
                             cwd: session.path,
                             model: spawnModel,
                             autoReview,
                             worktree: session.cursorWorktree,
-                            addDirs: session.cursorAddDirs
+                            addDirs: session.cursorAddDirs,
+                            onBeforeSpawn: () => {
+                                captureCursorCatalogOriginIdentity({ cwd: session.path });
+                                this.launchedCatalogCapture = snapshotLiveCatalogCapture({ cwd: session.path });
+                            }
                         });
                         this.backend = backend;
                         registerAcpSessionTitleSync(backend, session.client, titleSync);
@@ -518,16 +528,19 @@ class CursorAcpRemoteLauncher extends RemoteLauncherBase {
                         await this.disconnectBackend(backend);
                         if (this.shouldExit) return;
                         // Mechanical mirror of the initial-connect site
-                        // above (same cwd argument on both calls); proven
-                        // there via a spy test, not re-asserted per call site.
-                        captureCursorCatalogOriginIdentity({ cwd: session.path });
-                        this.launchedCatalogCapture = snapshotLiveCatalogCapture({ cwd: session.path });
+                        // above (same cwd argument, same onBeforeSpawn
+                        // timing); proven there via a spy test, not
+                        // re-asserted per call site.
                         backend = createCursorAcpBackend({
                             cwd: session.path,
                             model: spawnModel,
                             autoReview,
                             worktree: session.cursorWorktree,
-                            addDirs: session.cursorAddDirs
+                            addDirs: session.cursorAddDirs,
+                            onBeforeSpawn: () => {
+                                captureCursorCatalogOriginIdentity({ cwd: session.path });
+                                this.launchedCatalogCapture = snapshotLiveCatalogCapture({ cwd: session.path });
+                            }
                         });
                         this.backend = backend;
                         registerAcpSessionTitleSync(backend, session.client, titleSync);
@@ -2616,16 +2629,18 @@ class CursorAcpRemoteLauncher extends RemoteLauncherBase {
     }): Promise<void> {
         const session = this.session;
         // Mechanical mirror of the initial-connect site in connectBackend
-        // (same cwd argument on both calls); proven there via a spy test,
-        // not re-asserted per call site.
-        captureCursorCatalogOriginIdentity({ cwd: session.path });
-        this.launchedCatalogCapture = snapshotLiveCatalogCapture({ cwd: session.path });
+        // (same cwd argument, same onBeforeSpawn timing); proven there via a
+        // spy test, not re-asserted per call site.
         const backend = createCursorAcpBackend({
             cwd: session.path,
             model: args.spawnModel,
             autoReview: args.autoReview,
             worktree: session.cursorWorktree,
-            addDirs: session.cursorAddDirs
+            addDirs: session.cursorAddDirs,
+            onBeforeSpawn: () => {
+                captureCursorCatalogOriginIdentity({ cwd: session.path });
+                this.launchedCatalogCapture = snapshotLiveCatalogCapture({ cwd: session.path });
+            }
         });
         this.replacementBackend = backend;
         try {

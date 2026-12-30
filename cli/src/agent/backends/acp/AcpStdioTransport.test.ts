@@ -45,6 +45,22 @@ vi.mock('@/utils/process', () => ({
     killProcessByChildProcess: vi.fn(async () => undefined)
 }));
 
+const leaseState = vi.hoisted(() => ({
+    /** When set, overrides the real (fast, uncontended) lease acquire with a
+     * caller-controlled promise, so a test can hold the lease wait open to
+     * assert onBeforeSpawn only fires after it resolves. */
+    acquireOverride: null as (() => Promise<void>) | null
+}));
+
+vi.mock('@hapi/protocol/agentCliSpawnLease', async (importOriginal) => {
+    const actual = await importOriginal<typeof import('@hapi/protocol/agentCliSpawnLease')>();
+    return {
+        ...actual,
+        acquireAgentCliSpawnLease: (...args: Parameters<typeof actual.acquireAgentCliSpawnLease>) =>
+            leaseState.acquireOverride ? leaseState.acquireOverride() : actual.acquireAgentCliSpawnLease(...args)
+    };
+});
+
 const spawnMock = vi.hoisted(() => vi.fn(() => {
         spawnState.spawnCallOrder.push('spawn');
         spawnState.exitHandlers = [];
@@ -182,6 +198,7 @@ describe('AcpStdioTransport agent CLI guard', () => {
         spawnState.stdinEnd.mockClear();
         spawnState.kill.mockClear();
         vi.mocked(killProcessByChildProcess).mockClear();
+        leaseState.acquireOverride = null;
         spawnState.exitCode = null;
         spawnState.pid = 424242;
         spawnState.spawnCallOrder = [];
@@ -257,6 +274,52 @@ describe('AcpStdioTransport agent CLI guard', () => {
         expect(guard.register).toHaveBeenCalledTimes(1);
         await transport.close();
         expect(guard.unregister).toHaveBeenCalledTimes(1);
+    });
+
+    test('fires onBeforeSpawn only after a held spawn lease resolves, not before', async () => {
+        // Dimension: the caller's identity capture (passed as onBeforeSpawn)
+        // must reflect whatever is true AFTER the lease wait, not before it
+        // -- a queued launch that starts only once another process releases
+        // the lease could otherwise stamp a pre-wait capture onto a process
+        // that is actually the post-wait (potentially upgraded) executable.
+        // A lease that resolves instantly (the default in every other test
+        // here) cannot distinguish "called after the wait" from "called
+        // before create() even runs" -- both look identical when there is no
+        // wait to hold open. Held via a controllable deferred so the test
+        // asserts the call has NOT happened while the lease is still
+        // pending, not merely that it eventually happens.
+        let releaseLease: (() => void) | undefined;
+        const leaseHeld = new Promise<void>((resolve) => {
+            releaseLease = resolve;
+        });
+        leaseState.acquireOverride = () => leaseHeld;
+
+        const onBeforeSpawn = vi.fn();
+        const createPromise = AcpStdioTransport.create({
+            command: 'agent',
+            args: ['acp'],
+            onBeforeSpawn
+        });
+
+        await Promise.resolve();
+        await Promise.resolve();
+        expect(onBeforeSpawn).not.toHaveBeenCalled();
+        expect(spawnState.spawnCallOrder).not.toContain('spawn');
+
+        releaseLease?.();
+        await createPromise;
+
+        expect(onBeforeSpawn).toHaveBeenCalledTimes(1);
+        expect(spawnState.spawnCallOrder).toContain('spawn');
+    });
+
+    test('fires onBeforeSpawn before spawn on the unguarded (non-Cursor) path too', async () => {
+        const onBeforeSpawn = vi.fn(() => {
+            expect(spawnState.spawnCallOrder).not.toContain('spawn');
+        });
+        await AcpStdioTransport.create({ command: 'gemini', args: [], onBeforeSpawn });
+        expect(onBeforeSpawn).toHaveBeenCalledTimes(1);
+        expect(spawnState.spawnCallOrder).toContain('spawn');
     });
 
     test('does not register the Cursor ACP guard for Grok resolving to a bare-agent alias', async () => {

@@ -27,6 +27,14 @@ export type CursorAcpBackendOptions = {
     worktree?: boolean | string;
     /** Extra workspace roots (`--add-dir`, repeatable). */
     addDirs?: readonly string[];
+    /**
+     * Invoked immediately before the actual process spawn (after any
+     * agent-cli spawn lease wait). The caller should capture the catalog
+     * origin identity here, not before calling this factory -- the lease
+     * wait can block while another launch holds it, and the on-disk
+     * executable can be upgraded during that wait.
+     */
+    onBeforeSpawn?: () => void;
 };
 
 export const isSafeCursorWorktreeName = (name: string): boolean => SAFE_WORKTREE_NAME.test(name);
@@ -104,15 +112,15 @@ export function createCursorAcpBackend(opts: CursorAcpBackendOptions): AcpSdkBac
         args: buildCursorAcpArgs(opts),
         env: cursorSpawnEnv(command, {
             ...env,
-            // Cursor reads CURSOR_CONFIG_DIR, not the HAPI alias. Every call
-            // site does captureCursorCatalogOriginIdentity({ cwd: opts.cwd })
-            // (session.path) immediately before constructing this backend --
-            // that resolves profile via getCursorCatalogProfileDir({ cwd })
-            // directly, so the backend must match it exactly here, not this
-            // process's own getInvokedCwd() (a DIFFERENT session's basis
-            // when opts.cwd belongs to a remote session). Using
-            // getInvokedCwd() would connect under one profile while the
-            // launcher's own origin capture believes it is a different one.
+            // Cursor reads CURSOR_CONFIG_DIR, not the HAPI alias. The
+            // onBeforeSpawn callback's own capture (fired right before the
+            // actual spawn, see AcpStdioTransport.create) resolves profile
+            // via getCursorCatalogProfileDir({ cwd: opts.cwd }) directly, so
+            // the backend must match it exactly here, not this process's own
+            // getInvokedCwd() (a DIFFERENT session's basis when opts.cwd
+            // belongs to a remote session). Using getInvokedCwd() would
+            // connect under one profile while the launcher's own capture
+            // believes it is a different one.
             CURSOR_CONFIG_DIR: getCursorCatalogProfileDir({ cwd: opts.cwd }),
         }),
         flavor: 'cursor',
@@ -123,6 +131,7 @@ export function createCursorAcpBackend(opts: CursorAcpBackendOptions): AcpSdkBac
         // via absolutizeEnvPath, cwd search disable via cursorSpawnEnv's
         // NoDefaultCurrentDirectoryInExePath on Windows), not by moving cwd.
         spawnCwd: opts.cwd,
+        onBeforeSpawn: opts.onBeforeSpawn,
     });
 }
 

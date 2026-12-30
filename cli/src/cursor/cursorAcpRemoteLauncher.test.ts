@@ -125,7 +125,7 @@ vi.mock('./cursorLegacyRemoteLauncher', () => ({
 
 vi.mock('./utils/cursorAcpBackend', () => ({
     CURSOR_ACP_REQUIRED_MESSAGE: 'Cursor ACP mode is required for new Cursor remote sessions.',
-    createCursorAcpBackend: vi.fn((opts?: { model?: string | null; autoReview?: boolean }) => {
+    createCursorAcpBackend: vi.fn((opts?: { model?: string | null; autoReview?: boolean; onBeforeSpawn?: () => void }) => {
         const args = ['acp'];
         const model = opts?.model?.trim();
         const spawn = !model
@@ -141,6 +141,11 @@ vi.mock('./utils/cursorAcpBackend', () => ({
         harness.backendArgs = { command: 'agent', args };
         return {
             initialize: vi.fn(async () => {
+                // Real AcpStdioTransport.create() invokes onBeforeSpawn right
+                // before the actual spawn, inside backend.initialize() -- this
+                // mock fires it at the same point so tests asserting capture
+                // timing see the same ordering as production.
+                opts?.onBeforeSpawn?.();
                 harness.initializeAttempts += 1;
                 if (harness.emitStderrOnInitialize && harness.stderrErrorHandler) {
                     harness.stderrErrorHandler(harness.emitStderrOnInitialize);

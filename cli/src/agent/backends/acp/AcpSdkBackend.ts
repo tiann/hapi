@@ -294,6 +294,16 @@ export class AcpSdkBackend implements AgentBackend {
          * session; `null` disables persistence.
          */
         toolCallLifetimeStore?: ToolCallLifetimeStore | null;
+        /**
+         * Invoked immediately before the actual process spawn, after any
+         * lease wait AcpStdioTransport.create enforces for this command.
+         * A caller that must stamp which executable identity produced this
+         * process should capture it here rather than before calling
+         * initialize() -- the lease wait can block arbitrarily long while
+         * another launch holds it, during which the on-disk executable can
+         * change out from under an earlier capture.
+         */
+        onBeforeSpawn?: () => void;
     }) {
         this.toolCallLifetimeStore = options.toolCallLifetimeStore === undefined
             ? defaultToolCallLifetimeStore()
@@ -327,7 +337,8 @@ export class AcpSdkBackend implements AgentBackend {
             env: this.options.env,
             cwd: this.options.spawnCwd,
             flavor: this.options.flavor,
-            spawnProcess: this.options.spawnProcess
+            spawnProcess: this.options.spawnProcess,
+            onBeforeSpawn: this.options.onBeforeSpawn
         });
         const transport = await this.transportOpening;
 

@@ -147,6 +147,18 @@ export class AcpStdioTransport {
         // optional reintroduces TS's overload-matching ambiguity against
         // node:child_process.spawn's own 2-arg `(command, options)` overload.
         spawnProcess?: (command: string, args: readonly string[], options: SpawnOptions) => ChildProcess;
+        /**
+         * Invoked immediately before the actual spawn() call, after the
+         * agent-cli spawn lease (below) has been acquired when this
+         * command is lease-guarded. A caller that needs to stamp which
+         * executable identity produced this process (Cursor's catalog
+         * capture) must snapshot it here, not before calling create() --
+         * the lease wait can block for an arbitrary time while another
+         * process holds it, during which the on-disk executable can be
+         * upgraded. Capturing before the wait stamps the pre-upgrade
+         * identity on a process that is actually the post-upgrade binary.
+         */
+        onBeforeSpawn?: () => void;
     }): Promise<AcpStdioTransport> {
         // An explicit flavor is authoritative, not just an additional
         // signal: Grok can resolve to a command whose basename is literally
@@ -162,6 +174,7 @@ export class AcpStdioTransport {
         if (shouldGuardAgentCli) {
             await acquireAgentCliSpawnLease(resolveHapiHomeDir());
             try {
+                options.onBeforeSpawn?.();
                 registerActiveAcpTransport();
                 try {
                     const process = spawn(
@@ -181,6 +194,7 @@ export class AcpStdioTransport {
 
         const spawnOptions = buildAcpStdioSpawnOptions(options.env, options.cwd);
         if (options.spawnProcess) spawnOptions.shell = false;
+        options.onBeforeSpawn?.();
         const process = (options.spawnProcess ?? spawn)(
             options.command,
             options.args ?? [],
