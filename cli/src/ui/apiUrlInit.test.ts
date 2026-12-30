@@ -29,38 +29,57 @@ function withProxyEnv(values: Partial<Record<(typeof PROXY_VARS)[number], string
 
 describe('sendsTokenCleartext', () => {
     it('keeps the loopback hosts the CLI bypasses quiet', () => {
-        withProxyEnv({}, () => {
-            expect(sendsTokenCleartext('http://localhost:3006')).toBe(false)
-            expect(sendsTokenCleartext('http://127.0.0.1:3006')).toBe(false)
-            expect(sendsTokenCleartext('http://[::1]:3006')).toBe(false)
-        })
+        const env = {}
+        expect(sendsTokenCleartext('http://localhost:3006', env)).toBe(false)
+        expect(sendsTokenCleartext('http://127.0.0.1:3006', env)).toBe(false)
+        expect(sendsTokenCleartext('http://[::1]:3006', env)).toBe(false)
     })
 
     it('does not fall back past a whitespace-only lowercase value', () => {
         // The transports take the nonempty whitespace list, which matches no
         // host, so the request can reach the proxy even with NO_PROXY=*.
-        withProxyEnv({ HTTP_PROXY: 'http://proxy.corp.example:3128', NO_PROXY: '*', no_proxy: '   ' }, () => {
-            expect(sendsTokenCleartext('http://localhost:3006')).toBe(true)
-        })
+        expect(sendsTokenCleartext('http://localhost:3006', {
+            HTTP_PROXY: 'http://proxy.corp.example:3128',
+            NO_PROXY: '*',
+            no_proxy: '   '
+        })).toBe(true)
     })
 
     it('honors the uppercase bypass when the lowercase value is empty', () => {
         // Both transports fall back to the uppercase list when the lowercase
-        // value is empty, so loopback stays direct.
-        withProxyEnv({ HTTP_PROXY: 'http://proxy.corp.example:3128', NO_PROXY: '*', no_proxy: '' }, () => {
-            expect(sendsTokenCleartext('http://localhost:3006')).toBe(false)
-        })
+        // value is empty, so loopback stays direct. A plain object keeps both
+        // spellings distinct on case-insensitive Windows environments.
+        expect(sendsTokenCleartext('http://localhost:3006', {
+            HTTP_PROXY: 'http://proxy.corp.example:3128',
+            NO_PROXY: '*',
+            no_proxy: ''
+        })).toBe(false)
+    })
+
+    it('ignores a proxy that does not apply to the request scheme', () => {
+        // Only HTTPS_PROXY is set, so an http loopback request goes direct.
+        expect(sendsTokenCleartext('http://localhost:3006', {
+            HTTPS_PROXY: 'http://proxy.corp.example:3128'
+        })).toBe(false)
+        expect(sendsTokenCleartext('http://localhost:3006', {
+            HTTPS_PROXY: 'http://proxy.corp.example:3128',
+            HTTP_PROXY: 'http://proxy.corp.example:3128'
+        })).toBe(true)
     })
 
     it('warns for loopback the effective bypass does not cover', () => {
         // Startup's wildcard shortcut can leave the lowercase list (the one the
         // transport reads) without loopback, so the request can reach a proxy.
-        withProxyEnv({ HTTP_PROXY: 'http://proxy.corp.example:3128', NO_PROXY: '*', no_proxy: 'internal.example' }, () => {
-            expect(sendsTokenCleartext('http://localhost:3006')).toBe(true)
-        })
-        withProxyEnv({ HTTP_PROXY: 'http://proxy.corp.example:3128', NO_PROXY: '*', no_proxy: 'localhost,internal.example' }, () => {
-            expect(sendsTokenCleartext('http://localhost:3006')).toBe(false)
-        })
+        expect(sendsTokenCleartext('http://localhost:3006', {
+            HTTP_PROXY: 'http://proxy.corp.example:3128',
+            NO_PROXY: '*',
+            no_proxy: 'internal.example'
+        })).toBe(true)
+        expect(sendsTokenCleartext('http://localhost:3006', {
+            HTTP_PROXY: 'http://proxy.corp.example:3128',
+            NO_PROXY: '*',
+            no_proxy: 'localhost,internal.example'
+        })).toBe(false)
     })
 
     it('warns for a .localhost subdomain instead of modelling proxy routing', () => {
@@ -75,11 +94,10 @@ describe('sendsTokenCleartext', () => {
     })
 
     it('treats a remote plain WebSocket as cleartext', () => {
-        withProxyEnv({}, () => {
-            expect(sendsTokenCleartext('ws://example.com:3006')).toBe(true)
-            expect(sendsTokenCleartext('ws://127.0.0.1:3006')).toBe(false)
-            expect(sendsTokenCleartext('wss://example.com:3006')).toBe(false)
-        })
+        const env = {}
+        expect(sendsTokenCleartext('ws://example.com:3006', env)).toBe(true)
+        expect(sendsTokenCleartext('ws://127.0.0.1:3006', env)).toBe(false)
+        expect(sendsTokenCleartext('wss://example.com:3006', env)).toBe(false)
     })
 
     it('stays quiet for https and unparsable values', () => {

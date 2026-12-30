@@ -59,24 +59,26 @@ export async function hasConfiguredCliToken(): Promise<boolean> {
     return Boolean((settings.cliApiToken ?? '').trim())
 }
 
-function proxyConfigured(): boolean {
-    const env = process.env
-    return Boolean(
-        env.HTTP_PROXY || env.http_proxy
-        || env.HTTPS_PROXY || env.https_proxy
-        || env.ALL_PROXY || env.all_proxy
-    )
+/**
+ * True when a proxy variable applies to this request's scheme. Axios and Bun
+ * pick the proxy by scheme, so an HTTPS-only proxy says nothing about an http
+ * request; ALL_PROXY covers every scheme.
+ */
+function proxyAppliesTo(protocol: string, env: NodeJS.ProcessEnv): boolean {
+    if (env.ALL_PROXY || env.all_proxy) return true
+    if (protocol === 'http:' || protocol === 'ws:') {
+        return Boolean(env.HTTP_PROXY || env.http_proxy)
+    }
+    return Boolean(env.HTTPS_PROXY || env.https_proxy)
 }
 
 /**
  * True when the bypass the transport actually reads keeps this loopback host
- * off the proxy. The lowercase value wins when both are set, and only an
- * exact host entry or a wildcard counts.
+ * off the proxy. The first nonempty raw value wins (a whitespace-only list is
+ * nonempty and matches nothing), and only an exact host entry or a wildcard
+ * counts.
  */
-function loopbackBypassesProxy(host: string): boolean {
-    const env = process.env
-    // The transports pick the first nonempty raw value (a whitespace-only
-    // lowercase list wins and matches nothing), so choose before trimming.
+function loopbackBypassesProxy(host: string, env: NodeJS.ProcessEnv): boolean {
     const raw = (env.no_proxy ?? '') !== '' ? env.no_proxy as string : (env.NO_PROXY ?? '')
     const effective = raw.trim()
     if (!effective) return false
@@ -85,7 +87,10 @@ function loopbackBypassesProxy(host: string): boolean {
         .some((entry) => entry === '*' || entry === host.toLowerCase())
 }
 
-export function sendsTokenCleartext(rawUrl: string): boolean {
+export function sendsTokenCleartext(
+    rawUrl: string,
+    env: NodeJS.ProcessEnv = process.env
+): boolean {
     let url: URL
     try {
         url = new URL(rawUrl)
@@ -97,7 +102,7 @@ export function sendsTokenCleartext(rawUrl: string): boolean {
     if (LOOPBACK_HOSTS.has(host)) {
         // Startup normally keeps loopback off the proxy; when it did not, the
         // request can leave the machine and the warning is warranted.
-        return proxyConfigured() && !loopbackBypassesProxy(host)
+        return proxyAppliesTo(url.protocol, env) && !loopbackBypassesProxy(host, env)
     }
     // A *.localhost subdomain warns: whether a proxy takes it depends on the
     // transport's own rules, and a missing warning hides a real exposure.
