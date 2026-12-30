@@ -7,7 +7,7 @@
  * - No E2E encryption; data is stored as JSON in SQLite
  */
 
-import { BLOCKED_NOTIFY_STALE_MS, getArchivedFork, getFlavorLabel, getForkChild, getForkPreviewCut, getForkWhileRunning, getNativeChatStore, getNativeIdDedupPolicy, getNativeIdRecoverySource, getNativeSessionId, getNativeSessionIdField, getRewindHistoryRestore, getRewindProtocol, getRewindStopPreparation, NativeIdRecovery, type NativeIdRecoverySource, notifyBlockerKey, isBlockedNotifyStatus, type SessionReadStateRequest, isKnownFlavor, isSameNativeIdDedupIdentity, matchesClaudeSessionId, resolveNativeIdDedupIdentity, isLiveLifecycleState, isSteeringSupportedForSession, hasActiveSteeringTurn, MACHINE_CAPABILITIES, type LocalResumeTarget, type NativeSessionIdField, type ResumableSession, type SessionEndReason } from '@hapi/protocol'
+import { BLOCKED_NOTIFY_STALE_MS, canArchiveSession, getArchivedFork, getFlavorLabel, getForkChild, getForkPreviewCut, getForkWhileRunning, getNativeChatStore, getNativeIdDedupPolicy, getNativeIdRecoverySource, getNativeSessionId, getNativeSessionIdField, getRewindHistoryRestore, getRewindProtocol, getRewindStopPreparation, NativeIdRecovery, type NativeIdRecoverySource, notifyBlockerKey, isBlockedNotifyStatus, type SessionReadStateRequest, isKnownFlavor, isSameNativeIdDedupIdentity, matchesClaudeSessionId, resolveNativeIdDedupIdentity, isLiveLifecycleState, isSteeringSupportedForSession, hasActiveSteeringTurn, MACHINE_CAPABILITIES, type LocalResumeTarget, type NativeSessionIdField, type ResumableSession, type SessionEndReason } from '@hapi/protocol'
 import {
     cliBinaryUpdatedOnDisk,
     isMachineCapabilitySkewed,
@@ -356,8 +356,22 @@ function ownsSingleWorkerSteerDelivery(flavor: string | null | undefined): boole
     return flavor === 'opencode' || flavor === 'claude' || flavor === 'grok'
 }
 
+export type ArchiveSessionOptions = {
+    /**
+     * When true, archiving a parent session also archives its live/starting
+     * child sessions (`metadata.groupLeaderId === sessionId`) in the same
+     * namespace. Defaults to false to preserve single-session archive semantics.
+     */
+    cascadeChildren?: boolean
+}
+
+export type ArchiveSessionResult = {
+    archivedChildIds: string[]
+}
+
 export class SyncEngine {
     private readonly archiveRequests = new Map<string, Promise<void>>()
+    private readonly cascadeArchiveRequests = new Map<string, Promise<ArchiveSessionResult>>()
     // KillSession's beforeKill drain completes before the CLI's async cleanup
     // closes the session socket, so a runner prepare-stop that loses that race
     // can still be honored for the exact killed generation while its archive
@@ -5136,7 +5150,117 @@ export class SyncEngine {
         return 'ready'
     }
 
-    async archiveSession(sessionId: string): Promise<void> {
+    getArchivableChildSessionIds(parentSessionId: string): string[] {
+        const parent = this.sessionCache.getSession(parentSessionId)
+        if (!parent) return []
+        const children: string[] = []
+        for (const candidate of this.sessionCache.getSessionsByNamespace(parent.namespace)) {
+            if (candidate.id === parentSessionId) continue
+            if (candidate.metadata?.groupLeaderId !== parentSessionId) continue
+            if (!this.isChildSessionArchivable(candidate)) continue
+            children.push(candidate.id)
+        }
+        return children
+    }
+
+    private isChildSessionArchivable(session: Session): boolean {
+        if (canArchiveSession(session)) return true
+        if (!session.metadata?.lifecycleState) {
+            const stored = this.store.sessions.getSession(session.id)
+            if (stored && isMachineSpawnPreallocatedStub(stored)) return true
+        }
+        return false
+    }
+
+    async archiveChildSessions(
+        parentSessionId: string,
+        visited: Set<string> = new Set([parentSessionId])
+    ): Promise<ArchiveSessionResult> {
+        const childIds = this.getArchivableChildSessionIds(parentSessionId)
+            .filter((childId) => !visited.has(childId))
+        if (childIds.length === 0) {
+            return { archivedChildIds: [] }
+        }
+        for (const childId of childIds) {
+            visited.add(childId)
+        }
+        const results = await Promise.allSettled(
+            childIds.map(async (childId) => {
+                const nested = await this.archiveSessionInternal(childId, visited)
+                return [childId, ...nested.archivedChildIds]
+            })
+        )
+        const archivedChildIds: string[] = []
+        const failures: unknown[] = []
+        for (const result of results) {
+            if (result.status === 'fulfilled') {
+                archivedChildIds.push(...result.value)
+            } else {
+                failures.push(result.reason)
+            }
+        }
+        if (failures.length > 0) {
+            const cleanupError = failures.find((err): err is ArchiveCleanupError => err instanceof ArchiveCleanupError)
+            if (cleanupError) {
+                throw cleanupError
+            }
+            const first = failures[0]
+            if (first instanceof Error) {
+                throw first
+            }
+            throw new Error(String(first))
+        }
+        return { archivedChildIds }
+    }
+
+    async archiveSession(sessionId: string, options?: ArchiveSessionOptions): Promise<ArchiveSessionResult> {
+        if (this.openCodeRewindPending(sessionId)) throw new Error('OpenCode rewind requires reconciliation')
+        if (options?.cascadeChildren !== true) {
+            await this.archiveSingleSession(sessionId)
+            return { archivedChildIds: [] }
+        }
+        return await this.archiveSessionInternal(sessionId, new Set([sessionId]))
+    }
+
+    private async archiveSessionInternal(
+        sessionId: string,
+        visited: Set<string>
+    ): Promise<ArchiveSessionResult> {
+        if (this.openCodeRewindPending(sessionId)) throw new Error('OpenCode rewind requires reconciliation')
+        const existing = this.cascadeArchiveRequests.get(sessionId)
+        if (existing) return existing
+        const operation = this.archiveSessionWithChildren(sessionId, visited)
+        this.cascadeArchiveRequests.set(sessionId, operation)
+        try {
+            return await operation
+        } finally {
+            if (this.cascadeArchiveRequests.get(sessionId) === operation) {
+                this.cascadeArchiveRequests.delete(sessionId)
+            }
+        }
+    }
+
+    private async archiveSessionWithChildren(
+        sessionId: string,
+        visited: Set<string>
+    ): Promise<ArchiveSessionResult> {
+        // Check parent-level blockers before stopping any child sessions so a
+        // blocked parent archive leaves children untouched.
+        if (this.archivedForkPending(sessionId) || (!this.archiveRequests.has(sessionId) && this.historyActionsInFlight.has(sessionId))) {
+            throw new Error('Archived fork is in progress; retry the fork to reconcile it before archiving')
+        }
+        // Archive child sessions first: if a child fails cleanup it may still be
+        // working, so the parent stays unarchived and retrying archives the rest.
+        const firstPass = await this.archiveChildSessions(sessionId, visited)
+        await this.archiveSingleSession(sessionId)
+        // Catch any child spawned right before the parent stopped.
+        const latePass = await this.archiveChildSessions(sessionId, visited)
+        return {
+            archivedChildIds: [...firstPass.archivedChildIds, ...latePass.archivedChildIds]
+        }
+    }
+
+    private async archiveSingleSession(sessionId: string): Promise<void> {
         if (this.openCodeRewindPending(sessionId)) throw new Error('OpenCode rewind requires reconciliation')
         const existing = this.archiveRequests.get(sessionId)
         if (existing) return existing

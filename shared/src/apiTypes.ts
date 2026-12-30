@@ -265,6 +265,12 @@ export const ResumeSessionRequestSchema = z.object({
 
 export type ResumeSessionRequest = z.infer<typeof ResumeSessionRequestSchema>
 
+export const ArchiveSessionRequestSchema = z.object({
+    cascadeChildren: z.boolean().optional()
+})
+
+export type ArchiveSessionRequest = z.infer<typeof ArchiveSessionRequestSchema>
+
 export const ReopenSessionResponseSchema = z.object({
     ok: z.literal(true),
     sessionId: z.string(),
