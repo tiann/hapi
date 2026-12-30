@@ -2346,7 +2346,18 @@ describe('startup notify backfill (#1717)', () => {
         const originalGetMessagesPage = store.messages.getMessagesPage.bind(store.messages)
         store.messages.getMessagesPage = (sessionId, afterSeq, limit) => {
             pageCalls += 1
-            return originalGetMessagesPage(sessionId, afterSeq, limit)
+            const page = originalGetMessagesPage(sessionId, afterSeq, limit)
+            if (pageCalls === 1) {
+                const original = page[0]!
+                const content = original.content
+                Object.defineProperty(original, 'content', {
+                    get() {
+                        if (pageCalls > 1) throw new Error('Read first-page content after requesting the next page')
+                        return content
+                    }
+                })
+            }
+            return page
         }
 
         expect(await engine.backfillRecentNotifySignals({ now })).toBe(1)
