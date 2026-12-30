@@ -18,22 +18,47 @@ describe('sendsTokenCleartext', () => {
         }
     })
 
-    it('keeps a .localhost hub quiet when NO_PROXY bypasses the proxy', () => {
-        const savedProxy = process.env.HTTP_PROXY
-        const savedNoProxy = process.env.NO_PROXY
+    it('keeps a .localhost hub quiet only when no proxy can take it', () => {
+        const saved = {
+            HTTP_PROXY: process.env.HTTP_PROXY,
+            ALL_PROXY: process.env.ALL_PROXY,
+            NO_PROXY: process.env.NO_PROXY
+        }
         process.env.HTTP_PROXY = 'http://proxy.corp.example:3128'
+        delete process.env.ALL_PROXY
         try {
             process.env.NO_PROXY = '*'
             expect(sendsTokenCleartext('http://hub.localhost:3006')).toBe(false)
+            // Per-entry bypass matching is the transport's job, not ours: a
+            // specific entry still warns rather than risk hiding an exposure.
             process.env.NO_PROXY = 'localhost,.localhost,example.internal'
-            expect(sendsTokenCleartext('http://hub.localhost:3006')).toBe(false)
-            process.env.NO_PROXY = 'other.internal'
             expect(sendsTokenCleartext('http://hub.localhost:3006')).toBe(true)
         } finally {
-            if (savedProxy === undefined) delete process.env.HTTP_PROXY
-            else process.env.HTTP_PROXY = savedProxy
-            if (savedNoProxy === undefined) delete process.env.NO_PROXY
-            else process.env.NO_PROXY = savedNoProxy
+            for (const [key, value] of Object.entries(saved)) {
+                if (value === undefined) delete process.env[key]
+                else process.env[key] = value
+            }
+        }
+    })
+
+    it('treats ALL_PROXY as a proxy that can carry the token', () => {
+        const saved = {
+            HTTP_PROXY: process.env.HTTP_PROXY,
+            HTTPS_PROXY: process.env.HTTPS_PROXY,
+            ALL_PROXY: process.env.ALL_PROXY,
+            NO_PROXY: process.env.NO_PROXY
+        }
+        delete process.env.HTTP_PROXY
+        delete process.env.HTTPS_PROXY
+        delete process.env.NO_PROXY
+        process.env.ALL_PROXY = 'http://proxy.corp.example:3128'
+        try {
+            expect(sendsTokenCleartext('http://hub.localhost:3006')).toBe(true)
+        } finally {
+            for (const [key, value] of Object.entries(saved)) {
+                if (value === undefined) delete process.env[key]
+                else process.env[key] = value
+            }
         }
     })
 
@@ -58,7 +83,7 @@ describe('sendsTokenCleartext', () => {
         }
     })
 
-    it('treats the bare localhost bypass entry as an exact match only', () => {
+    it('keeps the loopback bypass the CLI installs from hiding a subdomain', () => {
         const savedProxy = process.env.HTTP_PROXY
         const savedNoProxy = process.env.NO_PROXY
         process.env.HTTP_PROXY = 'http://proxy.corp.example:3128'

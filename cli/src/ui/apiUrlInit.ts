@@ -53,42 +53,22 @@ export function setCleartextWarningSink(sink: (message: string) => void): void {
 }
 
 /**
- * True when the destination is plain http or a plain WebSocket on a host that
- * is not this machine, so the CLI token would cross the network in the clear.
+ * True when any proxy variable the HTTP transport honors is set. ALL_PROXY is
+ * included: Axios falls back to it when the scheme-specific variable is unset.
  */
 function proxyConfigured(): boolean {
     const env = process.env
-    return Boolean(env.HTTP_PROXY || env.http_proxy || env.HTTPS_PROXY || env.https_proxy)
+    return Boolean(
+        env.HTTP_PROXY || env.http_proxy
+        || env.HTTPS_PROXY || env.https_proxy
+        || env.ALL_PROXY || env.all_proxy
+    )
 }
 
-/**
- * True when NO_PROXY keeps this host off the proxy, using the transport's own
- * matching rules: `*` bypasses everything, a bare entry is an exact host match
- * (so `localhost` does not cover `hub.localhost`), and a leading dot or a
- * dotted suffix entry covers subdomains.
- */
-function proxyBypassed(host: string): boolean {
+/** True when NO_PROXY bypasses every destination. */
+function proxyBypassedEverything(): boolean {
     const env = process.env
-    const noProxy = (env.NO_PROXY ?? env.no_proxy ?? '').trim()
-    if (!noProxy) return false
-    if (noProxy === '*') return true
-    const target = host.toLowerCase()
-    return noProxy.split(',')
-        .map(entry => entry.trim().toLowerCase())
-        .filter(entry => entry.length > 0)
-        .some(entry => {
-            if (entry === '*') return true
-            if (entry.startsWith('.')) {
-                const suffix = entry.slice(1)
-                return suffix.length > 0 && (target === suffix || target.endsWith(entry))
-            }
-            // Bare entries are exact matches unless they are themselves dotted,
-            // which the transport treats as a subdomain rule.
-            if (entry.includes('.')) {
-                return target === entry || target.endsWith('.' + entry)
-            }
-            return target === entry
-        })
+    return (env.NO_PROXY ?? env.no_proxy ?? '').trim() === '*'
 }
 
 /** True when a CLI token is configured in the environment or settings. Never prompts. */
@@ -108,10 +88,12 @@ export function sendsTokenCleartext(rawUrl: string): boolean {
     if (url.protocol !== 'http:' && url.protocol !== 'ws:') return false
     const host = url.hostname.replace(/^\[|\]$/g, '')
     if (LOOPBACK_HOSTS.has(host)) return false
-    // A *.localhost name only stays on this machine when nothing proxies it:
-    // the CLI's loopback bypass covers localhost and the loopback IPs, not
-    // arbitrary subdomains.
-    if (host.endsWith('.localhost') && (!proxyConfigured() || proxyBypassed(host))) return false
+    // A *.localhost name only stays on this machine when nothing can proxy it.
+    // The CLI's loopback bypass covers localhost and the loopback IPs, not
+    // arbitrary subdomains, and matching NO_PROXY entry by entry would mean
+    // re-implementing the transport's rules: when a proxy could take the
+    // request, warn, because a missing warning hides a real exposure.
+    if (host.endsWith('.localhost') && (!proxyConfigured() || proxyBypassedEverything())) return false
     return true
 }
 
