@@ -18,6 +18,25 @@ describe('sendsTokenCleartext', () => {
         }
     })
 
+    it('keeps a .localhost hub quiet when NO_PROXY bypasses the proxy', () => {
+        const savedProxy = process.env.HTTP_PROXY
+        const savedNoProxy = process.env.NO_PROXY
+        process.env.HTTP_PROXY = 'http://proxy.corp.example:3128'
+        try {
+            process.env.NO_PROXY = '*'
+            expect(sendsTokenCleartext('http://hub.localhost:3006')).toBe(false)
+            process.env.NO_PROXY = 'localhost,.localhost,example.internal'
+            expect(sendsTokenCleartext('http://hub.localhost:3006')).toBe(false)
+            process.env.NO_PROXY = 'other.internal'
+            expect(sendsTokenCleartext('http://hub.localhost:3006')).toBe(true)
+        } finally {
+            if (savedProxy === undefined) delete process.env.HTTP_PROXY
+            else process.env.HTTP_PROXY = savedProxy
+            if (savedNoProxy === undefined) delete process.env.NO_PROXY
+            else process.env.NO_PROXY = savedNoProxy
+        }
+    })
+
     it('does not trust a .localhost subdomain once a proxy is configured', () => {
         const saved = process.env.HTTP_PROXY
         process.env.HTTP_PROXY = 'http://proxy.corp.example:3128'

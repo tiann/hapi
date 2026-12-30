@@ -61,6 +61,26 @@ function proxyConfigured(): boolean {
     return Boolean(env.HTTP_PROXY || env.http_proxy || env.HTTPS_PROXY || env.https_proxy)
 }
 
+/** True when NO_PROXY keeps this host off the proxy. */
+function proxyBypassed(host: string): boolean {
+    const env = process.env
+    const noProxy = (env.NO_PROXY ?? env.no_proxy ?? '').trim()
+    if (!noProxy) return false
+    if (noProxy === '*') return true
+    const target = host.toLowerCase()
+    return noProxy.split(',')
+        .map(entry => entry.trim().toLowerCase().replace(/^\./, ''))
+        .filter(entry => entry.length > 0)
+        .some(entry => target === entry || target.endsWith('.' + entry))
+}
+
+/** True when a CLI token is configured in the environment or settings. Never prompts. */
+export async function hasConfiguredCliToken(): Promise<boolean> {
+    if ((process.env.CLI_API_TOKEN ?? '').trim()) return true
+    const settings = await readSettings()
+    return Boolean((settings.cliApiToken ?? '').trim())
+}
+
 export function sendsTokenCleartext(rawUrl: string): boolean {
     let url: URL
     try {
@@ -74,7 +94,7 @@ export function sendsTokenCleartext(rawUrl: string): boolean {
     // A *.localhost name only stays on this machine when nothing proxies it:
     // the CLI's loopback bypass covers localhost and the loopback IPs, not
     // arbitrary subdomains.
-    if (host.endsWith('.localhost') && !proxyConfigured()) return false
+    if (host.endsWith('.localhost') && (!proxyConfigured() || proxyBypassed(host))) return false
     return true
 }
 
