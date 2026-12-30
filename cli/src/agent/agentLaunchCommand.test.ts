@@ -5,10 +5,28 @@ import {
     cursorSpawnEnv,
     executableCandidates,
     filterEnv,
+    getCursorPathOverride,
     getCursorResolveCwd,
     HAPI_CURSOR_RESOLVE_CWD_ENV,
     pathEnvKey,
 } from './agentLaunchCommand'
+
+describe('getCursorPathOverride', () => {
+    it('preserves an absolute HAPI_CURSOR_PATH that ends in a space, verbatim', () => {
+        // Same discipline as getCursorResolveCwd above: a POSIX executable
+        // name is allowed to legitimately end in a space. Trimming here
+        // either rejects the selected file (the trimmed path does not
+        // exist) or resolves a DIFFERENT file at the trimmed path -- both
+        // silently diverge from what the operator configured.
+        const result = getCursorPathOverride({ HAPI_CURSOR_PATH: '/opt/cursor/agent ' })
+        expect(result).toEqual({ kind: 'absolute', path: '/opt/cursor/agent ' })
+    })
+
+    it('still treats a whitespace-only HAPI_CURSOR_PATH as unset', () => {
+        const result = getCursorPathOverride({ HAPI_CURSOR_PATH: '   ' })
+        expect(result).toEqual({ kind: 'unset' })
+    })
+})
 
 describe('getCursorResolveCwd', () => {
     it('preserves a pinned runner directory that ends in a space, verbatim', () => {

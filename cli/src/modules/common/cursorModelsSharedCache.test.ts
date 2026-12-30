@@ -210,6 +210,35 @@ describe('cursorModelsSharedCache', () => {
         ]);
     });
 
+    test('drops an inherited variant SKU when a preserveCapture merge lands on a bare-only, non-parameterized catalog', () => {
+        // Family membership alone is not enough: `existing` captured
+        // 'gpt-5.5-high' when the catalog carried a parameterized wire that
+        // could express it. This write's own catalog is bare-only (no
+        // bracket wire, not parameterized) -- the apply path it is about to
+        // make live cannot express the variant, so merging it back in by
+        // family match alone would resurrect a SKU the picker cannot apply.
+        writeSharedCursorModelsCache({
+            success: true,
+            availableModels: [{ modelId: 'gpt-5.5[fast=true]', name: 'gpt-5.5' }],
+            currentModelId: 'gpt-5.5[fast=true]',
+            cliModelSkus: [{ modelId: 'gpt-5.5-high', name: 'GPT-5.5 High' }]
+        });
+        const source = readSharedCursorModelsCacheEnvelope();
+
+        writeSharedCursorModelsCache({
+            success: true,
+            availableModels: [{ modelId: 'gpt-5.5', name: 'gpt-5.5' }],
+            currentModelId: 'gpt-5.5',
+            cliModelSkus: []
+        }, {
+            preserveCapture: true,
+            expectedCapturedAt: source?.capturedAt,
+            expectedRevision: source?.revision ?? 0
+        });
+
+        expect(readSharedCursorModelsCache()?.cliModelSkus?.map((row) => row.modelId) ?? []).not.toContain('gpt-5.5-high');
+    });
+
     test('merges a previously confirmed SKU into a later live write from the same executable+profile that does not resupply it', () => {
         // Unlike the preserveCapture merge above, this is two ordinary live
         // writes (e.g. two enrichment cycles) for the SAME install. The
@@ -300,6 +329,42 @@ describe('cursorModelsSharedCache', () => {
             availableModels: [{ modelId: 'gpt-5.6[fast=false]', name: 'gpt-5.6' }],
             currentModelId: 'gpt-5.6[fast=false]'
         }, { capture: { capturedAt: t0 + 5_000, cursorExecutable: identityA, cursorProfile: '/home/profile-a/.cursor' } });
+
+        expect(readSharedCursorModelsCache()?.currentModelId).toBe('gpt-5.6[fast=false]');
+    });
+
+    test('rejects a stale reseed from a pre-upgrade executable after the same profile already published a newer capture', () => {
+        // The age-rejection check is gated on PROFILE, not full executable
+        // identity. A Cursor upgrade changes the executable fingerprint
+        // without changing the profile -- a stale reseed from the
+        // not-yet-upgraded session must still lose to the upgraded
+        // executable's later, same-profile capture, even though their
+        // identities differ.
+        const binaryOld = join(testHapiHome, 'cursor-agent-upgrade-old');
+        writeFileSync(binaryOld, Buffer.concat([Buffer.from([0x7f, 0x45, 0x4c, 0x46]), Buffer.alloc(4096, 1)]));
+        const binaryNew = join(testHapiHome, 'cursor-agent-upgrade-new');
+        writeFileSync(binaryNew, Buffer.concat([Buffer.from([0x7f, 0x45, 0x4c, 0x46]), Buffer.alloc(4096, 2)]));
+        const identityOld = cursorExecutableIdentityFromResolvedPath(binaryOld)!;
+        const identityNew = cursorExecutableIdentityFromResolvedPath(binaryNew)!;
+        const t0 = Date.now();
+
+        writeSharedCursorModelsCache({
+            success: true,
+            availableModels: [{ modelId: 'gpt-5.5[fast=false]', name: 'gpt-5.5' }],
+            currentModelId: 'gpt-5.5[fast=false]'
+        }, { capture: { capturedAt: t0, cursorExecutable: identityOld, cursorProfile: '/home/profile-x/.cursor' } });
+
+        writeSharedCursorModelsCache({
+            success: true,
+            availableModels: [{ modelId: 'gpt-5.6[fast=false]', name: 'gpt-5.6' }],
+            currentModelId: 'gpt-5.6[fast=false]'
+        }, { capture: { capturedAt: t0 + 10_000, cursorExecutable: identityNew, cursorProfile: '/home/profile-x/.cursor' } });
+
+        writeSharedCursorModelsCache({
+            success: true,
+            availableModels: [{ modelId: 'gpt-5.4[fast=false]', name: 'gpt-5.4' }],
+            currentModelId: 'gpt-5.4[fast=false]'
+        }, { capture: { capturedAt: t0 + 5_000, cursorExecutable: identityOld, cursorProfile: '/home/profile-x/.cursor' } });
 
         expect(readSharedCursorModelsCache()?.currentModelId).toBe('gpt-5.6[fast=false]');
     });

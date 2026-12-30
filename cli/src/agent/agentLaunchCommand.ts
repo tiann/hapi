@@ -38,10 +38,15 @@ export function isAbsoluteLaunchPath(
 export function getCursorPathOverride(
     env: LaunchEnvironment = process.env,
 ): { kind: 'unset' } | { kind: 'absolute'; path: string } | { kind: 'relative'; path: string } {
-    const selected = env.HAPI_CURSOR_PATH?.trim()
-    if (!selected) return { kind: 'unset' }
-    if (!isAbsoluteLaunchPath(selected)) return { kind: 'relative', path: selected }
-    return { kind: 'absolute', path: selected }
+    const raw = env.HAPI_CURSOR_PATH
+    // Trim only to test for "effectively unset" -- a POSIX executable path
+    // is allowed to legitimately end in a space (same discipline as
+    // getCursorResolveCwd above). Returning the trimmed value instead of
+    // `raw` either rejects the selected file (the trimmed path does not
+    // exist) or resolves a DIFFERENT file at the trimmed path.
+    if (!raw || !raw.trim()) return { kind: 'unset' }
+    if (!isAbsoluteLaunchPath(raw)) return { kind: 'relative', path: raw }
+    return { kind: 'absolute', path: raw }
 }
 
 /** Command source shared by availability preflight and agent launchers. */

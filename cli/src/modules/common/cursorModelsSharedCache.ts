@@ -6,7 +6,9 @@ import type { CursorModelsResponse } from '@hapi/protocol/apiTypes';
 import {
     cursorCliSkuBaseId,
     cursorModelBaseId,
-    cursorModelBaseMatches
+    cursorModelBaseMatches,
+    isCursorAcpCatalogModelId,
+    isCursorAcpWireModelId
 } from '@hapi/protocol';
 import { getCursorPathOverride, isAbsoluteLaunchPath, resolveCursorLaunchCommand } from '@/agent/agentLaunchCommand';
 import { resolveHapiHomeDir } from '@/configuration';
@@ -25,6 +27,45 @@ function hasUsableModelId(entry: unknown): boolean {
     }
     const modelId = (entry as { modelId?: unknown }).modelId;
     return typeof modelId === 'string' && modelId.trim().length > 0;
+}
+
+// Family membership (filterCliSkusToAvailableFamilies, below) and variant
+// apply-eligibility are orthogonal axes: a family can still exist while the
+// apply path that would express a `-high`/`-fast` suffix for it does not. A
+// bare-only, non-parameterized `response` here replaces what USED to be a
+// parameterized or wire-variant-bearing catalog -- family filtering alone
+// lets an inherited variant SKU survive into it, even though
+// attachCliSkusToResponse (the ONLY other place this eligibility rule is
+// enforced) would have stripped it from `response.cliModelSkus` itself had
+// it still been present there. Mirrors attachCliSkusToResponse's own
+// `applyableBases` + `liveDiscoveredBases` check in cursorModels.ts (not
+// deduplicated into one shared helper, same accepted duplication as
+// cursorExecutableIdentityEqual above -- tracked under tiann/hapi#3116).
+// `liveDiscoveredBases` matters here too, not only for newly-discovered
+// families: a family a CLI probe confirmed with NO ACP wire at all (e.g.
+// grok-5-high backing grok-5) has no entry in `applyableBases` ever, so
+// omitting this clause would drop its variant on every single merge, not
+// just a bare-only reseed.
+function filterCliSkusToApplyableVariants(
+    skus: readonly { modelId: string; name?: string }[],
+    response: CursorModelsResponse,
+    liveDiscoveredBases: readonly string[] = []
+): { modelId: string; name?: string }[] {
+    const wires = (response.availableModels ?? []).filter((entry) => isCursorAcpCatalogModelId(entry.modelId));
+    const applyableBases = (response.parameterized === true
+        ? wires.map((entry) => cursorModelBaseId(entry.modelId))
+        : wires
+            .filter((entry) => isCursorAcpWireModelId(entry.modelId))
+            .map((entry) => cursorModelBaseId(entry.modelId))
+    ).filter((base) => base.length > 0);
+    return skus.filter((entry) => {
+        const modelId = entry.modelId.trim();
+        const base = cursorCliSkuBaseId(modelId);
+        return modelId === base
+            || applyableBases.some((candidate) => cursorModelBaseMatches(base, candidate))
+            || (response.parameterized === true
+                && liveDiscoveredBases.some((candidate) => cursorModelBaseMatches(base, candidate)));
+    });
 }
 
 function filterCliSkusToAvailableFamilies(
@@ -162,6 +203,25 @@ function cursorCaptureIdentityMatchesExisting(
     }
     return cursorExecutableIdentityEqual(executable, existing.cursorExecutable, selector, existing.cursorSelector, resolvedPath, existing.resolvedPath)
         && (profile ?? null) === (existing.cursorProfile ?? null);
+}
+
+// Profile-only, unlike cursorCaptureIdentityMatchesExisting above: a Cursor
+// upgrade mid-session changes the executable fingerprint but not the
+// profile, and an age comparison must still treat that old-executable
+// session and the upgraded one as the same lineage -- otherwise a stale
+// reseed from the pre-upgrade session bypasses the age check entirely
+// (identities differ) and clobbers the upgraded executable's newer,
+// better-confirmed capture. Confirmation inheritance below stays
+// identity-gated on purpose: SKUs/family-bases genuinely are
+// executable-specific and must not cross an upgrade.
+function cursorCaptureProfileMatchesExisting(
+    profile: string | null | undefined,
+    existing: SharedCacheEnvelope | null
+): boolean {
+    if (!existing) {
+        return false;
+    }
+    return (profile ?? null) === (existing.cursorProfile ?? null);
 }
 
 function unionFamilyBases(...lists: readonly (readonly string[] | undefined)[]): string[] {
@@ -1125,21 +1185,33 @@ export function writeSharedCursorModelsCache(
             // ungated read). Marked at both sites since the verdict cites
             // this one as the input and #3125 as filed cites that one as
             // the defect.
-            const liveSkus = filterCliSkusToAvailableFamilies(
-                mergeCliModelSkuLists(inheritedCliSkus, response.cliModelSkus ?? []),
-                response.availableModels,
+            const liveSkus = filterCliSkusToApplyableVariants(
+                filterCliSkusToAvailableFamilies(
+                    mergeCliModelSkuLists(inheritedCliSkus, response.cliModelSkus ?? []),
+                    response.availableModels,
+                    persistedFamilyBases
+                ),
+                response,
                 persistedFamilyBases
             );
             let responseToWrite: CursorModelsResponse = liveSkus.length > 0
                 ? { ...response, cliModelSkus: liveSkus }
                 : { ...response, cliModelSkus: undefined };
             if (options.preserveCapture && existing) {
-                const mergedSkus = filterCliSkusToAvailableFamilies(
-                    mergeCliModelSkuLists(
-                        existing.response.cliModelSkus,
-                        response.cliModelSkus
+                // Eligibility is checked against `response` (the write in
+                // progress), not `existing.response`: a variant inherited
+                // from `existing` is only still usable if the apply path
+                // THIS write is about to make live can express it.
+                const mergedSkus = filterCliSkusToApplyableVariants(
+                    filterCliSkusToAvailableFamilies(
+                        mergeCliModelSkuLists(
+                            existing.response.cliModelSkus,
+                            response.cliModelSkus
+                        ),
+                        existing.response.availableModels,
+                        persistedFamilyBases
                     ),
-                    existing.response.availableModels,
+                    response,
                     persistedFamilyBases
                 );
                 responseToWrite = mergedSkus.length > 0
@@ -1151,14 +1223,19 @@ export function writeSharedCursorModelsCache(
                 : live.capturedAt;
             if (
                 !options.preserveCapture
-                // Only within the SAME identity: existing can belong to a
-                // DIFFERENT profile sharing this cache file, whose own
-                // timestamp says nothing about whether THIS write is older
-                // than anything in its own lineage. Comparing across
-                // identities rejected a legitimate same-profile live publish
-                // just because an unrelated profile happened to publish
-                // something with a later capturedAt.
-                && existingIdentityMatches
+                // Only within the SAME profile (not full identity):
+                // existing can belong to a DIFFERENT profile sharing this
+                // cache file, whose own timestamp says nothing about
+                // whether THIS write is older than anything in its own
+                // lineage -- comparing across profiles rejected a
+                // legitimate same-profile live publish just because an
+                // unrelated profile happened to publish something with a
+                // later capturedAt. Profile-only (not executable-gated)
+                // because a Cursor upgrade changes the executable
+                // fingerprint without changing the profile, and a stale
+                // reseed from the pre-upgrade session must still lose to
+                // the upgraded executable's newer capture.
+                && cursorCaptureProfileMatchesExisting(writtenProfile, existing)
                 && typeof existing?.capturedAt === 'number'
                 && existing.capturedAt > capturedAt
             ) {
@@ -1189,14 +1266,14 @@ export function writeSharedCursorModelsCache(
             }
             if (
                 !options.preserveCapture
-                // Same identity gate as the pre-write check above: `latest`
-                // (re-read right before the atomic rename, to catch a race
-                // that landed in between) can belong to a DIFFERENT profile
-                // sharing this cache file just as easily as `existing`
-                // could -- an unrelated profile's later capturedAt must not
-                // reject this one's own legitimately newer-than-its-own-
-                // lineage write either.
-                && cursorCaptureIdentityMatchesExisting(writtenExecutable, writtenProfile, writtenSelector, writtenResolvedPath, latest)
+                // Same profile-only gate as the pre-write check above:
+                // `latest` (re-read right before the atomic rename, to
+                // catch a race that landed in between) can belong to a
+                // DIFFERENT profile sharing this cache file just as easily
+                // as `existing` could, and can also be a newer capture from
+                // an upgraded executable in the SAME profile that must
+                // still win over this stale write.
+                && cursorCaptureProfileMatchesExisting(writtenProfile, latest)
                 && typeof latest?.capturedAt === 'number'
                 && latest.capturedAt > capturedAt
             ) {

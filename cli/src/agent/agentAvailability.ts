@@ -42,7 +42,14 @@ function resolveLaunchSpec(agent: AgentFlavor, env: LaunchEnvironment, context: 
             throw new Error('HAPI_CURSOR_PATH must be an absolute path')
         }
         const resolved = resolveCursorLaunchCommand(env)
-        return { command: resolved ?? getAgentLaunchCommand(agent, env), args: [] }
+        // Not `resolved ?? getAgentLaunchCommand(agent, env)`: that bare
+        // fallback command gets re-resolved below by hasResolvableCommand's
+        // own PATH lookup, which defaults to process.cwd() -- silently
+        // reintroducing the workspace-relative PATH resolution
+        // resolveCursorLaunchCommand's ACCEPTED RESIDUAL deliberately
+        // declines. A null `resolved` must report unavailable here, not
+        // fall through to a second, more permissive lookup.
+        return { command: resolved ?? '', args: [] }
     }
     return { command: getAgentLaunchCommand(agent, env), args: [] }
 }
@@ -59,6 +66,7 @@ function hasValidDshConfiguration(env: LaunchEnvironment): boolean {
 }
 
 function hasResolvableCommand(spec: AgentLaunchSpec, env: LaunchEnvironment): boolean {
+    if (!spec.command) return false
     const executable = resolveExecutable(spec.command, {
         pathValue: env.PATH,
         pathExt: env.PATHEXT,

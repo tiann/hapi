@@ -163,6 +163,35 @@ describe('agent executable resolution', () => {
         }
     })
 
+    it('does not report Cursor available through a workspace-relative PATH entry the pinned resolver declined', async () => {
+        // resolveCursorLaunchCommand resolves a relative PATH entry against
+        // the PINNED runner cwd on purpose (the ACCEPTED RESIDUAL in
+        // agentLaunchCommand.ts). A null result from it must not fall
+        // through to a second, more permissive lookup that resolves against
+        // the session's actual process.cwd() instead -- that reintroduces
+        // exactly the workspace-relative PATH resolution the pinned lookup
+        // exists to decline, and reports available=true for a binary
+        // discovery/launch will still fail to find.
+        const pinned = await mkdtemp(join(tmpdir(), 'hapi-cursor-pinned-'))
+        const workspace = await mkdtemp(join(tmpdir(), 'hapi-cursor-workspace-'))
+        await mkdir(join(workspace, 'bin'), { recursive: true })
+        await makeExecutable(join(workspace, 'bin'), 'agent')
+
+        const cwdSpy = vi.spyOn(process, 'cwd').mockReturnValue(workspace)
+        try {
+            expect(resolveCursorLaunchCommand({
+                HAPI_CURSOR_RESOLVE_CWD: pinned,
+                PATH: 'bin',
+            })).toBeNull()
+            expect(getAgentAvailability('cursor', {
+                HAPI_CURSOR_RESOLVE_CWD: pinned,
+                PATH: 'bin',
+            })).toEqual({ agent: 'cursor', available: false, reason: 'not_found' })
+        } finally {
+            cwdSpy.mockRestore()
+        }
+    })
+
     it('reports missing executables without invoking them', () => {
         expect(getAgentAvailability('grok', { PATH: '' })).toEqual({
             agent: 'grok',
