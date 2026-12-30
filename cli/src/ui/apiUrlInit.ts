@@ -82,8 +82,19 @@ export function sendsTokenCleartext(rawUrl: string): boolean {
  */
 export function cleartextRedirectGuard(
     log: (message: string) => void = warningSink
-): (options: { href?: string; protocol?: string; host?: string; path?: string }) => void {
+): (options: {
+    href?: string
+    protocol?: string
+    host?: string
+    path?: string
+    method?: string
+}) => void {
     return (options) => {
+        // A 301/302/303 turns the POST into a bodyless GET, so the token never
+        // reaches the new destination; only a method-preserving redirect does.
+        if (typeof options.method === 'string' && options.method.toUpperCase() !== 'POST') {
+            return
+        }
         const target = options.href
             ?? (options.protocol && options.host ? `${options.protocol}//${options.host}${options.path ?? ''}` : '')
         if (target) {

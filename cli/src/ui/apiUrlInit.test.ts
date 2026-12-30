@@ -94,6 +94,22 @@ describe('cleartextRedirectGuard', () => {
         expect(lines).toHaveLength(0)
     })
 
+    it('skips a redirect that rewrites the POST into a bodyless GET', () => {
+        // 301/302/303 drop the body, so no token crosses to the new target.
+        const lines: string[] = []
+        const guard = cleartextRedirectGuard((message) => lines.push(message))
+        guard({ href: 'http://redirect-get.invalid:3006/login', method: 'GET' })
+        expect(lines).toHaveLength(0)
+    })
+
+    it('warns for a method-preserving POST redirect', () => {
+        const lines: string[] = []
+        const guard = cleartextRedirectGuard((message) => lines.push(message))
+        guard({ href: 'http://redirect-post.invalid:3006/api/auth', method: 'POST' })
+        expect(lines).toHaveLength(1)
+        expect(lines[0]).toContain('redirect-post.invalid:3006')
+    })
+
     it('builds the target from follow-redirects options when href is absent', () => {
         const lines: string[] = []
         const guard = cleartextRedirectGuard((message) => lines.push(message))
