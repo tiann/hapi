@@ -166,4 +166,117 @@ describe('listCursorModels machine RPC handler', () => {
             else process.env.PATH = previousPath;
         }
     });
+
+    it('uses a validated client-supplied cwd over the registered workingDirectory when a workspace policy allows it', async () => {
+        // Dimension: distinct from the test above, which is about a
+        // SESSION-scoped registration (no policy at all) resolving against
+        // its own fixed workingDirectory. This one is the MACHINE-scoped
+        // case -- New Session's selected workspace, passed as data.cwd,
+        // must win over the registration's own workingDirectory once a
+        // workspace policy confirms it, not be silently discarded the way
+        // it was before this fix (the RPC request carried no cwd field at
+        // all).
+        mkdirSync(join(testHome, 'locks', 'agent-acp-active'), { recursive: true });
+        writeFileSync(join(testHome, 'locks', 'agent-acp-active', 'pid'), String(process.pid));
+
+        const selectedWorkspace = join(testHome, 'selected-workspace');
+        mkdirSync(join(selectedWorkspace, 'cursor-home'), { recursive: true });
+
+        const previousConfigDir = process.env.CURSOR_CONFIG_DIR;
+        const previousPath = process.env.PATH;
+        process.env.CURSOR_CONFIG_DIR = 'cursor-home';
+        // Blanked for the same reason as the test above: deterministic null
+        // executable identity regardless of whatever happens to be on PATH.
+        process.env.PATH = '';
+        try {
+            const selectedProfile = getCursorCatalogProfileDir({ cwd: selectedWorkspace });
+            writeSharedCursorModelsCache({
+                success: true,
+                availableModels: [{ modelId: 'selected-workspace-sentinel[fast=true]', name: 'sentinel' }],
+                currentModelId: 'selected-workspace-sentinel[fast=true]'
+            }, {
+                capture: { capturedAt: Date.now(), cursorExecutable: null, cursorProfile: selectedProfile }
+            });
+
+            const policyRpc = new RpcHandlerManager({ scopePrefix: 'machine-policy-test' });
+            registerCursorModelHandlers(policyRpc, testHome, {
+                resolveForCheck: async (path) => path,
+                isWithinBrowseRoots: () => true
+            });
+            const raw = await policyRpc.handleRequest({
+                method: `machine-policy-test:${RPC_METHODS.ListCursorModels}`,
+                params: JSON.stringify({ cwd: selectedWorkspace })
+            });
+            const result = JSON.parse(raw) as {
+                success: boolean;
+                availableModels?: Array<{ modelId: string }>;
+                currentModelId?: string | null;
+            };
+
+            expect(result).toEqual({
+                success: true,
+                availableModels: [{ modelId: 'selected-workspace-sentinel[fast=true]', name: 'sentinel' }],
+                currentModelId: 'selected-workspace-sentinel[fast=true]'
+            });
+        } finally {
+            if (previousConfigDir === undefined) delete process.env.CURSOR_CONFIG_DIR;
+            else process.env.CURSOR_CONFIG_DIR = previousConfigDir;
+            if (previousPath === undefined) delete process.env.PATH;
+            else process.env.PATH = previousPath;
+        }
+    });
+
+    it('falls back to the registered workingDirectory when the client-supplied cwd fails the workspace policy', async () => {
+        // The counterpart check: a cwd the policy rejects (outside the
+        // machine's configured workspace roots) must NOT be trusted --
+        // falls back to workingDirectory exactly as if no cwd were supplied
+        // at all, not silently browse wherever the client asks.
+        mkdirSync(join(testHome, 'locks', 'agent-acp-active'), { recursive: true });
+        writeFileSync(join(testHome, 'locks', 'agent-acp-active', 'pid'), String(process.pid));
+
+        const outsideWorkspace = join(testHome, 'outside-workspace');
+        mkdirSync(join(outsideWorkspace, 'cursor-home'), { recursive: true });
+        mkdirSync(join(testHome, 'cursor-home'), { recursive: true });
+
+        const previousConfigDir = process.env.CURSOR_CONFIG_DIR;
+        const previousPath = process.env.PATH;
+        process.env.CURSOR_CONFIG_DIR = 'cursor-home';
+        process.env.PATH = '';
+        try {
+            const workingDirProfile = getCursorCatalogProfileDir({ cwd: testHome });
+            writeSharedCursorModelsCache({
+                success: true,
+                availableModels: [{ modelId: 'workingdir-sentinel[fast=true]', name: 'sentinel' }],
+                currentModelId: 'workingdir-sentinel[fast=true]'
+            }, {
+                capture: { capturedAt: Date.now(), cursorExecutable: null, cursorProfile: workingDirProfile }
+            });
+
+            const policyRpc = new RpcHandlerManager({ scopePrefix: 'machine-reject-test' });
+            registerCursorModelHandlers(policyRpc, testHome, {
+                resolveForCheck: async (path) => path,
+                isWithinBrowseRoots: () => false
+            });
+            const raw = await policyRpc.handleRequest({
+                method: `machine-reject-test:${RPC_METHODS.ListCursorModels}`,
+                params: JSON.stringify({ cwd: outsideWorkspace })
+            });
+            const result = JSON.parse(raw) as {
+                success: boolean;
+                availableModels?: Array<{ modelId: string }>;
+                currentModelId?: string | null;
+            };
+
+            expect(result).toEqual({
+                success: true,
+                availableModels: [{ modelId: 'workingdir-sentinel[fast=true]', name: 'sentinel' }],
+                currentModelId: 'workingdir-sentinel[fast=true]'
+            });
+        } finally {
+            if (previousConfigDir === undefined) delete process.env.CURSOR_CONFIG_DIR;
+            else process.env.CURSOR_CONFIG_DIR = previousConfigDir;
+            if (previousPath === undefined) delete process.env.PATH;
+            else process.env.PATH = previousPath;
+        }
+    });
 });

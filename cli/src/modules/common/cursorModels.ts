@@ -296,6 +296,16 @@ async function enrichCursorModelsWithCliSkus(
 
 export type ListCursorModelsResponse = CursorModelsResponse;
 
+/**
+ * cwd, when supplied, is a client-selected workspace (e.g. New Session's
+ * target directory), not necessarily the runner's own invoked cwd -- the
+ * machine-scoped handler validates it against the workspace path policy
+ * before trusting it (see registerCursorModelHandlers).
+ */
+export interface ListCursorModelsRequest {
+    cwd?: string;
+}
+
 function responseHasParameterizedWireIds(response: ListCursorModelsResponse): boolean {
     // CLI `--list-models` returns bare/SKU slugs; only treat bracket wires as an ACP catalog.
     return (response.availableModels ?? []).some((model) => isCursorAcpWireModelId(model.modelId));

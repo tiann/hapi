@@ -217,7 +217,10 @@ export class ApiMachineClient {
             settingsFile: join(configuration.happyHomeDir, 'usage-query.json')
         })
 
-        registerCommonHandlers(this.rpcHandlerManager, getInvokedCwd())
+        registerCommonHandlers(this.rpcHandlerManager, getInvokedCwd(), {
+            resolveForCheck: (path) => this.pathPolicy.resolveForCheck(path),
+            isWithinBrowseRoots: (path) => this.pathPolicy.isWithinBrowseRoots(path),
+        })
         registerWorkspaceFileHandlers(this.rpcHandlerManager, {
             resolveForCheck: (path) => this.pathPolicy.resolveForCheck(path),
             isWithinSpawnRoots: (path) => this.pathPolicy.isWithinSpawnRoots(path),
