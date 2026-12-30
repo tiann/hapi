@@ -75,6 +75,15 @@ describe('RpcGateway RPC timeouts', () => {
         expect(timeouts).toEqual([60_000, 30_000])
     })
 
+    it('leaves the runner time to check the old process before a reopen', async () => {
+        const { gateway, timeouts } = createGateway()
+        const reopen = (agent: 'codex' | 'pi') => gateway.spawnSession('machine-1', 'C:\\workspace', agent,
+            undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, 'session-1')
+        await reopen('codex')
+        await reopen('pi')
+        expect(timeouts).toEqual([70_000, 40_000])
+    })
+
     it('uses the archive stop budget without putting timeout options on the wire', async () => {
         const { gateway, timeouts, calls } = createGateway()
         expect(await gateway.stopRunnerSession('machine-1', 'session-1', { timeoutMs: 75_000 })).toBe('already_gone')

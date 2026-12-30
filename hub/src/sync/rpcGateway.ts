@@ -82,6 +82,8 @@ import { rpcKey, type RpcRegistry, type RpcScope } from '../socket/rpcRegistry'
 const MODEL_LIST_RPC_TIMEOUT_MS = 120_000
 // Codex can spend 30s awaiting startup after preflight and process creation.
 const CODEX_SPAWN_RPC_TIMEOUT_MS = 60_000
+// Before a reopen, a runner on Windows can spend 10s checking whether the old process has ended.
+const REOPEN_CHECK_TIMEOUT_MS = 10_000
 const UPLOAD_CHUNK_RPC_TIMEOUT_MS = 60_000
 
 export class RunnerStopRpcError extends Error {
@@ -419,7 +421,8 @@ export class RpcGateway {
                     forkSession: forkSession === true,
                     resumeSessionAt
                 },
-                agent === 'codex' ? CODEX_SPAWN_RPC_TIMEOUT_MS : DEFAULT_RPC_TIMEOUT_MS
+                (agent === 'codex' ? CODEX_SPAWN_RPC_TIMEOUT_MS : DEFAULT_RPC_TIMEOUT_MS)
+                    + (existingSessionId ? REOPEN_CHECK_TIMEOUT_MS : 0)
             )
             if (result && typeof result === 'object') {
                 const obj = result as Record<string, unknown>

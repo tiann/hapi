@@ -73,7 +73,7 @@ type RunnerHandlers = Parameters<typeof startRunnerControlServer>[0]
 const HEARTBEAT_MS = 3_600_000
 const OLD_PIDS = {
     gone: 5001, twice: 5002, reused: 5003, handedOver: 5004, alive: 5005,
-    windows: 5006, failing: 5007, overtaken: 5008, pruned: 5009, samePid: 5010,
+    windows: 5006, failing: 5007, overtaken: 5008, pruned: 5009, samePid: 5010, toTerminal: 5011,
 }
 type SessionId = keyof typeof OLD_PIDS
 
@@ -90,14 +90,14 @@ describe('process of an earlier runner that ends without an exit event', () => {
 
     const start = (sessionId: SessionId | 'other', agent: 'codex' | 'claude' = 'codex') =>
         handlers.spawnSession({ directory: home, agent, existingSessionId: sessionId })
+    const report = (sessionId: string, pid: number, startedBy: 'runner' | 'terminal') => handlers.onHappySessionWebhook(sessionId, {
+        path: home, host: 'localhost', machineId: 'machine', hostPid: pid, startedBy, lifecycleState: 'running',
+    } as never)
     const createChild = (pid = nextPid++) => Object.assign(new EventEmitter(), { pid })
     const createReportingChild = (args: string[], pid?: number) => {
         const child = createChild(pid)
-        const sessionId = args[args.indexOf('--existing-session-id') + 1]
         // By then, the runner waits for the new process to report itself.
-        setImmediate(() => handlers.onHappySessionWebhook(sessionId, {
-            path: home, host: 'localhost', machineId: 'machine', hostPid: child.pid, startedBy: 'runner', lifecycleState: 'running',
-        } as never))
+        setImmediate(() => report(args[args.indexOf('--existing-session-id') + 1], child.pid, 'runner'))
         return child
     }
     const endProcessOf = (sessionId: SessionId) => mocks.isProcessAlive.mockImplementation(pid => pid !== OLD_PIDS[sessionId])
@@ -273,5 +273,23 @@ describe('process of an earlier runner that ends without an exit event', () => {
         mocks.windowsTable.mockResolvedValue(processTable([OLD_PIDS.samePid]))
         await expect(start('samePid', 'claude')).resolves.toEqual(result)
         expect(mocks.spawnHappyCLI).toHaveBeenCalledTimes(1)
+    })
+
+    it('leaves a terminal session alone that got the PID while a request waited for Windows', async () => {
+        const query = Promise.withResolvers<WindowsProcessTable>()
+        mocks.isWindows.mockReturnValue(true)
+        mocks.windowsTable.mockReturnValueOnce(query.promise)
+        const request = start('toTerminal')
+        report('terminal', OLD_PIDS.toTerminal, 'terminal')
+        query.resolve(new Map())
+
+        await expect(request).resolves.toEqual({ type: 'success', sessionId: 'toTerminal' })
+        expect(mocks.spawnHappyCLI).toHaveBeenCalledTimes(1)
+        expect(mocks.reportChildExit).toHaveBeenCalledExactlyOnceWith({ sid: 'toTerminal', pid: OLD_PIDS.toTerminal, processStartMarker: 'generation' })
+
+        mocks.isWindows.mockReturnValue(false)
+        mocks.startMarker.mockImplementation(pid => pid === OLD_PIDS.toTerminal ? 'another generation' : 'generation')
+        await heartbeat()
+        expect(handlers.getChildren()).toContainEqual(expect.objectContaining({ happySessionId: 'terminal', pid: OLD_PIDS.toTerminal }))
     })
 })
