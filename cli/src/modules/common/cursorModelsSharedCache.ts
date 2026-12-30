@@ -1194,6 +1194,15 @@ export function writeSharedCursorModelsCache(
                 response,
                 persistedFamilyBases
             );
+            // KNOWN GAP (tiann/hapi#3222, declined on #1753): defect at cli/src/modules/common/cursorModelsSharedCache.ts --
+            // filterCliSkusToApplyableVariants correctly drops a variant SKU
+            // (e.g. grok-5-high) once it stops being apply-eligible (a
+            // bare-only reseed), but nothing retains the EXACT confirmed SKU
+            // anywhere else -- only its family base survives, via
+            // persistedFamilyBases below. A LATER reseed that restores
+            // eligibility (parameterized again) can only recover the bare
+            // family, not the specific variant, while an active ACP session
+            // still blocks a fresh CLI probe that could re-confirm it.
             let responseToWrite: CursorModelsResponse = liveSkus.length > 0
                 ? { ...response, cliModelSkus: liveSkus }
                 : { ...response, cliModelSkus: undefined };

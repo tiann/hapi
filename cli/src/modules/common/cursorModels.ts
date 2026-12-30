@@ -1015,6 +1015,15 @@ function snapshotCanPublishLive(acp: CursorModelsSnapshot): boolean {
 
 /** ACP session snapshot (Zed-style); falls back to seeded / on-disk cache from the last live session. */
 async function listCursorModelsWhileAcpActive(invokedCwd: string): Promise<ListCursorModelsResponse> {
+    // KNOWN GAP (tiann/hapi#3221, declined on #1753): defect at cli/src/modules/common/cursorModels.ts --
+    // this function correctly resolves against whatever cwd it is given,
+    // but the New Session RPC handler (cli/src/modules/common/handlers/cursorModels.ts)
+    // always passes the runner's own ambient invoked cwd here, never the
+    // specific workspace the New Session UI is targeting -- the RPC request
+    // shape carries no workspace field at all. With a relative
+    // CURSOR_CONFIG_DIR and a runner cwd different from that workspace, this
+    // profile mismatch discards an active session's own catalog while ACP
+    // blocks rediscovery.
     const requestedProfile = getCursorCatalogProfileDir({ cwd: invokedCwd });
     const cache = getCacheEntry(requestedProfile);
     const acp = getCursorAcpModelsSnapshot();

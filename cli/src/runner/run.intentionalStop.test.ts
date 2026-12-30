@@ -321,4 +321,37 @@ describe('runner intentional-stop marker cleanup', () => {
             else process.env.CURSOR_CONFIG_DIR = previousConfigDir
         }
     })
+
+    it('resolves the SAME CURSOR_CONFIG_DIR when creating and later reopening the same Cursor session', async () => {
+        // The two tests above each exercise their own branch independently
+        // (fresh-spawn via reservedSessionId, reopen via existingSessionId)
+        // with different session ids -- neither proves the SAME session's
+        // value survives a real create-then-reopen round trip, which is
+        // exactly the sequence a bot review on #1753 named as untested.
+        const previousConfigDir = process.env.CURSOR_CONFIG_DIR
+        process.env.CURSOR_CONFIG_DIR = 'cursor-home-relative'
+        try {
+            const sessionId = 'sess-cursor-config-dir-roundtrip'
+            const firstChild = makeFakeChild(6502)
+            mocks.spawnHappyCLI.mockImplementation(() => firstChild)
+            const createPromise = handlers.spawnSession({ directory: home, agent: 'claude', reservedSessionId: sessionId })
+            await confirmSpawn(createPromise, sessionId, 6502)
+            await expect(createPromise).resolves.toEqual({ type: 'success', sessionId })
+            const createdProfileDir = (mocks.spawnHappyCLI.mock.calls.at(-1)?.[1] as { env?: Record<string, string> } | undefined)?.env?.CURSOR_CONFIG_DIR
+            firstChild.emit('exit', 0, null)
+
+            const secondChild = makeFakeChild(6503)
+            mocks.spawnHappyCLI.mockImplementation(() => secondChild)
+            const reopenPromise = handlers.spawnSession({ directory: home, agent: 'claude', existingSessionId: sessionId })
+            await confirmSpawn(reopenPromise, sessionId, 6503)
+            await expect(reopenPromise).resolves.toEqual({ type: 'success', sessionId })
+            const reopenedProfileDir = (mocks.spawnHappyCLI.mock.calls.at(-1)?.[1] as { env?: Record<string, string> } | undefined)?.env?.CURSOR_CONFIG_DIR
+
+            expect(reopenedProfileDir).toBe(createdProfileDir)
+            secondChild.emit('exit', 0, null)
+        } finally {
+            if (previousConfigDir === undefined) delete process.env.CURSOR_CONFIG_DIR
+            else process.env.CURSOR_CONFIG_DIR = previousConfigDir
+        }
+    })
 })
