@@ -1274,6 +1274,44 @@ describe('AcpSdkBackend', () => {
         expect(turnCompleteIdx).toBeGreaterThan(lateIdx);
     });
 
+    it('keeps received output and ends the prompt when it is disconnected while late output drains', async () => {
+        backendStatics.PRE_PROMPT_UPDATE_QUIET_PERIOD_MS = 1;
+        backendStatics.UPDATE_QUIET_PERIOD_MS = 200;
+        backendStatics.UPDATE_DRAIN_TIMEOUT_MS = 400;
+        backendStatics.LATE_FLUSH_WINDOW_MS = 1;
+
+        const backend = new AcpSdkBackend({ command: 'agy' });
+        const backendInternal = backend as unknown as {
+            transport: { sendRequest: () => Promise<unknown>; close: () => Promise<void> } | null;
+            handleSessionUpdate: (params: unknown) => void;
+        };
+        const messages: AgentMessage[] = [];
+        let closed = false;
+        backendInternal.transport = {
+            sendRequest: async () => {
+                backendInternal.handleSessionUpdate({
+                    sessionId: 'session-1',
+                    update: {
+                        sessionUpdate: ACP_SESSION_UPDATE_TYPES.agentMessageChunk,
+                        content: { type: 'text', text: 'the answer' }
+                    }
+                });
+                return { stopReason: 'end_turn' };
+            },
+            close: async () => { closed = true; }
+        };
+
+        let disconnected!: Promise<void>;
+        await backend.prompt('session-1', [{ type: 'text', text: 'hi' }], (m) => messages.push(m), {
+            timing: { onAnswered: () => { disconnected = backend.disconnect({ waitForTransport: true }); } }
+        });
+        await disconnected;
+
+        expect(closed).toBe(true);
+        expect(messages.filter((m) => m.type === 'text')).toEqual([expect.objectContaining({ text: 'the answer' })]);
+        expect(messages.at(-1)).toMatchObject({ type: 'turn_complete', stopReason: 'end_turn' });
+    });
+
     it('skips session/prompt when shouldSend is false after pre-prompt drain', async () => {
         backendStatics.PRE_PROMPT_UPDATE_QUIET_PERIOD_MS = 1;
         backendStatics.PRE_PROMPT_UPDATE_DRAIN_TIMEOUT_MS = 50;

@@ -1586,6 +1586,10 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
                 if (this.backend !== backend) return;
                 this.forwardContextUsage(message);
             });
+            // The next process may not offer the same modes.
+            backend.setExitListener?.(() => {
+                if (this.backend === backend) this.clearAdvertisedAgyModes();
+            });
             backend.setUserMessageChunkListener((text) => this.handleUserEcho(text));
             backend.onStderrError((error) => {
                 logger.debug('[agy-acp] stderr error', error);
@@ -1849,32 +1853,37 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
     private async sendAutoReset(options?: { afterAnswer?: boolean }): Promise<'done' | 'refused' | 'lost'> {
         this.autoModeArmed = false;
         const { backend, acpSessionId } = this;
-        if (!backend || this.backendLost || !acpSessionId || !backend.isTransportAlive()) return 'lost';
-        try {
-            await this.sendAcpModeWithTimeout(backend, acpSessionId, 'default', 10_000, options);
-            return 'done';
-        } catch (error) {
-            logger.warn('[agy-acp] Failed to reset Auto mode; retiring backend at the turn end', error);
-            return 'refused';
+        if (!backend) return 'lost';
+        let outcome: 'refused' | 'lost' = 'lost';
+        if (!this.backendLost && acpSessionId && backend.isTransportAlive()) {
+            try {
+                await this.sendAcpModeWithTimeout(backend, acpSessionId, 'default', 10_000, options);
+                return 'done';
+            } catch (error) {
+                logger.warn('[agy-acp] Failed to reset Auto mode; stopping agy', error);
+                outcome = 'refused';
+            }
         }
-    }
-
-    /** An agy that does not confirm the reset is stopped, after its output has arrived. */
-    private async finishAutoReset(turn: AgyTurn): Promise<void> {
-        if (this.autoModeArmed) turn.autoReset = this.sendAutoReset();
-        const outcome = await turn.autoReset;
-        const { backend } = this;
-        if (!outcome || outcome === 'done' || !backend) return;
-        // A closed transport does not prove the process is gone.
-        this.backendLost = true;
-        this.backend = null;
-        this.handlerOwnerTurn = null;
-        this.discardingStoppedStarts = false;
+        // Stopped before late output ends, because agy could start work in Auto
+        // until then. Output that has arrived is still shown. A closed transport
+        // does not prove the process is gone.
         try {
             await this.retireBackend(backend);
         } catch (error) {
             logger.debug('[agy-acp] Failed to retire backend after an Auto turn', error);
         }
+        return outcome;
+    }
+
+    /** The turn's own end still reads the stopped backend, so it is dropped only here. */
+    private async finishAutoReset(turn: AgyTurn): Promise<void> {
+        if (this.autoModeArmed) turn.autoReset = this.sendAutoReset();
+        const outcome = await turn.autoReset;
+        if (!outcome || outcome === 'done') return;
+        this.backendLost = true;
+        this.backend = null;
+        this.handlerOwnerTurn = null;
+        this.discardingStoppedStarts = false;
         if (outcome === 'refused') {
             this.session.sendSessionEvent({
                 type: 'message',

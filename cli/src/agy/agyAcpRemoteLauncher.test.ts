@@ -88,6 +88,10 @@ class FakeAgyBackend {
     disconnected = false;
     supportsSystemPromptAppend = false;
     supportsImages = false;
+    onExit: (() => void) | null = null;
+    setExitListener(listener: () => void): void {
+        this.onExit = listener;
+    }
     drainStarted = false;
     drainHook: (() => Promise<void> | void) | null = null;
 
@@ -1154,6 +1158,28 @@ describe('AgyAcpRemoteLauncher', () => {
                 agyAvailableModes: ['auto']
             }) as { agyAvailableModes?: string[] };
         expect(metadata.agyAvailableModes).toBeUndefined();
+    });
+
+    it('stops offering Auto once an idle agy process has exited', async () => {
+        const { session, queue, client } = makeSession();
+        const backend = new FakeAgyBackend();
+        backend.availableModes = ['default', 'auto'];
+        queue.push('hello', { ...REVIEW }, 'local-1');
+        const { run } = launch(session, [backend]);
+        await vi.waitFor(() => expect(sessionEvents(client)).toContainEqual({ type: 'ready' }));
+        const published = () => (client.updateMetadata.mock.calls
+            .reduce((current, [update]) => (update as (m: object) => object)(current), {}) as { agyAvailableModes?: string[] })
+            .agyAvailableModes;
+        expect(session.getAdvertisedAgyModes?.()).toEqual(['default', 'auto']);
+        expect(published()).toEqual(['default', 'auto']);
+
+        backend.alive = false;
+        backend.onExit!();
+        expect(session.getAdvertisedAgyModes?.()).toBeNull();
+        expect(published()).toBeUndefined();
+
+        queue.close();
+        await run;
     });
 
     it('refuses an Auto turn agy does not advertise instead of downgrading it', async () => {
@@ -6295,7 +6321,7 @@ describe('AgyAcpRemoteLauncher Auto reset timing', () => {
         }
     });
 
-    it('retires backend after drained output is forwarded when early Auto reset fails', async () => {
+    it('stops agy without waiting for late output when it refuses to leave Auto', async () => {
         const { session, queue, client } = makeSession();
         const backend = new FakeAgyBackend();
         backend.availableModes = ['default', 'auto'];
@@ -6317,18 +6343,14 @@ describe('AgyAcpRemoteLauncher Auto reset timing', () => {
         queue.push('auto-turn', { permissionMode: 'auto' }, 'a');
         const { run } = launch(session, [backend]);
 
-        await vi.waitFor(() => expect(backend.draining).toBe(true));
+        await vi.waitFor(() => expect(backend.disconnected).toBe(true));
+        expect(backend.draining).toBe(true);
         expect(backend.setModeCalls).toEqual(['auto', 'default']);
 
         const allAgentMessages = (client.sendAgentMessage as any).mock.calls.flatMap((call: unknown[]) => call);
         expect(JSON.stringify(allAgentMessages)).toContain('late answer');
-        expect(backend.disconnected).toBe(false);
-        expect(sessionEvents(client)).not.toContainEqual({
-            type: 'message',
-            message: 'Antigravity did not leave Auto mode, so HAPI stopped it. Your next message starts it again.'
-        });
 
-        await vi.waitFor(() => expect(backend.disconnected).toBe(true), { timeout: 5000 });
+        await vi.waitFor(() => expect(sessionEvents(client)).toContainEqual({ type: 'ready' }), { timeout: 5000 });
         expect(sessionEvents(client)).toContainEqual({
             type: 'message',
             message: 'Antigravity did not leave Auto mode, so HAPI stopped it. Your next message starts it again.'
