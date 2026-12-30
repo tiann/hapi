@@ -62,6 +62,7 @@ type AckCallback = (
     err: Error | null,
     responses: Array<{
         removed: boolean
+        accepted?: boolean
         inFlight?: boolean
         indeterminate?: boolean
         consumed?: boolean
@@ -113,6 +114,24 @@ describe('MessageService goal status filtering', () => {
         expect(await service.cancelQueuedMessage(session.id, 'shared-q')).toEqual({ status: 'busy', localId: 'shared-q' })
         expect(await service.retryIndeterminateMessage(session.id, 'shared-q')).toEqual({ status: 'retry-unavailable', localId: 'shared-q' })
         expect(store.messages.lookupQueuedMessage(session.id, 'shared-q').status).toBe('indeterminate')
+    })
+    it('counts a prompt as sent once it was retried', async () => {
+        const store = makeStore()
+        const { id } = makeSession(store, 'retried')
+        store.addMessageForCurrentSession(id, { role: 'user', content: { type: 'text', text: 'hello' } }, 'held')
+        store.messages.markMessagesIndeterminate(id, ['held'])
+        const service = new MessageService(store, makeIo((ack) => ack(null, [{ removed: true, accepted: true }])), makePublisher() as any)
+        expect(await service.retryIndeterminateMessage(id, 'held')).toEqual({ status: 'retried', localId: 'held' })
+        service.sweepImmediateQueuedOnSessionEnd(id, Date.now(), 'sent')
+        expect(store.messages.lookupQueuedMessage(id, 'held').status).toBe('indeterminate')
+    })
+    it('counts a prompt as not sent if the hub ends right after storing it', async () => {
+        const store = makeStore()
+        const { id } = makeSession(store, 'stored')
+        const service = new MessageService(store, makeIo(() => {}), makePublisher() as any, () => { throw new Error('the hub ends') })
+        await expect(service.sendMessage(id, { text: 'hello', localId: 'stored' })).rejects.toThrow('the hub ends')
+        service.sweepImmediateQueuedOnSessionEnd(id, Date.now(), 'sent')
+        expect(store.messages.lookupQueuedMessage(id, 'stored').status).toBe('queued')
     })
     it('does not discard a shared native queue when the worker is disconnected from the hub', async () => {
         const store = makeStore()

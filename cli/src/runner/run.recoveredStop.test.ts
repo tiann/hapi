@@ -44,6 +44,7 @@ vi.mock('@/utils/process', async importOriginal => ({
     ...await importOriginal<typeof import('@/utils/process')>(),
     isWindows: () => false,
     isProcessAlive: () => mocks.alive(),
+    probeProcessLiveness: () => mocks.alive() ? 'alive' : 'exited',
     getProcessStartMarker: () => mocks.marker(),
     killProcess: mocks.kill,
     killProcessTreeByPid: mocks.kill,

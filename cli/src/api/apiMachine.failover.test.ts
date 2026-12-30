@@ -107,6 +107,7 @@ describe('resolveFailoverThreshold', () => {
 })
 
 type FakeSocket = {
+    connected: boolean
     on: ReturnType<typeof vi.fn>
     emit: ReturnType<typeof vi.fn>
     emitWithAck: ReturnType<typeof vi.fn>
@@ -131,6 +132,7 @@ function trackSockets(): CreatedSocket[] {
     ioMock.mockImplementation((url: string, options: Record<string, unknown>) => {
         const handlers = new Map<string, (...args: unknown[]) => void>()
         const socket = {
+            connected: false,
             on: vi.fn((event: string, handler: (...args: unknown[]) => void) => {
                 handlers.set(event, handler)
             }),
@@ -148,6 +150,7 @@ function trackSockets(): CreatedSocket[] {
         const fire = (event: string, ...args: unknown[]) => {
             const handler = handlers.get(event)
             if (!handler) throw new Error(`No fake-socket handler registered for "${event}"`)
+            if (event === 'connect') socket.connected = true
             handler(...args)
         }
         created.push({ url, options, socket, fire })
@@ -278,6 +281,78 @@ describe('ApiMachineClient hub entry failover', () => {
             for (let i = 0; i < 5; i++) fireConnectError(created[2])
             expect(created[3].url).toBe(`${configuration.apiUrl}/cli`)
             expect(ioMock).toHaveBeenCalledTimes(4)
+        } finally {
+            client.shutdown()
+        }
+    })
+
+    it('sends an exit found at start on every connection until a hub confirms it', async () => {
+        process.env.HAPI_API_FALLBACK_URLS = 'https://fallback-a.example'
+        const created = trackSockets()
+        const machine = makeMachine('failover-exit-notice')
+        const client = new ApiMachineClient('cli-token', machine)
+        const exits = (entry: CreatedSocket) => entry.socket.emit.mock.calls.filter(([event]) => event === 'session-child-exited')
+
+        try {
+            const confirmed = vi.fn()
+            void client.reportExitUntilConfirmed({ sid: 'session-1', pid: 4321, processStartMarker: 'generation', whileRunnerDown: true }).then(confirmed)
+            client.connect()
+            expect(exits(created[0])).toHaveLength(0)
+            created[0].fire('connect')
+            created[0].fire('connect')
+            expect(exits(created[0])).toHaveLength(2)
+
+            for (let i = 0; i < 5; i++) fireConnectError(created[0])
+            created[1].fire('connect')
+            expect(exits(created[1])).toEqual([['session-child-exited', {
+                machineId: machine.id,
+                sid: 'session-1',
+                pid: 4321,
+                processStartMarker: 'generation',
+                time: expect.any(Number),
+                whileRunnerDown: true
+            }, expect.any(Function)]])
+            await vi.advanceTimersByTimeAsync(120_000)
+            expect(confirmed).not.toHaveBeenCalled()
+
+            const [, , confirm] = exits(created[1])[0] as [string, unknown, () => void]
+            confirm()
+            await vi.advanceTimersByTimeAsync(0)
+            expect(confirmed).toHaveBeenCalled()
+            created[1].fire('connect')
+            expect(exits(created[1])).toHaveLength(1)
+        } finally {
+            client.shutdown()
+        }
+    })
+
+    it('sends a kill at once, again after a failover, and a health reading once a hub confirmed it', async () => {
+        process.env.HAPI_API_FALLBACK_URLS = 'https://fallback-a.example'
+        const created = trackSockets()
+        const machine = makeMachine('failover-kill-notice')
+        const client = new ApiMachineClient('cli-token', machine)
+        const sent = (entry: CreatedSocket, event: string) => entry.socket.emit.mock.calls.filter(([name]) => name === event)
+
+        try {
+            client.connect()
+            created[0].fire('connect')
+            const kill = { sid: 'session-1', pid: 4321, time: 1234, killed: true }
+            const confirmed = vi.fn()
+            void client.reportExitUntilConfirmed(kill).then(confirmed)
+            const report = ['session-child-exited', { ...kill, machineId: machine.id }, expect.any(Function)]
+            expect(sent(created[0], 'session-child-exited')).toEqual([report])
+
+            for (let i = 0; i < 5; i++) fireConnectError(created[0])
+            created[1].fire('connect')
+            expect(sent(created[1], 'session-child-exited')).toEqual([report])
+            await vi.advanceTimersByTimeAsync(100)
+            expect(sent(created[1], 'machine-alive')).toHaveLength(1)
+
+            const [, , confirm] = sent(created[1], 'session-child-exited')[0] as [string, unknown, () => void]
+            confirm()
+            await vi.advanceTimersByTimeAsync(100)
+            expect(confirmed).toHaveBeenCalled()
+            expect(sent(created[1], 'machine-alive')).toHaveLength(2)
         } finally {
             client.shutdown()
         }

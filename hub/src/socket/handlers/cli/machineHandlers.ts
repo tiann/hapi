@@ -43,7 +43,9 @@ const sessionChildExitedSchema = z.object({
     sid: z.string(),
     pid: z.number().int().positive(),
     processStartMarker: z.string().optional(),
-    time: z.number()
+    time: z.number(),
+    whileRunnerDown: z.boolean().optional(),
+    killed: z.boolean().optional()
 })
 
 export type SessionChildExitedPayload = z.infer<typeof sessionChildExitedSchema>
@@ -178,7 +180,7 @@ export function registerMachineHandlers(socket: CliSocketWithData, deps: Machine
     socket.on('machine-update-metadata', handleMachineMetadataUpdate)
     socket.on('machine-update-state', handleMachineStateUpdate)
 
-    socket.on('session-child-exited', (data: unknown) => {
+    socket.on('session-child-exited', (data: unknown, cb?: () => void) => {
         const parsed = sessionChildExitedSchema.safeParse(data)
         if (!parsed.success) {
             return
@@ -194,5 +196,6 @@ export function registerMachineHandlers(socket: CliSocketWithData, deps: Machine
             // owner check happens engine-side against this namespace.
             namespace: machineAccess.value.namespace
         })
+        if (typeof cb === 'function') cb()
     })
 }

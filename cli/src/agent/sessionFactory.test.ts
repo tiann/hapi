@@ -62,6 +62,7 @@ const {
     getSessionMock,
     getOrCreateSessionMock,
     getOrCreateMachineMock,
+    prepareSessionForLocalResumeMock,
     sessionSyncClientMock,
     notifyRunnerSessionStartedMock,
     readSettingsMock,
@@ -70,6 +71,7 @@ const {
     getSessionMock: vi.fn(),
     getOrCreateSessionMock: vi.fn(),
     getOrCreateMachineMock: vi.fn(),
+    prepareSessionForLocalResumeMock: vi.fn(async (_sessionId: string) => {}),
     sessionSyncClientMock: vi.fn(),
     notifyRunnerSessionStartedMock: vi.fn(async () => ({})),
     readSettingsMock: vi.fn(),
@@ -87,6 +89,7 @@ vi.mock('@/api/api', () => ({
             getSession: getSessionMock,
             getOrCreateSession: getOrCreateSessionMock,
             getOrCreateMachine: getOrCreateMachineMock,
+            prepareSessionForLocalResume: prepareSessionForLocalResumeMock,
             sessionSyncClient: sessionSyncClientMock
         })
     }
@@ -162,6 +165,7 @@ describe('bootstrapExistingSession', () => {
         getSessionMock.mockReset()
         getOrCreateSessionMock.mockReset()
         getOrCreateMachineMock.mockReset()
+        prepareSessionForLocalResumeMock.mockClear()
         sessionSyncClientMock.mockReset()
         notifyRunnerSessionStartedMock.mockClear()
         readSettingsMock.mockReset()
@@ -410,6 +414,30 @@ describe('bootstrapExistingSession', () => {
         expect(sessionClient.updateMetadata).not.toHaveBeenCalled()
         expect(notifyRunnerSessionStartedMock).not.toHaveBeenCalled()
         expect(sessionSyncClientMock).not.toHaveBeenCalled()
+    })
+
+    it.each([
+        { announce: true, active: false, isAnnounced: true },
+        { announce: true, active: true, isAnnounced: false },
+        { announce: false, active: false, isAnnounced: false }
+    ])('announces a session to the hub (announce: $announce, active: $active): $isAnnounced', async ({ announce, active, isAnnounced }) => {
+        getSessionMock.mockResolvedValue({ ...createSession(), active })
+        getOrCreateMachineMock.mockResolvedValue({ id: 'machine-1' })
+        sessionSyncClientMock.mockReturnValue({ updateMetadata: vi.fn() })
+        readSettingsMock.mockResolvedValue({ machineId: 'machine-1' })
+        await bootstrapExistingSession({ sessionId: 'hapi-session-1', flavor: 'codex', workingDirectory: '/tmp/project', announce })
+        expect(prepareSessionForLocalResumeMock.mock.calls).toEqual(isAnnounced ? [['hapi-session-1']] : [])
+    })
+
+    it('does not open a session next to the hub, which is reopening it', async () => {
+        getSessionMock.mockResolvedValue(createSession())
+        getOrCreateMachineMock.mockResolvedValue({ id: 'machine-1' })
+        readSettingsMock.mockResolvedValue({ machineId: 'machine-1' })
+        prepareSessionForLocalResumeMock.mockRejectedValueOnce(new Error('Session is being reopened right now'))
+        await expect(bootstrapExistingSession({ sessionId: 'hapi-session-1', flavor: 'codex', workingDirectory: '/tmp/project', announce: true }))
+            .rejects.toThrow('being reopened')
+        expect(sessionSyncClientMock).not.toHaveBeenCalled()
+        expect(notifyRunnerSessionStartedMock).not.toHaveBeenCalled()
     })
 
     it('allows reopen of CLI self-archived sessions (archivedBy=cli)', async () => {

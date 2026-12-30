@@ -10,7 +10,7 @@ vi.mock('cross-spawn', () => ({
     }
 }))
 
-import { getHapiRunnerProcessIdentity, isProcessAlive, killProcess, killProcessTreeByPid, probeProcessLiveness } from './process'
+import { currentMoment, getHapiRunnerProcessIdentity, isGone, isProcessAlive, killProcess, killProcessTreeByPid, probeLeftoverProcesses, probeProcessLiveness, stopLeftoverProcesses } from './process'
 import { monotonicTimeMs } from './time'
 import { windowsSystemTool } from './windowsSystemTools'
 
@@ -688,5 +688,85 @@ describe('probeProcessLiveness', () => {
         throwingKill()
         expect(probeProcessLiveness(4242)).toBe('exited')
         expect(spawnSyncMock).not.toHaveBeenCalled()
+    })
+})
+
+describe('isGone', () => {
+    afterEach(() => {
+        vi.restoreAllMocks()
+        spawnSyncMock.mockReset()
+        if (originalPlatformDescriptor) Object.defineProperty(process, 'platform', originalPlatformDescriptor)
+    })
+
+    it.each([
+        { platform: 'linux', answer: null, expected: false },
+        { platform: 'linux', answer: 'ESRCH', expected: true },
+        { platform: 'linux', answer: 'EPERM', expected: false },
+        { platform: 'win32', answer: 'EPERM', expected: false }
+    ] as const)('says $expected on $platform if a signal gets the answer $answer', ({ platform, answer, expected }) => {
+        setPlatform(platform)
+        spawnSyncMock.mockReturnValue(completed('', 1))
+        vi.spyOn(process, 'kill').mockImplementation(() => {
+            if (answer) throw Object.assign(new Error(answer), { code: answer })
+            return true
+        })
+        // No process has a PID as high as this one.
+        expect(isGone(2 ** 30)).toBe(expected)
+    })
+
+    it('believes tasklist on Windows', () => {
+        setPlatform('win32')
+        spawnSyncMock.mockReturnValue(completed('INFO: No tasks are running which match the specified criteria.'))
+        expect(isGone(4242)).toBe(true)
+        spawnSyncMock.mockReturnValue(completed('node.exe 4242 Console 1 10,000 K'))
+        expect(isGone(4242)).toBe(false)
+    })
+})
+
+describe('probeLeftoverProcesses', () => {
+    afterEach(() => {
+        vi.restoreAllMocks()
+        spawnSyncMock.mockReset()
+        if (originalPlatformDescriptor) Object.defineProperty(process, 'platform', originalPlatformDescriptor)
+    })
+
+    it.each([
+        { answer: null, left: 'left' },
+        { answer: 'EPERM', left: 'left' },
+        { answer: 'ESRCH', left: 'none' },
+    ])('asks for the process group on POSIX ($answer)', ({ answer, left }) => {
+        setPlatform('linux')
+        const kill = vi.spyOn(process, 'kill').mockImplementation(() => {
+            if (answer) throw Object.assign(new Error(answer), { code: answer })
+            return true
+        })
+        expect(probeLeftoverProcesses(4242)).toBe(left)
+        expect(kill).toHaveBeenCalledExactlyOnceWith(-4242, 0)
+    })
+
+    it.each([
+        { running: 'its agent', processes: [[4300, 4242, 1]], left: 'left' },
+        { running: 'nothing', processes: [[4300, 4100, 1]], left: 'none' },
+        { running: 'its agent and a process that has its PID by now', processes: [[4300, 4242, 1], [4242, 4100, 2]], left: 'left' },
+        { running: 'only that process and its child', processes: [[4242, 4100, 2], [4300, 4242, 3]], left: 'none' },
+        { running: 'only this runner, as its child', processes: [], parentPid: 4242, left: 'none' },
+        { running: 'only another process that is the runner, as its child', processes: [[4300, 4242, 1]], runnerPid: 4300, left: 'none' },
+        { running: 'who knows what', processes: null, left: 'unknown' },
+    ])('says $left on Windows if $running is running', async ({ processes, parentPid, runnerPid, left }) => {
+        setPlatform('win32')
+        const rows = processes?.map(([ProcessId, ParentProcessId, second]) =>
+            ({ ProcessId, ParentProcessId, CreationDate: `2026-01-01T00:00:0${second}.0000000Z` }))
+        spawnSyncMock.mockReturnValue(rows ? completed(JSON.stringify([{ ProcessId: process.pid, ParentProcessId: parentPid }, ...rows])) : completed('', 1))
+        expect(probeLeftoverProcesses(4242, runnerPid)).toBe(left)
+        const kill = vi.spyOn(process, 'kill').mockReturnValue(true)
+        await expect(stopLeftoverProcesses(4242, { lastSeen: currentMoment(), sessionIds: [], runnerPid }, { read: () => [], write: () => {} })).resolves.toBe(left === 'none')
+        expect(kill).not.toHaveBeenCalled()
+    })
+
+    it.each([0, 1, -1, NaN])('does not signal every process for the PID %s', (pid) => {
+        setPlatform('linux')
+        const kill = vi.spyOn(process, 'kill').mockReturnValue(true)
+        expect(probeLeftoverProcesses(pid)).toBe('none')
+        expect(kill).not.toHaveBeenCalled()
     })
 })

@@ -1,6 +1,8 @@
 import type { ChildProcess } from 'node:child_process';
 import spawn from 'cross-spawn';
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
+import os from 'node:os';
+import { HAPI_SESSION_ID_ENV } from '@/agent/cursorOriginEnv';
 import { monotonicTimeMs } from '@/utils/time';
 import { stopWindowsProcessTree, type WindowsStopReport } from './windowsProcessStop';
 import { windowsSystemTool } from './windowsSystemTools';
@@ -142,14 +144,15 @@ export function getProcessStartMarker(pid: number): string | null {
   return result.stdout?.toString().trim() || null;
 }
 
+type WindowsProcess = { pid: number; parentPid: unknown; startMarker: string | null };
+
 /** A fresh complete listing. Null means unavailable, never proof of absence. */
-export function readWindowsProcessStartMarkers(): ReadonlyMap<number, string | null> | null {
-  if (!isWindows()) return null;
+function listWindowsProcesses(): WindowsProcess[] | null {
   try {
     const command = [
       "$ErrorActionPreference='Stop'",
       'trap { exit 1 }',
-      'Get-CimInstance Win32_Process | Select-Object ProcessId,'
+      'Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId,'
         + `@{N='CreationDate';E={if ($_.CreationDate) { ${WINDOWS_CIM_CREATION_DATE_MARKER_EXPR} } else { $null }}}`
         + ' | ConvertTo-Json -Compress',
     ].join('\n');
@@ -159,19 +162,28 @@ export function readWindowsProcessStartMarkers(): ReadonlyMap<number, string | n
     if (result.error || result.status !== 0) return null;
     const parsed: unknown = JSON.parse(result.stdout?.toString() ?? '');
     const rows = Array.isArray(parsed) ? parsed : [parsed];
-    const markers = new Map<number, string | null>();
+    const processes = new Map<number, WindowsProcess>();
     for (const value of rows) {
       if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
       const row = value as Record<string, unknown>;
       if (typeof row.ProcessId !== 'number' || !Number.isInteger(row.ProcessId)
-        || row.ProcessId < 0 || markers.has(row.ProcessId)) return null;
-      markers.set(row.ProcessId, typeof row.CreationDate === 'string' && row.CreationDate.length > 0
-        ? row.CreationDate : null);
+        || row.ProcessId < 0 || processes.has(row.ProcessId)) return null;
+      processes.set(row.ProcessId, {
+        pid: row.ProcessId,
+        parentPid: row.ParentProcessId,
+        startMarker: typeof row.CreationDate === 'string' && row.CreationDate.length > 0 ? row.CreationDate : null,
+      });
     }
     // This caller remains alive for the whole query. Missing it makes the
     // listing unverifiable; do not infer that any other PID has exited.
-    return markers.has(process.pid) ? markers : null;
+    return processes.has(process.pid) ? [...processes.values()] : null;
   } catch { return null; }
+}
+
+export function readWindowsProcessStartMarkers(): ReadonlyMap<number, string | null> | null {
+  if (!isWindows()) return null;
+  const processes = listWindowsProcesses();
+  return processes && new Map(processes.map(({ pid, startMarker }) => [pid, startMarker]));
 }
 
 // ponytail: ps -p is cheap and avoids PID-reuse false positives after OS upgrades/reboots
@@ -449,6 +461,33 @@ export function collectProcessTreePids(pid: number): number[] | 'scan_failed' {
   return isWindows() ? collectWindowsProcessTree(n) : collectProcessTree(n);
 }
 
+/** Whether a detached child that has exited left processes running, such as its agent. */
+export function probeLeftoverProcesses(pid: number, runnerPid = process.pid): 'none' | 'left' | 'unknown' {
+  if (!Number.isInteger(pid) || pid <= 1) return 'none';
+  if (isWindows()) {
+    const processes = listWindowsProcesses();
+    if (!processes) return 'unknown';
+    // Windows reuses a PID even if children of its last owner are still running.
+    const ownerSince = processes.find((running) => running.pid === pid)?.startMarker;
+    return processes.some((running) => running.parentPid === pid
+      // The first session after an upgrade starts the new runner.
+      && running.pid !== runnerPid
+      && !(ownerSince && running.startMarker && running.startMarker >= ownerSince)) ? 'left' : 'none';
+  }
+  // A detached child leads its own process group.
+  return exists(-pid) ? 'left' : 'none';
+}
+
+/** For a process or, if negative, a process group. Also true if it is another user's. */
+function exists(target: number): boolean {
+  try {
+    process.kill(target, 0);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === 'EPERM';
+  }
+}
+
 /**
  * Kills a process and all its descendants.
  * Signals are sent synchronously (children first) to work in exit handlers,
@@ -491,6 +530,212 @@ async function killProcessTree(pid: number, force: boolean, deadlineMs?: number,
   }
 
   return pids.every((candidate) => !isProcessAlive(candidate));
+}
+
+/** Unlike the time, nobody can set the uptime. It is in seconds, sometimes rounded up to whole ones. */
+export type Moment = { time: number; uptime: number };
+
+export const currentMoment = (): Moment => ({ time: Date.now(), uptime: os.uptime() });
+
+type RunningProcess = {
+  pid: number;
+  parentPid: number;
+  groupId: number;
+  isZombie: boolean;
+  /** In seconds: on Linux since the boot, elsewhere since 1970. */
+  startedAt: number;
+};
+
+/** On Linux, the start times that `ps` shows change whenever the clock is set. */
+function readLinuxProcess(pid: number): RunningProcess | undefined {
+  let stat: string;
+  try {
+    stat = readFileSync(`/proc/${pid}/stat`, 'utf8');
+  } catch {
+    // It has ended or is hidden.
+    return undefined;
+  }
+  // The name of the command, in parentheses, can contain anything.
+  const [state, parentPid, groupId, ...fields] = stat.slice(stat.lastIndexOf(')') + 2).split(' ');
+  return {
+    pid,
+    parentPid: Number(parentPid),
+    groupId: Number(groupId),
+    isZombie: state === 'Z',
+    startedAt: Number(fields[16]) / 100,
+  };
+}
+
+function readProcessesWithPs(selection: string[]): RunningProcess[] {
+  const result = spawn.sync('ps', [...selection, 'pid=,ppid=,pgid=,stat=,lstart='], {
+    encoding: 'utf8',
+    env: { ...process.env, LC_ALL: 'C', TZ: 'UTC' },
+    maxBuffer: 64 * 1024 * 1024,
+    timeout: SPAWN_SYNC_TIMEOUT_MS,
+  });
+  if (result.error || result.status !== 0) return [];
+  return result.stdout.split('\n').filter(Boolean).map((line) => {
+    const [pid, parentPid, groupId, state, ...startedAt] = line.trim().split(/\s+/);
+    return {
+      pid: Number(pid),
+      parentPid: Number(parentPid),
+      groupId: Number(groupId),
+      isZombie: state.startsWith('Z'),
+      startedAt: Date.parse(`${startedAt.join(' ')} UTC`) / 1000,
+    };
+  });
+}
+
+/** Null if they cannot be listed. */
+function listProcesses(): RunningProcess[] | null {
+  const processes = process.platform === 'linux'
+    ? readdirSync('/proc').flatMap((name) => /^\d+$/.test(name) ? readLinuxProcess(Number(name)) ?? [] : [])
+    : readProcessesWithPs(['axo']);
+  // Without this process, the listing is not complete.
+  return processes.some(({ pid }) => pid === process.pid) ? processes : null;
+}
+
+/** Whether its PID still belongs to it and not to a later process. */
+function isStillThere({ pid, startedAt }: RunningProcess): boolean {
+  const current = process.platform === 'linux'
+    ? readLinuxProcess(pid)
+    : readProcessesWithPs(['-p', String(pid), '-o']).find((running) => running.pid === pid);
+  return current?.startedAt === startedAt;
+}
+
+/** Whether a process has ended, but its parent has not collected it. In a Linux container, that may never happen. */
+export function isZombie(pid: number): boolean {
+  return readLinuxProcess(pid)?.isZombie === true;
+}
+
+/** Whether a process is certainly gone. If not, a later one may also have its PID. */
+export function isGone(pid: number): boolean {
+  return isWindows() ? probeProcessLiveness(pid) === 'exited' : !exists(pid) || isZombie(pid);
+}
+
+/** Whether /proc leaves out processes of other users. */
+function hidesProcesses(): boolean {
+  if (process.platform !== 'linux') return false;
+  try {
+    return /^\S+ \/proc proc \S*\bhidepid=/m.test(readFileSync('/proc/self/mounts', 'utf8'));
+  } catch {
+    return true;
+  }
+}
+
+/** Whether a group without a running process in the listing may have one that is hidden. */
+function mayHaveHiddenMembers(groupId: number, listed: RunningProcess[]): boolean {
+  const leader = listed.find(({ pid }) => pid === groupId);
+  // Nobody gets this PID while the group has members.
+  if (leader ? !leader.isZombie : exists(groupId)) return false;
+  // Zombies are members, too.
+  const hasOnlyZombies = listed.some((member) => member.groupId === groupId) && !hidesProcesses();
+  return !hasOnlyZombies && exists(-groupId);
+}
+
+/** Whether it is certain, although start times are cut off: on Linux to hundredths of a second, by `ps` to seconds. */
+function startedBefore({ startedAt }: RunningProcess, moment: Moment): boolean {
+  if (process.platform === 'linux') return startedAt < moment.uptime - 1;
+  const secondsSince = os.uptime() + 1 - moment.uptime;
+  // By today's clock, too: if it was set back since, later processes have earlier start times.
+  return startedAt + 1 <= Math.min(moment.time, Date.now() - secondsSince * 1000) / 1000;
+}
+
+function canSignal(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** The HAPI session that a process was started in. Only Linux tells. */
+function readSessionId(pid: number): string | undefined {
+  const name = `${HAPI_SESSION_ID_ENV}=`;
+  try {
+    return readFileSync(`/proc/${pid}/environ`, 'utf8').split('\0').find((entry) => entry.startsWith(name))?.slice(name.length);
+  } catch {
+    return undefined;
+  }
+}
+
+export type LeftoverProcess = [pid: number, startedAt: number];
+
+/**
+ * Stops what a detached child left running when it was killed. Resolves to
+ * false if something of it is, or may be, still running.
+ *
+ * A PID is not reused while its process group has members. So the group is the
+ * child's if one of them started before the child was last seen alive, or in its
+ * session, or is its server, and it has ended if there is a new leader. Any other
+ * group is left alone, and so is everything on Windows.
+ *
+ * Commands run in groups of their own. Once their parent is gone, only the
+ * `leftovers` that an earlier attempt noted down lead to them.
+ *
+ * An agent can have started the runner, and that has started all the other
+ * sessions. So it is left alone, but not everything below it: in a container
+ * where it is the first process, what a killed child left moves there.
+ */
+export async function stopLeftoverProcesses(
+  pid: number,
+  child: { lastSeen?: Moment; sessionIds: string[]; serverPid?: number; runnerPid?: number },
+  leftovers: { read: () => LeftoverProcess[]; write: (found: LeftoverProcess[]) => void }
+): Promise<boolean> {
+  if (probeLeftoverProcesses(pid, child.runnerPid) === 'none' && leftovers.read().length === 0) return true;
+  if (isWindows()) return false;
+
+  const isRunner = (running: RunningProcess) => running.pid === process.pid || running.pid === child.runnerPid;
+  let known = new Map<number, number>();
+  const isKnown = (running: RunningProcess) => known.get(running.pid) === running.startedAt;
+  const isOurs = (running: RunningProcess) => isKnown(running)
+    || running.pid === child.serverPid
+    || (child.lastSeen !== undefined && startedBefore(running, child.lastSeen))
+    || child.sessionIds.includes(readSessionId(running.pid) ?? '');
+
+  for (const signal of ['SIGTERM', 'SIGKILL', 'SIGKILL', null] as const) {
+    // Listed anew before every signal: by now, a PID may be somebody else's.
+    const listed = listProcesses();
+    if (!listed) return false;
+    const processes = listed.filter(({ isZombie }) => !isZombie);
+    // Only read now: whoever else stops them notes them down before it signals.
+    known = new Map([...known, ...leftovers.read()]);
+    const group = processes.filter(({ groupId }) => groupId === pid);
+    const hasNewLeader = group.some((running) => running.pid === pid);
+    const isGroupOurs = !hasNewLeader && group.some(isOurs);
+    if (group.length > 0 && !hasNewLeader && !isGroupOurs) return false;
+
+    const left = new Set(processes.filter((running) => !isRunner(running)
+      && (isKnown(running) || (isGroupOurs && running.groupId === pid))));
+    for (const { pid: parent } of left) {
+      for (const running of processes) {
+        if (running.parentPid === parent && !isRunner(running)) left.add(running);
+      }
+    }
+    for (const running of left) {
+      // With sudo, a command runs as another user and can't be stopped from
+      // here. In the child's own group, such a process may be the agent.
+      if (running.groupId !== pid && !canSignal(running.pid)) left.delete(running);
+    }
+    known = new Map([...left].map((running) => [running.pid, running.startedAt]));
+    leftovers.write([...known]);
+    if (left.size === 0) return !mayHaveHiddenMembers(pid, listed);
+    if (!signal) break;
+    for (const running of left) {
+      if (!isStillThere(running)) continue;
+      try {
+        process.kill(running.pid, signal);
+      } catch {
+        // Gone, or another user's.
+      }
+    }
+    const deadline = Date.now() + 2000;
+    while (Date.now() < deadline && [...left].some((running) => isProcessAlive(running.pid))) {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+  }
+  return false;
 }
 
 /** Kill a PID and all descendants, verifying the complete tree is gone. */

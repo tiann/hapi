@@ -522,6 +522,8 @@ export async function bootstrapExistingSession(options: {
     workingDirectory: string
     metadataOverrides?: Partial<Metadata>
     requireMetadataFlush?: (metadata: Metadata | null | undefined) => boolean
+    /** A person opened it and the hub does not know yet: it must not reopen it by itself as well. */
+    announce?: boolean
 }): Promise<SessionBootstrapResult> {
     const startedBy = options.startedBy ?? 'terminal'
     const api = await ApiClient.create()
@@ -561,6 +563,7 @@ export async function bootstrapExistingSession(options: {
             + '(use hub reopen to clear archive metadata first)'
         )
     }
+    if (options.announce && !sessionInfo.active) await api.prepareSessionForLocalResume(options.sessionId)
     const baseMetadata = buildSessionMetadata({
         flavor: options.flavor,
         startedBy,

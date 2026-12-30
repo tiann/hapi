@@ -32,6 +32,7 @@ import { RUNNER_CAPABILITIES } from '@hapi/protocol'
 import type { RunnerState, Machine, MachineMetadata } from './types'
 import { RunnerStateSchema, MachineMetadataSchema } from './types'
 import { getInstalledCliMtimeMs } from '@/runner/controlClient'
+import type { ChildExitNotice } from '@/runner/childExitNotice'
 import { backoff } from '@/utils/time'
 import { getInvokedCwd } from '@/utils/invokedCwd'
 import { RpcHandlerManager } from './rpc/RpcHandlerManager'
@@ -195,6 +196,7 @@ export class ApiMachineClient {
     private connectFailureStreak = 0
     private failoverAfter = DEFAULT_FAILOVER_AFTER
     private primaryEntryRetryTimer: ReturnType<typeof setTimeout> | null = null
+    private readonly unconfirmedExits = new Map<ChildExitNotice, () => void>()
     private rpcHandlerManager: RpcHandlerManager
     private readonly usageQueryService: UsageQueryService
 
@@ -826,6 +828,31 @@ export class ApiMachineClient {
         })
     }
 
+    /**
+     * Reports a child that was killed, or that died while no runner was
+     * watching. Nothing else makes the hub continue its turn, so every
+     * connection sends this again until the hub confirms it. Older hubs never do.
+     */
+    reportExitUntilConfirmed(notice: ChildExitNotice): Promise<void> {
+        return new Promise((resolve) => {
+            this.unconfirmedExits.set(notice, resolve)
+            if (this.socket?.connected) this.sendUnconfirmedExit(notice, resolve)
+        })
+    }
+
+    private sendUnconfirmedExit(notice: ChildExitNotice, confirm: () => void): void {
+        this.socket.emit('session-child-exited', {
+            ...notice,
+            machineId: this.machine.id,
+            time: notice.time ?? Date.now()
+        }, () => {
+            this.unconfirmedExits.delete(notice)
+            // The hub waits for the first health reading from after the kill.
+            if (notice.killed) this.startKeepAlive()
+            confirm()
+        })
+    }
+
     connect(): void {
         // Snapshot the rotation ring on connect: primary entry first, fallback
         // entries from env after. Unset/blank env yields a single-entry ring,
@@ -866,6 +893,7 @@ export class ApiMachineClient {
             this.connectFailureStreak = 0
             this.schedulePrimaryEntryRetry()
             this.rpcHandlerManager.onSocketConnect(this.socket)
+            for (const [notice, confirm] of this.unconfirmedExits) this.sendUnconfirmedExit(notice, confirm)
             this.updateRunnerState((state) => ({
                 ...(state ?? {}),
                 status: 'running',

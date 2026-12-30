@@ -1,6 +1,6 @@
 import type { Database } from 'bun:sqlite'
 import { prepareCached } from './statementCache'
-import { recordUserMessage } from './sessionUserActivity'
+import { isUserInputMessage, recordUserMessage } from './sessionUserActivity'
 import { randomUUID } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
 import { z } from 'zod'
@@ -156,7 +156,9 @@ export function addMessage(
     localId?: string,
     scheduledAt?: number | null,
     createdAt?: number,
-    receivedAt?: number
+    receivedAt?: number,
+    /** For a prompt that is not handed over yet. `sentAt`: when it was sent, if it had to be translated first. */
+    prompt?: { sentAt?: number }
 ): StoredMessage {
     const now = Date.now()
     // Client-provided origin timestamp (e.g. a Claude transcript entry's own
@@ -205,9 +207,9 @@ export function addMessage(
         const previousHead = getNewestMessagePosition(db, sessionId)
         prepareCached(db, `
             INSERT INTO messages (
-                id, session_id, content, created_at, received_at, seq, local_id, invoked_at, scheduled_at
+                id, session_id, content, created_at, received_at, seq, local_id, invoked_at, scheduled_at, agent_delivered
             ) VALUES (
-                @id, @session_id, @content, @created_at, @received_at, @seq, @local_id, @invoked_at, @scheduled_at
+                @id, @session_id, @content, @created_at, @received_at, @seq, @local_id, @invoked_at, @scheduled_at, @agent_delivered
             )
         `).run({
             id,
@@ -222,7 +224,8 @@ export function addMessage(
             seq: msgSeq,
             local_id: localId ?? null,
             invoked_at: invokedAt,
-            scheduled_at: scheduledAt ?? null
+            scheduled_at: scheduledAt ?? null,
+            agent_delivered: prompt ? 0 : null
         })
         indexMessageContent(db, {
             id,
@@ -242,7 +245,7 @@ export function addMessage(
                 prepareCached(db, 'UPDATE messages SET content_revision = (SELECT content_revision FROM sessions WHERE id = ?) WHERE id = ?').run(sessionId, id)
             }
         }
-        recordUserMessage(db, sessionId, content, stampedAt)
+        recordUserMessage(db, sessionId, content, prompt?.sentAt ?? stampedAt)
         const positionAt = invokedAt ?? stampedAt
         if (previousHead && positionAt < previousHead.at) bumpAppendEpoch(db, sessionId)
         const row = prepareCached(db, 'SELECT * FROM messages WHERE id = ?').get(id) as DbMessageRow | undefined
@@ -1503,22 +1506,42 @@ export function getMatureScheduledMessages(
  *  ack does.  If the session-end sweep stamped a mature scheduled row as
  *  invoked, a subsequent CLI re-attach would never see the row in the
  *  mature-scan results (it filters on invoked_at IS NULL), and the user's
- *  scheduled prompt would be silently dropped.  See HAPI Bot R4 finding. */
+ *  scheduled prompt would be silently dropped.  See HAPI Bot R4 finding.
+ *  `scheduledUntil` includes those that were due by then, for a caller that
+ *  holds rows instead of stamping them. */
 export function getImmediateQueuedLocalMessages(
     db: Database,
-    sessionId: string
+    sessionId: string,
+    scheduledUntil = 0
 ): StoredMessage[] {
     const rows = prepareCached(db, `
         SELECT * FROM messages
         WHERE session_id = ?
           AND invoked_at IS NULL
           AND local_id IS NOT NULL
-          AND scheduled_at IS NULL
+          AND (scheduled_at IS NULL OR scheduled_at <= ?)
           AND delivery_state = 'queued'
         ORDER BY seq ASC
-    `).all(sessionId) as DbMessageRow[]
+    `).all(sessionId, scheduledUntil) as DbMessageRow[]
     return rows.map(toStoredMessage)
         .filter((message) => unwrapRoleWrappedRecordEnvelope(message.content)?.role === 'user')
+}
+
+/** localIds of the newest prompts, from any sender, that reached the agent, newest first. */
+export function getNewestPromptLocalIds(db: Database, sessionId: string, limit: number): string[] {
+    const localIds: string[] = []
+    const rows = db.prepare(`
+        SELECT local_id, content FROM messages
+        WHERE session_id = ? AND local_id IS NOT NULL
+          AND invoked_at IS NOT NULL AND agent_delivered IS NOT 0
+        ORDER BY COALESCE(invoked_at, created_at) DESC, seq DESC
+    `).iterate(sessionId) as Iterable<{ local_id: string; content: string | Uint8Array }>
+    for (const row of rows) {
+        if (!isUserInputMessage(decodeMessageContent(row.content))) continue
+        localIds.push(row.local_id)
+        if (localIds.length === limit) break
+    }
+    return localIds
 }
 
 /**
@@ -1865,6 +1888,16 @@ export function markMessagesInvoked(
         return changes
     })
 }
+
+/** Notes that queued prompts may have reached the session's process. Until then, their `agent_delivered` is 0. */
+export function markMessagesHandedOver(db: Database, sessionId: string, localIds: string[]): number {
+    if (localIds.length === 0) return 0
+    return prepareCached(db, `
+        UPDATE messages SET agent_delivered = NULL
+        WHERE session_id = ? AND local_id IN (${localIds.map(() => '?').join(', ')}) AND invoked_at IS NULL
+    `).run(sessionId, ...localIds).changes
+}
+
 /** Move an uninvoked steer through its durable delivery states. */
 export function setMessagesDeliveryState(
     db: Database,

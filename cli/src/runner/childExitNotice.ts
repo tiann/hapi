@@ -2,6 +2,10 @@ export type ChildExitNotice = {
     sid: string
     pid: number
     processStartMarker?: string
+    /** When a runner noticed it, unless it happened while none was watching. */
+    time?: number
+    whileRunnerDown?: boolean
+    killed?: boolean
 }
 
 type ExitTrackedSession = {

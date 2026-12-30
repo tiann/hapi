@@ -5,7 +5,7 @@ import type { AgentState, ClearOpencodeSessionCallbackRequest, ClearOpencodeSess
 import { applyHubAgentTitlePolicy } from '@/modules/common/agentTitlePolicy'
 import { applyHubSessionSummaryContract } from '@/modules/common/sessionSummaryInstruction'
 import { setAutoBridgeTransientModelErrors } from '@/cursor/cursorModelErrorBridgePrefs'
-import type { LocalResumeTarget, LocalResumeTargetByAgentResponse, ResumableSession } from '@hapi/protocol'
+import type { LocalResumePrepareRequest, LocalResumeTarget, LocalResumeTargetByAgentResponse, ResumableSession } from '@hapi/protocol'
 import {
     AgentStateSchema,
     ClearOpencodeSessionResponseSchema,
@@ -342,10 +342,10 @@ export class ApiClient {
      * Before reopening an inactive session from this terminal: the hub clears a
      * hub-authored archive (which `--existing-session-id` bootstrap refuses).
      */
-    async prepareSessionForLocalResume(sessionId: string): Promise<void> {
+    async prepareSessionForLocalResume(sessionId: string, request?: LocalResumePrepareRequest): Promise<void> {
         const response = await axios.post(
             `${configuration.apiUrl}/cli/sessions/${encodeURIComponent(sessionId)}/prepare-local-resume`,
-            {},
+            request ?? {},
             {
                 headers: this.authHeaders(),
                 timeout: 60_000
@@ -354,6 +354,20 @@ export class ApiClient {
         const parsed = LocalResumePrepareResponseSchema.safeParse(response.data)
         if (!parsed.success || !parsed.data.ok) {
             throw apiValidationError('Invalid /cli/sessions/:id/prepare-local-resume response', response)
+        }
+    }
+
+    /**
+     * The same for a session that the hub may still take for active, although
+     * its process is gone. Resolves to false if the session is active.
+     */
+    async prepareExitedSessionForLocalResume(sessionId: string, request: LocalResumePrepareRequest): Promise<boolean> {
+        try {
+            await this.prepareSessionForLocalResume(sessionId, request)
+            return true
+        } catch (error) {
+            if (axios.isAxiosError(error) && error.response?.status === 409) return false
+            throw error
         }
     }
 

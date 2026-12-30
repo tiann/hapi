@@ -5,7 +5,7 @@ import { randomUUID, createHash } from 'node:crypto';
 import { realpathSync } from 'node:fs';
 import { z } from 'zod';
 import { configuration } from '@/configuration';
-import { getProcessStartMarker, isProcessAlive } from '@/utils/process';
+import { getProcessStartMarker, isProcessAlive, isZombie } from '@/utils/process';
 import { windowsGenerationMayBeAlive, type WindowsProcessTable } from '@/utils/windowsProcessStop';
 import { withSettingsFileLock } from '@hapi/protocol/settingsFileLock';
 
@@ -31,8 +31,12 @@ export function codexHome(): string {
     try { return realpathSync(home); } catch { return home; }
 }
 
+function isRunning(pid: number): boolean {
+    return isProcessAlive(pid) && !isZombie(pid);
+}
+
 export function runtimeAlive(record: CodexRuntimeRecord): boolean {
-    return isProcessAlive(record.pid) && getProcessStartMarker(record.pid) === record.marker;
+    return isRunning(record.pid) && getProcessStartMarker(record.pid) === record.marker;
 }
 
 function generationMayBeAlive(pid: number, marker?: string, snapshot?: ReadonlyMap<number, string | null> | WindowsProcessTable | null): boolean {
@@ -43,7 +47,7 @@ function generationMayBeAlive(pid: number, marker?: string, snapshot?: ReadonlyM
         const actual = typeof entry === 'object' && entry !== null ? entry.marker : entry;
         return !actual || !marker || actual === marker;
     }
-    if (!isProcessAlive(pid)) return false;
+    if (!isRunning(pid)) return false;
     const actual = getProcessStartMarker(pid);
     // A failed OS probe is not evidence that the engine exited.
     return !actual || !marker || actual === marker;

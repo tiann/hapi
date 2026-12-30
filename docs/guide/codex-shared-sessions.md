@@ -251,8 +251,10 @@ machine, a loaded native source, or a Runner needing an upgrade produces an erro
 - Wrapper/app-server crash: no automatic replay of accepted or uncertain writes.
   A durable per-session queue ledger records unknown outcomes before dispatch.
 - Cold resume checks wrapper **and** app-server process generations. A live
-  orphan or an unverifiable generation blocks recovery. Inspect and explicitly
-  stop that orphan before resuming; never just delete its ownership record.
+  orphan or an unverifiable generation blocks recovery. When a wrapper that the
+  Runner started is killed, the Runner stops its app-server (not on Windows).
+  Inspect and explicitly stop any other orphan before resuming; never just
+  delete its ownership record.
 - Unconfirmed lifecycle operations are quarantined and logged; blindly repeating
   `/new`, fork, or send can otherwise create duplicate work.
 - Active legacy local/remote sessions are not hot-migrated. Stop them explicitly

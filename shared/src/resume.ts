@@ -64,6 +64,17 @@ export const LocalHandoffResponseSchema = z.object({
 
 export type LocalHandoffResponse = z.infer<typeof LocalHandoffResponseSchema>
 
+/**
+ * `POST /cli/sessions/:id/prepare-local-resume`, optional. `exited` = processes
+ * of the session that the terminal has found gone, maybe before the hub.
+ */
+export const LocalResumePrepareRequestSchema = z.object({
+    machineId: z.string().min(1),
+    exited: z.array(z.object({ pid: z.number().int().positive(), processStartMarker: z.string().min(1) }))
+})
+
+export type LocalResumePrepareRequest = z.infer<typeof LocalResumePrepareRequestSchema>
+
 /** `POST /cli/sessions/:id/prepare-local-resume`; `revived` = a hub archive was cleared. */
 export const LocalResumePrepareResponseSchema = z.object({
     ok: z.boolean(),

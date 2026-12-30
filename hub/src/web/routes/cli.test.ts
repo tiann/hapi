@@ -186,8 +186,12 @@ describe('cli resume routes', () => {
             active: { type: 'error', message: 'Session is active', code: 'session_active' },
             missing: { type: 'error', message: 'Session not found', code: 'session_not_found' }
         }
+        const requests: unknown[] = []
         const app = createApp({
-            prepareLocalResume: async (sessionId: string) => results[sessionId]
+            prepareLocalResume: async (sessionId: string, _namespace: string, request: unknown) => {
+                requests.push(request)
+                return results[sessionId]
+            }
         } as never)
 
         const ok = await app.request('/cli/sessions/revive/prepare-local-resume', { method: 'POST', headers: authHeaders() })
@@ -198,6 +202,12 @@ describe('cli resume routes', () => {
         expect(active.status).toBe(409)
         const missing = await app.request('/cli/sessions/missing/prepare-local-resume', { method: 'POST', headers: authHeaders() })
         expect(missing.status).toBe(404)
+
+        const request = { machineId: 'machine-1', exited: [{ pid: 4242, processStartMarker: 'generation' }] }
+        for (const body of [request, {}, { ...request, exited: [{ pid: 0, processStartMarker: 'generation' }] }]) {
+            await app.request('/cli/sessions/revive/prepare-local-resume', { method: 'POST', headers: authHeaders(), body: JSON.stringify(body) })
+        }
+        expect(requests).toEqual([undefined, undefined, undefined, request, undefined, undefined])
     })
 
     it('follows merged-away session redirects for CLI lookups', async () => {

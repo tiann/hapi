@@ -3,13 +3,13 @@ import { mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 
-const state = vi.hoisted(() => ({ home: '', auth: 'token', processes: new Map<number, string | undefined>() }));
+const state = vi.hoisted(() => ({ home: '', auth: 'token', processes: new Map<number, string | undefined>(), zombies: new Set<number>() }));
 vi.mock('@/configuration', () => ({ configuration: { get happyHomeDir() { return state.home; }, apiUrl: 'hub', get cliApiToken() { return state.auth; } } }));
-vi.mock('@/utils/process', () => ({ isProcessAlive: (pid: number) => state.processes.has(pid), getProcessStartMarker: (pid: number) => state.processes.get(pid) }));
+vi.mock('@/utils/process', () => ({ isProcessAlive: (pid: number) => state.processes.has(pid), getProcessStartMarker: (pid: number) => state.processes.get(pid), isZombie: (pid: number) => state.zombies.has(pid) }));
 import { findAttachedBinding, findColdBinding, findRuntime, readRuntimes, runtimeAlive, runtimeAuthHash, runtimeMayBeAlive, saveRuntime, withThreadOwnership, type CodexRuntimeRecord } from './registry';
 
 const directories: string[] = [];
-afterEach(async () => { state.processes.clear(); state.auth = 'token'; await Promise.all(directories.splice(0).map(path => rm(path, { recursive: true, force: true }))); });
+afterEach(async () => { state.processes.clear(); state.zombies.clear(); state.auth = 'token'; await Promise.all(directories.splice(0).map(path => rm(path, { recursive: true, force: true }))); });
 async function fixture(): Promise<CodexRuntimeRecord> {
     const home = await mkdtemp(join(tmpdir(), 'hapi-owner-')); directories.push(home); state.home = join(home, 'hapi');
     return { id: 'owner', pid: 1111, marker: 'worker-start', serverPid: 2222, serverMarker: 'server-start', command: 'codex', args: [],
@@ -86,6 +86,15 @@ describe('shared runtime ownership', () => {
         state.processes.delete(1111); state.processes.set(2222, 'server-start'); expect(runtimeMayBeAlive(owner)).toBe(true);
         await saveRuntime(owner);
         await expect(withThreadOwnership(owner.codexHome, 'thread', 'new', async () => {})).rejects.toThrow('orphaned');
+    });
+    it('frees a thread whose wrapper and engine were killed but are never collected', async () => {
+        const owner = await fixture(); state.processes.set(1111, owner.marker); state.processes.set(2222, owner.serverMarker); await saveRuntime(owner);
+        const claim = () => withThreadOwnership(owner.codexHome, 'thread', 'new', async () => 'safe');
+        state.zombies.add(1111);
+        expect(await findRuntime('sid')).toBeUndefined();
+        await expect(claim()).rejects.toThrow('orphaned');
+        state.zombies.add(2222);
+        await expect(claim()).resolves.toBe('safe');
     });
     it('protects one native store even across HAPI homes and scopes attach by authentication', async () => {
         const owner = await fixture(); state.processes.set(1111, owner.marker); await saveRuntime(owner);

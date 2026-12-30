@@ -157,7 +157,7 @@ function setup(
         content: { text: string }
         meta: Record<string, unknown>
     })
-    return { service, session, sentContents, cliEmitted }
+    return { store, service, session, sentContents, cliEmitted }
 }
 
 describe('MessageService input translation', () => {
@@ -177,6 +177,96 @@ describe('MessageService input translation', () => {
         expect(content.content.text).toBe('修复登录 bug')
         expect(content.meta.translatedFrom).toBeUndefined()
         expect(content.meta.translationFailed).toBe(true)
+    })
+
+    it('tells when the prompts that are being translated are stored', async () => {
+        const translations: Array<(text: string) => void> = []
+        const { service, session, sentContents } = setup({
+            translate: () => new Promise((resolve) => { translations.push(resolve) })
+        })
+        const settle = () => new Promise((resolve) => setTimeout(resolve, 0))
+        expect(service.whenTranslated(session.id)).toBeUndefined()
+        const invalid = service.sendMessage(session.id, { text: '你好', scheduledAt: 1, attachments: [{} as never] })
+        const afterFirst = service.whenTranslated(session.id)!
+        const valid = service.sendMessage(session.id, { text: '再见', localId: 'l1' })
+        const stored = service.whenTranslated(session.id)!.then(() => sentContents().length)
+        await settle()
+        translations[0]!('Hello')
+        await expect(invalid).rejects.toThrow('not supported')
+        await afterFirst
+        expect(sentContents()).toHaveLength(0)
+        await settle()
+        translations[1]!('Bye')
+        expect(await stored).toBe(1)
+        await valid
+        expect(service.whenTranslated(session.id)).toBeUndefined()
+    })
+
+    it('counts a translated prompt from when it was sent', async () => {
+        let translate!: (text: string) => void
+        const { store, service, session } = setup({ translate: () => new Promise((resolve) => { translate = resolve }) })
+        const prompt = service.sendMessage(session.id, { text: '你好', localId: 'l1' })
+        await new Promise((resolve) => setTimeout(resolve, 5))
+        const later = Date.now()
+        translate('Hello')
+        expect((await prompt).createdAt).toBeGreaterThanOrEqual(later)
+        expect(store.sessions.getSession(session.id)!.lastUserMessageAt).toBeLessThan(later)
+    })
+
+    it('stores a prompt in the session that its own was merged into meanwhile, ahead of newer ones', async () => {
+        const translations: Array<(text: string) => void> = []
+        const { store, service, session } = setup({
+            translate: () => new Promise((resolve) => { translations.push(resolve) })
+        })
+        const settle = () => new Promise((resolve) => setTimeout(resolve, 0))
+        const target = store.sessions.getOrCreateSession('target', { path: '/tmp/translate', host: 'localhost', translateInput: true }, null, 'default')
+        const texts = () => store.messages.getMessages(target.id, 50).map((m) => (m.content as { content: { text: string } }).content.text)
+        const merge = () => {
+            store.sessions.deleteSession(session.id, 'default')
+            store.sessionRedirects.record(session.id, target.id, 'default')
+            service.followMergedSession(session.id, target.id)
+        }
+
+        const old = service.sendMessage(session.id, { text: '你好', localId: 'old' })
+        await settle()
+        merge()
+        const newer = service.sendMessage(target.id, { text: '再见', localId: 'newer' })
+        translations[0]!('Hello')
+        expect(await old).toMatchObject({ actualSessionId: target.id })
+        await settle()
+        expect(texts()).toEqual(['Hello'])
+        expect(service.whenTranslated(target.id)).toBeDefined()
+        translations[1]!('Bye')
+        await newer
+        expect(texts()).toEqual(['Hello', 'Bye'])
+        expect(service.whenTranslated(target.id)).toBeUndefined()
+    })
+
+    it.each([[0, 1], [1, 0]])('tells when the prompts of a session and of one merged into it are stored (%d, %d)', async (...order) => {
+        const translations: Array<(text: string) => void> = []
+        const { store, service, session } = setup({
+            translate: () => new Promise((resolve) => { translations.push(resolve) })
+        })
+        const settle = () => new Promise((resolve) => setTimeout(resolve, 0))
+        const target = store.sessions.getOrCreateSession('target', { path: '/tmp/translate', host: 'localhost', translateInput: true }, null, 'default')
+        service.followMergedSession(session.id, target.id)
+        expect(service.whenTranslated(target.id)).toBeUndefined()
+
+        const sent = [
+            service.sendMessage(session.id, { text: '你好', localId: 'l1' }),
+            service.sendMessage(target.id, { text: '再见', localId: 'l2' })
+        ]
+        service.followMergedSession(session.id, target.id)
+        let stored = false
+        const done = service.whenTranslated(target.id)!.then(() => { stored = true })
+        await settle()
+        translations[order[0]!]!('Hello')
+        await settle()
+        expect(stored).toBe(false)
+        translations[order[1]!]!('Bye')
+        await done
+        await Promise.all(sent)
+        expect(service.whenTranslated(target.id)).toBeUndefined()
     })
 
     it('does not flag skipped inputs as failed translations', async () => {
@@ -220,6 +310,25 @@ describe('MessageService input translation', () => {
         const on = setup({ translate: async () => 'X' })
         await on.service.sendMessage(on.session.id, { text: '你好', localId: 'ping-peer-1' })
         expect(on.sentContents()[0].content.text).toBe('你好')
+    })
+
+    it('stores a message of the hub without reading the hub default, but after the prompts that are being translated', async () => {
+        const reads: Array<(isOn: boolean) => void> = []
+        const { service, session, sentContents } = setup(
+            { translate: async () => 'Hello' }, 'unset', () => new Promise((resolve) => { reads.push(resolve) })
+        )
+        const send = (localId: string) => service.sendMessage(session.id, { text: 'continue', localId, sentFrom: 'hapi-system' })
+        await send('l1')
+        expect(sentContents()).toHaveLength(1)
+
+        const prompt = service.sendMessage(session.id, { text: '你好', localId: 'l2' })
+        const second = send('l3')
+        await new Promise((resolve) => setTimeout(resolve, 5))
+        expect(sentContents()).toHaveLength(1)
+        reads[0]!(true)
+        await Promise.all([prompt, second])
+        expect(sentContents().map((c) => c.content.text)).toEqual(['continue', 'Hello', 'continue'])
+        expect(reads).toHaveLength(1)
     })
 
     it('keeps send order when an earlier translation is slow', async () => {

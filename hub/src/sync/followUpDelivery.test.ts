@@ -7,7 +7,7 @@ import { RpcRegistry } from '../socket/rpcRegistry'
 import { SyncEngine } from './syncEngine'
 import { RpcGateway } from './rpcGateway'
 
-const io = { of: () => ({ to: () => ({ emit: () => {} }) }) }
+const io = { of: () => ({ adapter: { rooms: new Map() }, to: () => ({ emit: () => {} }) }) }
 let engine: SyncEngine
 let store: Store
 let steer: ReturnType<typeof spyOn<RpcGateway, 'steerQueuedMessage'>>
