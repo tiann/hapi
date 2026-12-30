@@ -2,103 +2,16 @@ import { describe, expect, it } from 'vitest'
 import { sendsTokenCleartext, setCleartextWarningSink, warnIfTokenSentCleartext } from './apiUrlInit'
 
 describe('sendsTokenCleartext', () => {
-    it('keeps loopback http quiet', () => {
-        const saved = { ...process.env }
-        delete process.env.HTTP_PROXY
-        delete process.env.http_proxy
-        delete process.env.HTTPS_PROXY
-        delete process.env.https_proxy
-        try {
-            expect(sendsTokenCleartext('http://localhost:3006')).toBe(false)
-            expect(sendsTokenCleartext('http://127.0.0.1:3006')).toBe(false)
-            expect(sendsTokenCleartext('http://[::1]:3006')).toBe(false)
-            expect(sendsTokenCleartext('http://hub.localhost:3006')).toBe(false)
-        } finally {
-            process.env = saved
-        }
+    it('keeps the loopback hosts the CLI bypasses quiet', () => {
+        expect(sendsTokenCleartext('http://localhost:3006')).toBe(false)
+        expect(sendsTokenCleartext('http://127.0.0.1:3006')).toBe(false)
+        expect(sendsTokenCleartext('http://[::1]:3006')).toBe(false)
     })
 
-    it('keeps a .localhost hub quiet only when no proxy can take it', () => {
-        const saved = {
-            HTTP_PROXY: process.env.HTTP_PROXY,
-            ALL_PROXY: process.env.ALL_PROXY,
-            NO_PROXY: process.env.NO_PROXY
-        }
-        process.env.HTTP_PROXY = 'http://proxy.corp.example:3128'
-        delete process.env.ALL_PROXY
-        try {
-            process.env.NO_PROXY = '*'
-            expect(sendsTokenCleartext('http://hub.localhost:3006')).toBe(false)
-            // Per-entry bypass matching is the transport's job, not ours: a
-            // specific entry still warns rather than risk hiding an exposure.
-            process.env.NO_PROXY = 'localhost,.localhost,example.internal'
-            expect(sendsTokenCleartext('http://hub.localhost:3006')).toBe(true)
-        } finally {
-            for (const [key, value] of Object.entries(saved)) {
-                if (value === undefined) delete process.env[key]
-                else process.env[key] = value
-            }
-        }
-    })
-
-    it('treats ALL_PROXY as a proxy that can carry the token', () => {
-        const saved = {
-            HTTP_PROXY: process.env.HTTP_PROXY,
-            HTTPS_PROXY: process.env.HTTPS_PROXY,
-            ALL_PROXY: process.env.ALL_PROXY,
-            NO_PROXY: process.env.NO_PROXY
-        }
-        delete process.env.HTTP_PROXY
-        delete process.env.HTTPS_PROXY
-        delete process.env.NO_PROXY
-        process.env.ALL_PROXY = 'http://proxy.corp.example:3128'
-        try {
-            expect(sendsTokenCleartext('http://hub.localhost:3006')).toBe(true)
-        } finally {
-            for (const [key, value] of Object.entries(saved)) {
-                if (value === undefined) delete process.env[key]
-                else process.env[key] = value
-            }
-        }
-    })
-
-    it('does not trust a .localhost subdomain once a proxy is configured', () => {
-        const savedProxy = process.env.HTTP_PROXY
-        const savedNoProxy = process.env.NO_PROXY
-        const savedNoProxyLower = process.env.no_proxy
-        process.env.HTTP_PROXY = 'http://proxy.corp.example:3128'
-        delete process.env.NO_PROXY
-        delete process.env.no_proxy
-        try {
-            // The CLI only bypasses the proxy for localhost and the loopback IPs.
-            expect(sendsTokenCleartext('http://hub.localhost:3006')).toBe(true)
-            expect(sendsTokenCleartext('http://localhost:3006')).toBe(false)
-        } finally {
-            if (savedProxy === undefined) delete process.env.HTTP_PROXY
-            else process.env.HTTP_PROXY = savedProxy
-            if (savedNoProxy === undefined) delete process.env.NO_PROXY
-            else process.env.NO_PROXY = savedNoProxy
-            if (savedNoProxyLower === undefined) delete process.env.no_proxy
-            else process.env.no_proxy = savedNoProxyLower
-        }
-    })
-
-    it('keeps the loopback bypass the CLI installs from hiding a subdomain', () => {
-        const savedProxy = process.env.HTTP_PROXY
-        const savedNoProxy = process.env.NO_PROXY
-        process.env.HTTP_PROXY = 'http://proxy.corp.example:3128'
-        process.env.NO_PROXY = 'localhost,127.0.0.1,::1'
-        try {
-            // The CLI adds these entries at startup; they do not cover subdomains,
-            // so a proxied request to hub.localhost must still warn.
-            expect(sendsTokenCleartext('http://hub.localhost:3006')).toBe(true)
-            expect(sendsTokenCleartext('http://localhost:3006')).toBe(false)
-        } finally {
-            if (savedProxy === undefined) delete process.env.HTTP_PROXY
-            else process.env.HTTP_PROXY = savedProxy
-            if (savedNoProxy === undefined) delete process.env.NO_PROXY
-            else process.env.NO_PROXY = savedNoProxy
-        }
+    it('warns for a .localhost subdomain instead of modelling proxy routing', () => {
+        // Proxy precedence and NO_PROXY matching belong to the transport; this
+        // helper only exempts the hosts the CLI keeps off any proxy.
+        expect(sendsTokenCleartext('http://hub.localhost:3006')).toBe(true)
     })
 
     it('flags plain http to another host', () => {

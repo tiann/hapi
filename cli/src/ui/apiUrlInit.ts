@@ -52,25 +52,6 @@ export function setCleartextWarningSink(sink: (message: string) => void): void {
     warningSink = sink
 }
 
-/**
- * True when any proxy variable the HTTP transport honors is set. ALL_PROXY is
- * included: Axios falls back to it when the scheme-specific variable is unset.
- */
-function proxyConfigured(): boolean {
-    const env = process.env
-    return Boolean(
-        env.HTTP_PROXY || env.http_proxy
-        || env.HTTPS_PROXY || env.https_proxy
-        || env.ALL_PROXY || env.all_proxy
-    )
-}
-
-/** True when NO_PROXY bypasses every destination. */
-function proxyBypassedEverything(): boolean {
-    const env = process.env
-    return (env.NO_PROXY ?? env.no_proxy ?? '').trim() === '*'
-}
-
 /** True when a CLI token is configured in the environment or settings. Never prompts. */
 export async function hasConfiguredCliToken(): Promise<boolean> {
     if ((process.env.CLI_API_TOKEN ?? '').trim()) return true
@@ -87,14 +68,12 @@ export function sendsTokenCleartext(rawUrl: string): boolean {
     }
     if (url.protocol !== 'http:' && url.protocol !== 'ws:') return false
     const host = url.hostname.replace(/^\[|\]$/g, '')
-    if (LOOPBACK_HOSTS.has(host)) return false
-    // A *.localhost name only stays on this machine when nothing can proxy it.
-    // The CLI's loopback bypass covers localhost and the loopback IPs, not
-    // arbitrary subdomains, and matching NO_PROXY entry by entry would mean
-    // re-implementing the transport's rules: when a proxy could take the
-    // request, warn, because a missing warning hides a real exposure.
-    if (host.endsWith('.localhost') && (!proxyConfigured() || proxyBypassedEverything())) return false
-    return true
+    // Only the hosts the CLI itself keeps off any proxy are quiet: it patches
+    // NO_PROXY with localhost and the loopback IPs at startup. A *.localhost
+    // subdomain warns, because whether a proxy takes it depends on the
+    // transport's own precedence rules, and a missing warning hides a real
+    // exposure while an extra one only repeats itself once.
+    return !LOOPBACK_HOSTS.has(host)
 }
 
 /**
