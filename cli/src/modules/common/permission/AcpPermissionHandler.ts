@@ -1,3 +1,4 @@
+import { trimAcpApprovalHistory } from '@hapi/protocol'
 import type { ApiSessionClient } from '@/api/apiSession'
 import type { AgentState } from '@/api/types'
 import type { AgentBackend, PermissionRequest, PermissionResponse } from '@/agent/types'
@@ -53,37 +54,13 @@ function mapDecisionToOutcome(
 
 type CompletedRequests = NonNullable<AgentState['completedRequests']>
 
-/**
- * Automatic approvals kept in agent state. They used to stay forever, each with
- * the tool's full input, and the whole agent state goes to the hub on every
- * change: one long always-proceed session reached 9,102 of them (14.8 MB), which
- * the hub validated, stored and broadcast again for every tool call. The tool
- * call's own message already carries its input. Requests the user answered are
- * all kept.
- */
-export const AUTO_APPROVAL_HISTORY_LIMIT = 200
-
-// An automatic approval completes the moment it is created; a request the user
-// answered completes later.
-function isAutoApproval(entry: CompletedRequests[string]): boolean {
-    return entry.status === 'approved'
-        && entry.answers === undefined
-        && entry.createdAt != null
-        && entry.createdAt === entry.completedAt
-}
-
 export function withAutoApproval(
     completed: AgentState['completedRequests'],
     id: string,
     entry: CompletedRequests[string]
 ): CompletedRequests {
     const next: CompletedRequests = { ...completed, [id]: entry }
-    const automatic = Object.keys(next)
-        .filter((key) => isAutoApproval(next[key]!))
-        .sort((a, b) => (next[a]!.completedAt ?? 0) - (next[b]!.completedAt ?? 0))
-    for (const key of automatic.slice(0, Math.max(0, automatic.length - AUTO_APPROVAL_HISTORY_LIMIT))) {
-        delete next[key]
-    }
+    trimAcpApprovalHistory(next)
     return next
 }
 

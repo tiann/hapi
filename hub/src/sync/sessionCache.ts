@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { getFlavorForNativeIdField, getNativeIdDedupPolicy, getNativeIdentityBinding, getNativeSessionId, getNativeSessionIdField, isMachineScopedNativeIdField, isSameNativeIdDedupIdentity, mergeClaudeSessionIdHistory, mergeReadState, notifyBlockerKey, requestBlockerKey, resolveNativeIdDedupIdentity, resolveNativeIdForDedup, computePendingRequests, getNotifyBlockReason, type NativeIdDedupIdentity, type NativeSessionIdField } from '@hapi/protocol'
-import { SESSION_LIFECYCLE_IDLE, SESSION_LIFECYCLE_RUNNING } from '@hapi/protocol'
+import { SESSION_LIFECYCLE_IDLE, SESSION_LIFECYCLE_RUNNING, trimAcpApprovalHistory } from '@hapi/protocol'
 import type { ScratchlistAttachmentMetadata } from '@hapi/protocol'
 import { AgentStateSchema, ExternalRefsSchema, MetadataSchema, SessionPatchSchema, TeamStateSchema } from '@hapi/protocol/schemas'
 import type { BackgroundTask, CodexCollaborationMode, CopilotAgentMode, ExternalRef, PermissionMode, Session, SessionPatch } from '@hapi/protocol/types'
@@ -552,7 +552,12 @@ export class SessionCache {
 
         const agentState = (() => {
             const parsed = AgentStateSchema.safeParse(this.store.sessions.compactAnsweredRequestInputs(sessionId, stored.agentState))
-            return parsed.success ? parsed.data : null
+            if (!parsed.success) return null
+            // Legacy agy sessions may never resume to receive the CLI's first bounded update.
+            if (metadata?.flavor === 'agy' && metadata.agyProtocol === 'acp' && parsed.data.completedRequests) {
+                trimAcpApprovalHistory(parsed.data.completedRequests)
+            }
+            return parsed.data
         })()
 
         const todos = (() => {

@@ -2,7 +2,8 @@ import { describe, expect, it, vi } from 'vitest'
 import type { AgentBackend, PermissionRequest } from '@/agent/types'
 import type { ApiSessionClient } from '@/api/apiSession'
 import type { PermissionMode } from '@hapi/protocol/types'
-import { AcpPermissionHandler, AUTO_APPROVAL_HISTORY_LIMIT } from './AcpPermissionHandler'
+import { AUTO_APPROVAL_HISTORY_LIMIT } from '@hapi/protocol'
+import { AcpPermissionHandler } from './AcpPermissionHandler'
 
 function setup(mode: PermissionMode, options?: ConstructorParameters<typeof AcpPermissionHandler>[3]) {
     let onRequest: ((request: PermissionRequest) => void) | null = null
@@ -272,7 +273,8 @@ describe('AcpPermissionHandler automatic approval history', () => {
 
         expect(automatic).toHaveLength(AUTO_APPROVAL_HISTORY_LIMIT)
         expect(completed).not.toHaveProperty('auto-5')
-        expect(completed).toHaveProperty('auto-6')
+        expect(completed['auto-6']!.arguments).toBeNull()
+        expect(completedRequests['auto-6']!.arguments).toEqual({ i: 6 })
         expect(completed).toHaveProperty('perm-new')
         expect(completed).toHaveProperty('asked')
         expect(completed).toHaveProperty('denied')

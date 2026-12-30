@@ -1,3 +1,4 @@
+export * from './acpApprovalHistory'
 export * from './peerSpawnDefaults'
 export * from './backgroundWork'
 export * from './scratchlistAttachments'
