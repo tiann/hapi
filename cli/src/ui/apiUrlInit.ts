@@ -77,6 +77,22 @@ export function sendsTokenCleartext(rawUrl: string): boolean {
 }
 
 /**
+ * Redirect guard for a request whose body carries the token: Axios replays a
+ * 307/308 against the new location, so the destination is checked again there.
+ */
+export function cleartextRedirectGuard(
+    log: (message: string) => void = warningSink
+): (options: { href?: string; protocol?: string; host?: string; path?: string }) => void {
+    return (options) => {
+        const target = options.href
+            ?? (options.protocol && options.host ? `${options.protocol}//${options.host}${options.path ?? ''}` : '')
+        if (target) {
+            warnIfTokenSentCleartext(target, log)
+        }
+    }
+}
+
+/**
  * One-line warning before the token leaves this machine over a cleartext
  * transport. A warning rather than a refusal: a self-hosted hub on a trusted
  * LAN is a real setup, it just should not be a silent one.

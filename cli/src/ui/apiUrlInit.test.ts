@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { sendsTokenCleartext, setCleartextWarningSink, warnIfTokenSentCleartext } from './apiUrlInit'
+import { cleartextRedirectGuard, sendsTokenCleartext, setCleartextWarningSink, warnIfTokenSentCleartext } from './apiUrlInit'
 
 describe('sendsTokenCleartext', () => {
     it('keeps the loopback hosts the CLI bypasses quiet', () => {
@@ -74,5 +74,31 @@ describe('cleartext warning sink', () => {
         } finally {
             setCleartextWarningSink((message) => console.warn(message))
         }
+    })
+})
+
+describe('cleartextRedirectGuard', () => {
+    it('warns when a redirect target is a remote plain-http URL', () => {
+        const lines: string[] = []
+        const guard = cleartextRedirectGuard((message) => lines.push(message))
+        guard({ href: 'http://redirect-target.invalid:3006/api/auth' })
+        expect(lines).toHaveLength(1)
+        expect(lines[0]).toContain('redirect-target.invalid:3006')
+    })
+
+    it('stays quiet for an https redirect and for loopback', () => {
+        const lines: string[] = []
+        const guard = cleartextRedirectGuard((message) => lines.push(message))
+        guard({ href: 'https://hub.example.com/api/auth' })
+        guard({ href: 'http://127.0.0.1:3006/api/auth' })
+        expect(lines).toHaveLength(0)
+    })
+
+    it('builds the target from follow-redirects options when href is absent', () => {
+        const lines: string[] = []
+        const guard = cleartextRedirectGuard((message) => lines.push(message))
+        guard({ protocol: 'http:', host: 'built-from-parts.invalid:3006', path: '/api/auth' })
+        expect(lines).toHaveLength(1)
+        expect(lines[0]).toContain('built-from-parts.invalid:3006')
     })
 })

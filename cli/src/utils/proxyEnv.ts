@@ -27,7 +27,7 @@ export function ensureLoopbackProxyBypass(env: NodeJS.ProcessEnv = process.env):
     // The only case the base selection got wrong: an uppercase wildcard skipped
     // the lowercase list entirely, and the transport reads the lowercase value.
     // Give that list the loopback entries and nothing else.
-    if (hasWildcard(upper ?? '') && lower.trim() && !hasWildcard(lower)) {
+    if (hasWildcard(upper ?? '') && lower !== '' && !hasWildcard(lower)) {
         const entries = lower
             .split(',')
             .map((entry) => entry.trim())

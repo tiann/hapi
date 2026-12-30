@@ -44,6 +44,15 @@ describe('ensureLoopbackProxyBypass', () => {
         expect(env.no_proxy).toBe('internal.example,localhost,127.0.0.1,::1');
     });
 
+    it('adds loopback when the lowercase value is only whitespace', () => {
+        // A whitespace value is nonempty to the transport and matches no host,
+        // so loopback would go through the proxy without this.
+        const env: NodeJS.ProcessEnv = { NO_PROXY: '*', no_proxy: '   ' };
+        ensureLoopbackProxyBypass(env);
+        expect(env.NO_PROXY).toBe('*');
+        expect(env.no_proxy).toBe('localhost,127.0.0.1,::1');
+    });
+
     it('keeps the base selection when the lowercase list is a wildcard', () => {
         // Base behavior: the uppercase list wins, so a proxy-only hub keeps its
         // route; overwriting the lowercase wildcard is what startup always did.

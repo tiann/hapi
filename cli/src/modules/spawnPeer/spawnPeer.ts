@@ -38,7 +38,7 @@ import { configuration } from '@/configuration'
 import { isPeerToolsDisabled } from '@/modules/common/peerTools'
 import { getAuthToken } from '@/api/auth'
 import { buildHubRequestHeaders } from '@/api/hubExtraHeaders'
-import { warnIfTokenSentCleartext } from '@/ui/apiUrlInit'
+import { cleartextRedirectGuard, warnIfTokenSentCleartext } from '@/ui/apiUrlInit'
 import { readSettings } from '@/persistence'
 import { terminalText } from '@/modules/sessionJob/formatJobLine'
 import {
@@ -212,7 +212,9 @@ async function exchangeJwt(
             {
                 headers: buildHubRequestHeaders({ 'Content-Type': 'application/json' }),
                 timeout: 10_000,
-                validateStatus: () => true
+                validateStatus: () => true,
+                // A 307/308 replays this body, token included, at the new URL.
+                beforeRedirect: cleartextRedirectGuard()
             }
         )
         const token = typeof response.data?.token === 'string' ? response.data.token : ''
