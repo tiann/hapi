@@ -73,7 +73,7 @@ type RunnerHandlers = Parameters<typeof startRunnerControlServer>[0]
 const HEARTBEAT_MS = 3_600_000
 const OLD_PIDS = {
     gone: 5001, twice: 5002, reused: 5003, handedOver: 5004, alive: 5005,
-    windows: 5006, failing: 5007, overtaken: 5008, pruned: 5009, samePid: 5010, toTerminal: 5011,
+    windows: 5006, failing: 5007, overtaken: 5008, pruned: 5009, samePid: 5010, toTerminal: 5011, lateReport: 5012,
 }
 type SessionId = keyof typeof OLD_PIDS
 
@@ -90,8 +90,8 @@ describe('process of an earlier runner that ends without an exit event', () => {
 
     const start = (sessionId: SessionId | 'other', agent: 'codex' | 'claude' = 'codex') =>
         handlers.spawnSession({ directory: home, agent, existingSessionId: sessionId })
-    const report = (sessionId: string, pid: number, startedBy: 'runner' | 'terminal') => handlers.onHappySessionWebhook(sessionId, {
-        path: home, host: 'localhost', machineId: 'machine', hostPid: pid, startedBy, lifecycleState: 'running',
+    const report = (sessionId: string, pid: number, startedBy: 'runner' | 'terminal', more = {}) => handlers.onHappySessionWebhook(sessionId, {
+        path: home, host: 'localhost', machineId: 'machine', hostPid: pid, startedBy, lifecycleState: 'running', ...more,
     } as never)
     const createChild = (pid = nextPid++) => Object.assign(new EventEmitter(), { pid })
     const createReportingChild = (args: string[], pid?: number) => {
@@ -184,6 +184,15 @@ describe('process of an earlier runner that ends without an exit event', () => {
         mocks.startMarker.mockReturnValue(null)
         await expect(start('alive')).resolves.toEqual({ type: 'success', sessionId: 'alive' })
         expect(mocks.spawnHappyCLI).not.toHaveBeenCalled()
+    })
+
+    it.each(['generation', null])('ignores a terminal session under the PID of a process with start marker %s', async (marker) => {
+        mocks.startMarker.mockReturnValue(marker)
+        report('terminal', OLD_PIDS.alive, 'terminal')
+        expect(handlers.getChildren()).not.toContainEqual(expect.objectContaining({ pid: OLD_PIDS.alive }))
+        await start('alive')
+        expect(mocks.spawnHappyCLI).not.toHaveBeenCalled()
+        expect(mocks.reportChildExit).not.toHaveBeenCalled()
     })
 
     it('takes a failed query on Windows as no proof', async () => {
@@ -279,6 +288,7 @@ describe('process of an earlier runner that ends without an exit event', () => {
         const query = Promise.withResolvers<WindowsProcessTable>()
         mocks.isWindows.mockReturnValue(true)
         mocks.windowsTable.mockReturnValueOnce(query.promise)
+        mocks.startMarker.mockImplementation(pid => pid === OLD_PIDS.toTerminal ? 'another generation' : 'generation')
         const request = start('toTerminal')
         report('terminal', OLD_PIDS.toTerminal, 'terminal')
         query.resolve(new Map())
@@ -288,8 +298,24 @@ describe('process of an earlier runner that ends without an exit event', () => {
         expect(mocks.reportChildExit).toHaveBeenCalledExactlyOnceWith({ sid: 'toTerminal', pid: OLD_PIDS.toTerminal, processStartMarker: 'generation' })
 
         mocks.isWindows.mockReturnValue(false)
-        mocks.startMarker.mockImplementation(pid => pid === OLD_PIDS.toTerminal ? 'another generation' : 'generation')
         await heartbeat()
         expect(handlers.getChildren()).toContainEqual(expect.objectContaining({ happySessionId: 'terminal', pid: OLD_PIDS.toTerminal }))
+    })
+
+    it('ignores late reports of a terminal session that had the PID before the new process', async () => {
+        endProcessOf('lateReport')
+        mocks.startMarker.mockReturnValue(null) // Only the missing exit event shows that the new process runs.
+        const child = createChild()
+        mocks.spawnHappyCLI.mockReturnValue(child)
+        const request = start('lateReport')
+        await vi.waitFor(() => expect(mocks.spawnHappyCLI).toHaveBeenCalled())
+        report('terminal', child.pid, 'terminal')
+        report('terminal', child.pid, 'terminal', { lifecycleState: 'archived', capabilities: { concurrentClients: true } })
+        report('lateReport', child.pid, 'runner')
+
+        await expect(request).resolves.toEqual({ type: 'success', sessionId: 'lateReport' })
+        await start('lateReport')
+        expect(mocks.spawnHappyCLI).toHaveBeenCalledTimes(1)
+        expect(mocks.reportChildExit).toHaveBeenCalledTimes(1) // The old process.
     })
 })
