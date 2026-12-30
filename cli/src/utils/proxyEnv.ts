@@ -19,24 +19,15 @@
 const LOOPBACK_HOSTS = ['localhost', '127.0.0.1', '::1'];
 
 export function ensureLoopbackProxyBypass(env: NodeJS.ProcessEnv = process.env): void {
-    const upper = env.NO_PROXY ?? '';
+    const upper = env.NO_PROXY;
     const lower = env.no_proxy ?? '';
     const hasWildcard = (value: string): boolean =>
         value.split(',').some((entry) => entry.trim() === '*');
 
-    // The transport prefers the lowercase value, so a wildcard there already
-    // bypasses every destination.
-    if (hasWildcard(lower)) {
-        return;
-    }
-
-    // A wildcard in the other spelling used to leave a lowercase list as it
-    // was, which is how loopback ended up proxied. Give that list the loopback
-    // entries and nothing else, so remote hosts keep their routing.
-    if (hasWildcard(upper)) {
-        if (!lower.trim()) {
-            return;
-        }
+    // The only case the base selection got wrong: an uppercase wildcard skipped
+    // the lowercase list entirely, and the transport reads the lowercase value.
+    // Give that list the loopback entries and nothing else.
+    if (hasWildcard(upper ?? '') && lower.trim() && !hasWildcard(lower)) {
         const entries = lower
             .split(',')
             .map((entry) => entry.trim())
@@ -51,15 +42,19 @@ export function ensureLoopbackProxyBypass(env: NodeJS.ProcessEnv = process.env):
         return;
     }
 
-    // Unchanged base behavior for ordinary lists: the uppercase value wins and
-    // the result is written to both spellings.
-    const existing = upper || lower;
+    // Unchanged base behavior: the uppercase value wins when it is set at all,
+    // even when empty, and the result is written to both spellings.
+    const existing = upper ?? lower;
     const entries = existing
         .split(',')
         .map((entry) => entry.trim())
         .filter((entry) => entry.length > 0);
 
     const present = new Set(entries.map((entry) => entry.toLowerCase()));
+    if (present.has('*')) {
+        return;
+    }
+
     for (const host of LOOPBACK_HOSTS) {
         if (!present.has(host)) {
             entries.push(host);

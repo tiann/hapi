@@ -44,11 +44,22 @@ describe('ensureLoopbackProxyBypass', () => {
         expect(env.no_proxy).toBe('internal.example,localhost,127.0.0.1,::1');
     });
 
-    it('leaves a lowercase wildcard in charge', () => {
+    it('keeps the base selection when the lowercase list is a wildcard', () => {
+        // Base behavior: the uppercase list wins, so a proxy-only hub keeps its
+        // route; overwriting the lowercase wildcard is what startup always did.
         const env: NodeJS.ProcessEnv = { NO_PROXY: 'internal.example', no_proxy: '*' };
         ensureLoopbackProxyBypass(env);
-        expect(env.NO_PROXY).toBe('internal.example');
-        expect(env.no_proxy).toBe('*');
+        expect(env.NO_PROXY).toBe('internal.example,localhost,127.0.0.1,::1');
+        expect(env.no_proxy).toBe('internal.example,localhost,127.0.0.1,::1');
+    });
+
+    it('treats an explicitly empty NO_PROXY the way the base does', () => {
+        // Nullish selection: an empty uppercase value still wins over the
+        // lowercase list, so only the loopback entries survive.
+        const env: NodeJS.ProcessEnv = { NO_PROXY: '', no_proxy: 'other.example' };
+        ensureLoopbackProxyBypass(env);
+        expect(env.NO_PROXY).toBe('localhost,127.0.0.1,::1');
+        expect(env.no_proxy).toBe('localhost,127.0.0.1,::1');
     });
 
     it('keeps the base list selection for ordinary lists', () => {
