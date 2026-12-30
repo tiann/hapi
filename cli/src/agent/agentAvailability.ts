@@ -9,6 +9,7 @@ import {
 import { getDefaultClaudeCodePath } from '@/claude/sdk/utils'
 import { resolveCodexCommand } from '@/codex/utils/codexExecutable'
 import { resolveDshAcpCommand } from '@/dsh/utils/dshBackend'
+import { resolveMuseaiAcpCommand } from '@/museai/utils/museaiAcpBackend'
 import { getAgentLaunchCommand, resolveExecutable } from './agentLaunchCommand'
 import { isGrokAvailable } from './grokCommand'
 
@@ -35,6 +36,9 @@ function resolveLaunchSpec(agent: AgentFlavor, env: LaunchEnvironment, context: 
     }
     if (agent === 'dsh') {
         return resolveDshAcpCommand(env)
+    }
+    if (agent === 'museai') {
+        return resolveMuseaiAcpCommand(env)
     }
     return { command: getAgentLaunchCommand(agent, env), args: [] }
 }

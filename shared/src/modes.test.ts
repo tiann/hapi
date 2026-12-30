@@ -6,8 +6,10 @@ import {
     getPermissionModeLabel,
     getPermissionModeTone,
     hasActiveSteeringTurn,
+    isPermissionMode,
     isSteeringSupportedForFlavor,
     isSteeringSupportedForSession,
+    PERMISSION_MODES,
     STEERING_SUPPORTED_FLAVORS,
 } from './modes'
 
@@ -46,6 +48,21 @@ describe('getPermissionModeTone', () => {
 
     test("default tone is neutral", () => {
         expect(getPermissionModeTone('default')).toBe('neutral')
+    })
+})
+
+describe('isPermissionMode', () => {
+    it('accepts every declared permission mode', () => {
+        for (const mode of PERMISSION_MODES) {
+            expect(isPermissionMode(mode)).toBe(true)
+        }
+    })
+
+    it('rejects values outside the declared set', () => {
+        expect(isPermissionMode('not-a-real-mode')).toBe(false)
+        expect(isPermissionMode(undefined)).toBe(false)
+        expect(isPermissionMode(null)).toBe(false)
+        expect(isPermissionMode(123)).toBe(false)
     })
 })
 

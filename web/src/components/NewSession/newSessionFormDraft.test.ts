@@ -36,6 +36,7 @@ describe('newSessionFormDraft', () => {
             serviceTier: 'standard',
             collaborationMode: 'default',
             copilotAgentMode: 'interactive',
+            museaiMode: 'cloud_muse',
             yoloMode: false,
             nativePermissionMode: 'default',
             grokPermissionMode: 'default',
@@ -53,12 +54,34 @@ describe('newSessionFormDraft', () => {
             serviceTier: 'standard',
             collaborationMode: 'default',
             copilotAgentMode: 'interactive',
+            museaiMode: 'cloud_muse',
             yoloMode: false,
             nativePermissionMode: 'default',
             grokPermissionMode: 'default',
             sessionType: 'simple',
             worktreeName: ''
         })
+    })
+
+    it('preserves a non-default museaiMode across a Browse round-trip', () => {
+        saveNewSessionFormDraft({
+            agent: 'museai',
+            model: 'auto',
+            cursorSelectedBase: 'auto',
+            machineId: 'machine-1',
+            effort: 'auto',
+            modelReasoningEffort: 'default',
+            serviceTier: 'standard',
+            collaborationMode: 'default',
+            copilotAgentMode: 'interactive',
+            museaiMode: 'local_coding',
+            yoloMode: false,
+            nativePermissionMode: 'default',
+            grokPermissionMode: 'default',
+            sessionType: 'simple',
+            worktreeName: ''
+        })
+        expect(loadNewSessionFormDraft()).toMatchObject({ agent: 'museai', museaiMode: 'local_coding' })
     })
 
     it('restores only when returning from browse with a directory in search', () => {
@@ -83,6 +106,7 @@ describe('newSessionFormDraft', () => {
             serviceTier: 'standard',
             collaborationMode: 'default',
             copilotAgentMode: 'interactive',
+            museaiMode: 'cloud_muse',
             yoloMode: false,
             nativePermissionMode: 'default',
             grokPermissionMode: 'default',
@@ -104,6 +128,7 @@ describe('newSessionFormDraft', () => {
             serviceTier: 'fast',
             collaborationMode: 'plan',
             copilotAgentMode: 'interactive',
+            museaiMode: 'cloud_muse',
             yoloMode: false,
             nativePermissionMode: 'default',
             grokPermissionMode: 'default',
@@ -127,6 +152,7 @@ describe('newSessionFormDraft', () => {
             serviceTier: 'fast',
             collaborationMode: 'plan',
             copilotAgentMode: 'interactive',
+            museaiMode: 'cloud_muse',
             yoloMode: true,
             nativePermissionMode: 'default',
             grokPermissionMode: 'default',
@@ -162,6 +188,7 @@ describe('newSessionFormDraft', () => {
             serviceTier: 'standard',
             collaborationMode: 'default',
             copilotAgentMode: 'interactive',
+            museaiMode: 'cloud_muse',
             yoloMode: true,
             sessionType: 'simple',
             worktreeName: ''
@@ -183,6 +210,7 @@ describe('newSessionFormDraft', () => {
             serviceTier: 'standard',
             collaborationMode: 'default',
             copilotAgentMode: 'interactive',
+            museaiMode: 'cloud_muse',
             yoloMode: true,
             sessionType: 'simple',
             worktreeName: ''
@@ -204,6 +232,7 @@ describe('newSessionFormDraft', () => {
             serviceTier: 'standard',
             collaborationMode: 'default',
             copilotAgentMode: 'interactive',
+            museaiMode: 'cloud_muse',
             yoloMode: true,
             sessionType: 'simple',
             worktreeName: ''
@@ -225,6 +254,7 @@ describe('newSessionFormDraft', () => {
             serviceTier: 'standard',
             collaborationMode: 'default',
             copilotAgentMode: 'interactive',
+            museaiMode: 'cloud_muse',
             yoloMode: true,
             sessionType: 'simple',
             worktreeName: ''

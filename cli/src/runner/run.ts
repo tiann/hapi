@@ -2264,11 +2264,13 @@ export function buildCliArgs(
             ? 'opencode'
             : agent === 'dsh'
               ? 'dsh'
-              : agent === 'pi'
-                ? 'pi'
-                : agent === 'agy'
-                  ? 'agy'
-                  : 'claude';
+              : agent === 'museai'
+                ? 'museai'
+                : agent === 'pi'
+                  ? 'pi'
+                  : agent === 'agy'
+                    ? 'agy'
+                    : 'claude';
   const args = [agentCommand];
   if (options.resumeSessionId) {
     if (agent === 'codex') {
@@ -2328,6 +2330,9 @@ export function buildCliArgs(
   }
   if (options.copilotAgentMode && options.copilotAgentMode !== 'interactive' && agent === 'copilot') {
     args.push('--copilot-agent-mode', options.copilotAgentMode);
+  }
+  if (options.museaiMode && agent === 'museai') {
+    args.push('--museai-mode', options.museaiMode);
   }
   // Pi RPC mode has no permission switching; never pass these flags to it
   // (the Pi parser rejects --permission-mode and ignores --yolo).

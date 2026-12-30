@@ -12,6 +12,7 @@ public enum AgentFlavor: Equatable, Hashable, Sendable {
     case claude
     case codex
     case dsh
+    case museai
     case copilot
     case cursor
     case gemini
@@ -23,7 +24,7 @@ public enum AgentFlavor: Equatable, Hashable, Sendable {
 
     /// Order matches `AGENT_FLAVORS`.
     public static let knownFlavors: [AgentFlavor] = [
-        .agy, .claude, .codex, .dsh, .copilot, .cursor, .gemini, .grok, .kimi, .opencode, .pi,
+        .agy, .claude, .codex, .dsh, .museai, .copilot, .cursor, .gemini, .grok, .kimi, .opencode, .pi,
     ]
 
     /// Flavors offered when creating a new session (`CREATABLE_AGENT_FLAVORS`).
@@ -44,6 +45,7 @@ extension AgentFlavor: RawRepresentable {
         case "claude": self = .claude
         case "codex": self = .codex
         case "dsh": self = .dsh
+        case "museai": self = .museai
         case "copilot": self = .copilot
         case "cursor": self = .cursor
         case "gemini": self = .gemini
@@ -61,6 +63,7 @@ extension AgentFlavor: RawRepresentable {
         case .claude: return "claude"
         case .codex: return "codex"
         case .dsh: return "dsh"
+        case .museai: return "museai"
         case .copilot: return "copilot"
         case .cursor: return "cursor"
         case .gemini: return "gemini"
@@ -95,6 +98,7 @@ extension AgentFlavor {
         case .claude: return "Claude"
         case .codex: return "Codex"
         case .dsh: return "DeepSeek Harness"
+        case .museai: return "Muse.ai"
         case .copilot: return "Copilot"
         case .cursor: return "Cursor"
         case .gemini: return "Gemini"
@@ -110,7 +114,7 @@ extension AgentFlavor {
     /// model selection and unknown flavors.
     public var supportsModelChange: Bool {
         switch self {
-        case .dsh, .other: return false
+        case .dsh, .museai, .other: return false
         default: return true
         }
     }

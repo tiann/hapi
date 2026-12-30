@@ -5,7 +5,9 @@ export const ACP_SESSION_UPDATE_TYPES = {
     toolCallUpdate: 'tool_call_update',
     plan: 'plan',
     usageUpdate: 'usage_update',
-    sessionInfoUpdate: 'session_info_update'
+    sessionInfoUpdate: 'session_info_update',
+    /** museai-acp v0.2.1: pushed after a successful in-conversation `/mode` command. */
+    currentModeUpdate: 'current_mode_update'
 } as const;
 
 /** OpenCode v2 client capability (`_meta` key) that enables child session updates. */

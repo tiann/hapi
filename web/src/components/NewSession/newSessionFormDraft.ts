@@ -4,8 +4,10 @@ import {
     getYoloToggleMigrationMode,
     getPermissionModesForFlavor,
     normalizeCopilotAgentMode,
+    isMuseaiOperatingMode,
     type CodexCollaborationMode,
     type CopilotAgentMode,
+    type MuseaiOperatingMode,
     type PermissionModeOf,
     type PermissionMode
 } from '@hapi/protocol'
@@ -24,6 +26,8 @@ export type NewSessionFormDraft = {
     serviceTier: NewSessionServiceTier
     collaborationMode: CodexCollaborationMode
     copilotAgentMode: CopilotAgentMode
+    /** undefined = the selector was never touched before Browse; omit from spawn. */
+    museaiMode: MuseaiOperatingMode | undefined
     yoloMode: boolean
     nativePermissionMode: PermissionMode
     grokPermissionMode: PermissionModeOf<typeof Flavors.grok>
@@ -73,6 +77,9 @@ export function loadNewSessionFormDraft(): NewSessionFormDraft | null {
             copilotAgentMode: agentPreserved
                 ? normalizeCopilotAgentMode(parsed.copilotAgentMode)
                 : 'interactive',
+            museaiMode: agentPreserved && isMuseaiOperatingMode(parsed.museaiMode)
+                ? parsed.museaiMode
+                : undefined,
             yoloMode: Boolean(parsed.yoloMode),
             nativePermissionMode: (() => {
                 const modes = getPermissionModesForFlavor(restoredAgent)

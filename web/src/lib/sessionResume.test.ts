@@ -52,6 +52,16 @@ describe('sessionResume', () => {
         })).toBeUndefined()
     })
 
+    it('uses museaiSessionId and ignores stale cross-flavor metadata', () => {
+        expect(resolveAgentSessionIdFromMetadata({
+            path: '/p',
+            host: 'h',
+            flavor: 'museai',
+            claudeSessionId: 'stale-claude-id',
+            museaiSessionId: 'sess-105ac231c61d4374'
+        })).toBe('sess-105ac231c61d4374')
+    })
+
     it('resolveAgentSessionIdFromMetadata defaults to claude when flavor is missing', () => {
         expect(resolveAgentSessionIdFromMetadata({
             path: '/p',

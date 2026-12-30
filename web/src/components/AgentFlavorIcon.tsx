@@ -12,6 +12,7 @@ import KimiMono from '@lobehub/icons/es/Kimi/components/Mono'
 import OpenCodeMono from '@lobehub/icons/es/OpenCode/components/Mono'
 import type { IconType } from '@lobehub/icons/es/types'
 import { CopilotIcon } from '@/components/icons/CopilotIcon'
+import { MuseIcon } from '@/components/icons/MuseIcon'
 
 // Use the tile-free glyph for Codex with a blue visible on light and dark surfaces.
 // Kimi uses Mono because its Color glyph is white.
@@ -60,6 +61,17 @@ export function AgentFlavorIcon({
                 className={`inline-flex items-center justify-center leading-none text-[#24292f] dark:text-[#e6edf3] ${sizeClass}`}
             >
                 <CopilotIcon size="100%" />
+            </span>
+        )
+    }
+
+    if (normalized === 'museai') {
+        return (
+            <span
+                aria-hidden="true"
+                className={`inline-flex items-center justify-center leading-none ${sizeClass}`}
+            >
+                <MuseIcon size="100%" />
             </span>
         )
     }

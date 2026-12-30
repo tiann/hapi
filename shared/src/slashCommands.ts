@@ -79,6 +79,12 @@ export const BUILTIN_SLASH_COMMANDS = {
     // the model as plain text.
     dsh: [],
     kimi: [],
+    // museai-acp interprets /mode itself as a normal prompt turn, not an ACP
+    // RPC (see docs/guide/agents.md) — listed here only so it's discoverable,
+    // not because HAPI intercepts it.
+    museai: [
+        { name: 'mode', description: 'Switch between cloud_muse and local_coding', source: 'builtin' },
+    ],
     // Antigravity (`agy acp`) advertises its full command + skill catalog over
     // ACP `available_commands_update`; keep its core built-ins here as the
     // offline fallback before the session's first ACP update arrives.
