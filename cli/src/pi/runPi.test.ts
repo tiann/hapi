@@ -1901,6 +1901,93 @@ describe('Pi built-in slash commands', () => {
         await running;
     });
 
+    it('cancels an extension dialog already open when Stop interrupts /compact and runs the queued prompt', async () => {
+        const { running, onUserMessage } = await startReadySession();
+        onUserMessage({ role: 'user', content: { type: 'text', text: '/compact' } }, 'dialog-before-stop-compact-id');
+        onUserMessage({ role: 'user', content: { type: 'text', text: 'queued after dialog stop' } }, 'queued-after-dialog-stop-id');
+        const compact = await vi.waitFor(() => {
+            const found = harness.sent.find((item) => (item as { type?: string }).type === 'compact') as { id: string } | undefined;
+            expect(found).toBeDefined();
+            return found!;
+        });
+        harness.onEvent!({ type: 'extension_ui_request', id: 'dialog-before-stop', method: 'input', title: 'Need input' });
+
+        const abort = harness.rpcHandlers.get(RPC_METHODS.Abort)!;
+        const abortPromise = abort({});
+        await vi.waitFor(() => expect(harness.sent).toContainEqual(expect.objectContaining({
+            type: 'extension_ui_response', id: 'dialog-before-stop', cancelled: true,
+        })));
+        const abortRpc = harness.sent.find((item) => (item as { type?: string }).type === 'abort') as { id: string };
+        harness.onEvent!({ type: 'response', id: abortRpc.id, command: 'abort', success: true });
+        harness.onEvent!({ type: 'response', id: compact.id, command: 'compact', success: false, error: 'Compaction cancelled' });
+        await abortPromise;
+        expect(harness.cleanupCount).toBe(0);
+        await vi.waitFor(() => expect(harness.sent).toContainEqual(expect.objectContaining({
+            type: 'prompt', message: 'queued after dialog stop',
+        })));
+
+        harness.onError?.(new Error('finish test'));
+        await running;
+    });
+
+    it('cancels an extension dialog opened while Stop waits for /compact to settle and runs the queued prompt', async () => {
+        const { running, onUserMessage } = await startReadySession();
+        onUserMessage({ role: 'user', content: { type: 'text', text: '/compact' } }, 'dialog-after-stop-compact-id');
+        onUserMessage({ role: 'user', content: { type: 'text', text: 'queued after late dialog stop' } }, 'queued-after-late-dialog-stop-id');
+        const compact = await vi.waitFor(() => {
+            const found = harness.sent.find((item) => (item as { type?: string }).type === 'compact') as { id: string } | undefined;
+            expect(found).toBeDefined();
+            return found!;
+        });
+
+        const abort = harness.rpcHandlers.get(RPC_METHODS.Abort)!;
+        const abortPromise = abort({});
+        await vi.waitFor(() => expect(harness.sent).toContainEqual(expect.objectContaining({ type: 'abort' })));
+        harness.onEvent!({ type: 'extension_ui_request', id: 'dialog-after-stop', method: 'input', title: 'Need input' });
+        await vi.waitFor(() => expect(harness.sent).toContainEqual(expect.objectContaining({
+            type: 'extension_ui_response', id: 'dialog-after-stop', cancelled: true,
+        })));
+        const abortRpc = harness.sent.find((item) => (item as { type?: string }).type === 'abort') as { id: string };
+        harness.onEvent!({ type: 'response', id: abortRpc.id, command: 'abort', success: true });
+        harness.onEvent!({ type: 'response', id: compact.id, command: 'compact', success: false, error: 'Compaction cancelled' });
+        await abortPromise;
+        expect(harness.cleanupCount).toBe(0);
+        await vi.waitFor(() => expect(harness.sent).toContainEqual(expect.objectContaining({
+            type: 'prompt', message: 'queued after late dialog stop',
+        })));
+
+        harness.onError?.(new Error('finish test'));
+        await running;
+    });
+
+    it('shows an extension dialog opened after Stop finished as usual', async () => {
+        const { running, onUserMessage } = await startReadySession();
+        onUserMessage({ role: 'user', content: { type: 'text', text: '/compact' } }, 'dialog-after-finish-compact-id');
+        const compact = await vi.waitFor(() => {
+            const found = harness.sent.find((item) => (item as { type?: string }).type === 'compact') as { id: string } | undefined;
+            expect(found).toBeDefined();
+            return found!;
+        });
+
+        const abort = harness.rpcHandlers.get(RPC_METHODS.Abort)!;
+        const abortPromise = abort({});
+        await vi.waitFor(() => expect(harness.sent).toContainEqual(expect.objectContaining({ type: 'abort' })));
+        const abortRpc = harness.sent.find((item) => (item as { type?: string }).type === 'abort') as { id: string };
+        harness.onEvent!({ type: 'response', id: abortRpc.id, command: 'abort', success: true });
+        harness.onEvent!({ type: 'response', id: compact.id, command: 'compact', success: false, error: 'Compaction cancelled' });
+        await abortPromise;
+
+        harness.onEvent!({ type: 'extension_ui_request', id: 'dialog-after-finish', method: 'input', title: 'Need input' });
+        expect(harness.sent).not.toContainEqual(expect.objectContaining({
+            type: 'extension_ui_response', id: 'dialog-after-finish',
+        }));
+        const applyState = vi.mocked(harness.session.updateAgentState).mock.calls.at(-1)![0] as (state: { requests: Record<string, unknown> }) => { requests: Record<string, unknown> };
+        expect(applyState({ requests: {} }).requests['dialog-after-finish']).toBeDefined();
+
+        harness.onError?.(new Error('finish test'));
+        await running;
+    });
+
     it('keeps a long compaction running and sends the queued prompt after it ends', async () => {
         const { running, onUserMessage } = await startReadySession();
         // Installed before the compact RPC so that any timer on it is mocked.

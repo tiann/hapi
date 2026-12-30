@@ -441,6 +441,7 @@ export type PiTransportEventController = {
 
 type PiTransportEventOptions = {
     onStartupFailure?: (error: Error) => void;
+    onExtensionUiRequest?: () => void;
     onReady?: () => void;
     /** Observes each Pi agent_start/turn_start without releasing the prompt queue. */
     onAgentLifecycleStarted?: () => void;
@@ -771,6 +772,7 @@ export function wireTransportEvents(
             const parsed = PiExtensionUiRequestSchema.safeParse(event);
             if (parsed.success) {
                 extensionUi.handle(parsed.data);
+                options.onExtensionUiRequest?.();
             } else {
                 logger.debug('[pi] Ignoring malformed extension_ui_request');
             }

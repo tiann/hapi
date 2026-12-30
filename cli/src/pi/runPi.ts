@@ -618,10 +618,14 @@ export async function runPi(opts: {
         transport.send({ id: promptId, type: 'prompt', message: dequeued.message, ...(dequeued.images.length > 0 ? { images: dequeued.images } : {}) });
     };
 
+    let stoppingCompaction = false;
+    const cancelCompactionDialogs = () => transportEvents?.cancelPendingExtensionUi('Pi compaction aborted', { sendResponse: true });
     transportEvents = wireTransportEvents(transport, piSession, pendingLocalIds, {
         onStartupFailure: failNativeStartup,
         conversationHistory,
         onReady: () => piSession.runWhenReady(pumpPromptQueue),
+        // An unanswered dialog would keep the compaction that Stop waits for from ending.
+        onExtensionUiRequest: () => { if (stoppingCompaction) cancelCompactionDialogs(); },
         onAgentLifecycleStarted: () => {
             const wasStarted = agentLifecycleStarted;
             agentLifecycleStarted = true;
@@ -1274,6 +1278,8 @@ export async function runPi(opts: {
             const interrupted = compact.rpcStarted
                 ? (async (): Promise<{ success: true }> => {
                     let settleTimer: ReturnType<typeof setTimeout> | null = null;
+                    stoppingCompaction = true;
+                    cancelCompactionDialogs();
                     try {
                         await Promise.all([
                             sendPiRpcAndWait(piSession, transport, { type: 'abort' }, PI_ABORT_OPERATION_TIMEOUT_MS),
@@ -1312,6 +1318,7 @@ export async function runPi(opts: {
                     throw error;
                 })
                 .finally(() => {
+                    stoppingCompaction = false;
                     abortInFlight = false;
                     abortPromise = null;
                     // The compact handler's release pump can run before this
