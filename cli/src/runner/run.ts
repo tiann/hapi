@@ -1584,7 +1584,10 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
           // Post-restart: TrackedSession may only list the newly reported root
           // while older roots remain active in the durable registry on this PID.
           // Archiving the new root must not tree-kill those siblings.
-          if (await registrySiblingsKeepPid(pid) !== false) {
+          const keepPid = await registrySiblingsKeepPid(pid);
+          // Meanwhile, the process may have ended and a new one may have got its PID.
+          if (pidToTrackedSession.get(pid) !== session) continue;
+          if (keepPid !== false) {
             detachSharedRootFromWrapper(session, sessionId);
             return await finishKeepWrapperDetach(pid);
           }
@@ -1673,7 +1676,6 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
           if (session.happySessionId) rememberVerifiedExit(session.happySessionId);
           if (session.requestedHappySessionId) rememberVerifiedExit(session.requestedHappySessionId);
           rememberVerifiedExit(`PID-${pid}`);
-          // Meanwhile, a new process may have got the PID and replaced this one.
           if (pidToTrackedSession.get(pid) !== session) return await finishWithOrphanSweep('stopped');
           pidToTrackedSession.delete(pid);
           pidToRequestedSessionId.delete(pid);

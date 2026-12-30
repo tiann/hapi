@@ -14,6 +14,7 @@ const mocks = vi.hoisted(() => ({
     startMarker: vi.fn<(pid: number) => string | null>(),
     windowsTable: vi.fn<(timeout?: number, pids?: number[]) => Promise<WindowsProcessTable | null>>(),
     killTree: vi.fn<() => Promise<boolean>>(),
+    readRuntimes: vi.fn<() => Promise<[]>>(async () => []),
     spawnHappyCLI: vi.fn(),
     reportChildExit: vi.fn(),
 }))
@@ -42,12 +43,17 @@ vi.mock('@/utils/process', async importOriginal => ({
     isProcessAlive: mocks.isProcessAlive,
     getProcessStartMarker: mocks.startMarker,
     getProcessThreadGroupId: () => null,
+    killProcess: mocks.killTree,
     killProcessByChildProcess: mocks.killTree,
     killProcessTreeByPid: mocks.killTree,
 }))
 vi.mock('@/utils/windowsProcessStop', async importOriginal => ({
     ...await importOriginal<typeof import('@/utils/windowsProcessStop')>(),
     readWindowsProcessTable: mocks.windowsTable,
+}))
+vi.mock('@/codex/shared/registry', async importOriginal => ({
+    ...await importOriginal<typeof import('@/codex/shared/registry')>(),
+    readRuntimes: mocks.readRuntimes,
 }))
 vi.mock('@/utils/spawnHappyCLI', () => ({ spawnHappyCLI: mocks.spawnHappyCLI }))
 vi.mock('@/api/api', () => ({
@@ -75,7 +81,7 @@ const OLD_PIDS = {
     gone: 5001, twice: 5002, reused: 5003, handedOver: 5004, alive: 5005,
     windows: 5006, failing: 5007, overtaken: 5008, pruned: 5009, samePid: 5010, toTerminal: 5011, lateReport: 5012,
     stopped: 5013, shared: 5014, opening: 5015, replaced: 5016, remarked: 5017, archived: 5018,
-    pruning: 5019, stopping: 5020, onRecord: 5021,
+    pruning: 5019, stopping: 5020, onRecord: 5021, ended: 5022,
 }
 type SessionId = keyof typeof OLD_PIDS
 
@@ -102,22 +108,27 @@ describe('process of an earlier runner that ends without an exit event', () => {
         setImmediate(() => report(args[args.indexOf('--existing-session-id') + 1], child.pid, 'runner'))
         return child
     }
-    const startDuringStopOf = async (sessionId: SessionId) => {
+    // During a stop, a new process gets the PID.
+    const replaceDuringStop = async (sessionId: SessionId, waiting: () => void, goOn: () => void) => {
         const pid = OLD_PIDS[sessionId]
-        const kill = Promise.withResolvers<boolean>()
-        mocks.killTree.mockReturnValue(kill.promise)
         const stop = handlers.stopSession(sessionId)
-        await vi.waitFor(() => expect(mocks.killTree).toHaveBeenCalled())
+        await vi.waitFor(waiting)
         mocks.startMarker.mockImplementation(other => other === pid ? 'another generation' : 'generation')
         mocks.spawnHappyCLI.mockImplementationOnce((args: string[]) => createReportingChild(args, pid))
         const result = await start(`after ${sessionId}`)
-        kill.resolve(true)
+        goOn()
+        const stopResult = await stop
 
-        await expect(stop).resolves.toBe('stopped')
         await expect(start(`after ${sessionId}`)).resolves.toEqual(result)
         expect(mocks.spawnHappyCLI).toHaveBeenCalledTimes(1)
         expect(handlers.getChildren()).toContainEqual(expect.objectContaining({ happySessionId: `after ${sessionId}`, pid }))
         expect(mocks.reportChildExit).not.toHaveBeenCalled()
+        return stopResult
+    }
+    const replaceDuringKill = (sessionId: SessionId) => {
+        const kill = Promise.withResolvers<boolean>()
+        mocks.killTree.mockReturnValue(kill.promise)
+        return replaceDuringStop(sessionId, () => expect(mocks.killTree).toHaveBeenCalled(), () => kill.resolve(true))
     }
     const endProcessOf = (sessionId: SessionId) => mocks.isProcessAlive.mockImplementation(pid => pid !== OLD_PIDS[sessionId])
 
@@ -451,13 +462,22 @@ describe('process of an earlier runner that ends without an exit event', () => {
         expect(mocks.reportChildExit).not.toHaveBeenCalled()
     })
 
+    it('does not stop a new process that got the PID before the old one was stopped', async () => {
+        report('ended', OLD_PIDS.ended, 'runner', { hostStartMarker: 'generation' })
+        const secondRead = Promise.withResolvers<[]>()
+        mocks.readRuntimes.mockResolvedValueOnce([]).mockReturnValueOnce(secondRead.promise)
+        await expect(replaceDuringStop('ended', () => expect(mocks.readRuntimes).toHaveBeenCalledTimes(2), () => secondRead.resolve([])))
+            .resolves.toBe('already_gone')
+        expect(mocks.killTree).not.toHaveBeenCalled()
+    })
+
     it('leaves a new process alone that got the PID while the runner was still stopping the old one', async () => {
         report('stopping', OLD_PIDS.stopping, 'runner', { hostStartMarker: 'generation' })
-        await startDuringStopOf('stopping')
+        await expect(replaceDuringKill('stopping')).resolves.toBe('stopped')
     })
 
     it('leaves a new process alone that got the PID while the runner was still stopping one that it only had on record', async () => {
-        await startDuringStopOf('onRecord')
+        await expect(replaceDuringKill('onRecord')).resolves.toBe('stopped')
     })
 
     it('ignores late reports of a terminal session that had the PID before the new process', async () => {
