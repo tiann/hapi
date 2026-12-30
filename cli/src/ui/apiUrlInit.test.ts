@@ -3,10 +3,32 @@ import { sendsTokenCleartext, setCleartextWarningSink, warnIfTokenSentCleartext 
 
 describe('sendsTokenCleartext', () => {
     it('keeps loopback http quiet', () => {
-        expect(sendsTokenCleartext('http://localhost:3006')).toBe(false)
-        expect(sendsTokenCleartext('http://127.0.0.1:3006')).toBe(false)
-        expect(sendsTokenCleartext('http://[::1]:3006')).toBe(false)
-        expect(sendsTokenCleartext('http://hub.localhost:3006')).toBe(false)
+        const saved = { ...process.env }
+        delete process.env.HTTP_PROXY
+        delete process.env.http_proxy
+        delete process.env.HTTPS_PROXY
+        delete process.env.https_proxy
+        try {
+            expect(sendsTokenCleartext('http://localhost:3006')).toBe(false)
+            expect(sendsTokenCleartext('http://127.0.0.1:3006')).toBe(false)
+            expect(sendsTokenCleartext('http://[::1]:3006')).toBe(false)
+            expect(sendsTokenCleartext('http://hub.localhost:3006')).toBe(false)
+        } finally {
+            process.env = saved
+        }
+    })
+
+    it('does not trust a .localhost subdomain once a proxy is configured', () => {
+        const saved = process.env.HTTP_PROXY
+        process.env.HTTP_PROXY = 'http://proxy.corp.example:3128'
+        try {
+            // The CLI only bypasses the proxy for localhost and the loopback IPs.
+            expect(sendsTokenCleartext('http://hub.localhost:3006')).toBe(true)
+            expect(sendsTokenCleartext('http://localhost:3006')).toBe(false)
+        } finally {
+            if (saved === undefined) delete process.env.HTTP_PROXY
+            else process.env.HTTP_PROXY = saved
+        }
     })
 
     it('flags plain http to another host', () => {

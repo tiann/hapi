@@ -56,6 +56,11 @@ export function setCleartextWarningSink(sink: (message: string) => void): void {
  * True when the destination is plain http or a plain WebSocket on a host that
  * is not this machine, so the CLI token would cross the network in the clear.
  */
+function proxyConfigured(): boolean {
+    const env = process.env
+    return Boolean(env.HTTP_PROXY || env.http_proxy || env.HTTPS_PROXY || env.https_proxy)
+}
+
 export function sendsTokenCleartext(rawUrl: string): boolean {
     let url: URL
     try {
@@ -65,7 +70,12 @@ export function sendsTokenCleartext(rawUrl: string): boolean {
     }
     if (url.protocol !== 'http:' && url.protocol !== 'ws:') return false
     const host = url.hostname.replace(/^\[|\]$/g, '')
-    return !(LOOPBACK_HOSTS.has(host) || host.endsWith('.localhost'))
+    if (LOOPBACK_HOSTS.has(host)) return false
+    // A *.localhost name only stays on this machine when nothing proxies it:
+    // the CLI's loopback bypass covers localhost and the loopback IPs, not
+    // arbitrary subdomains.
+    if (host.endsWith('.localhost') && !proxyConfigured()) return false
+    return true
 }
 
 /**

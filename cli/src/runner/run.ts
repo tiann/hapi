@@ -175,7 +175,12 @@ export function drainChildStdout(child: ChildProcess): void {
 export async function startRunner(options: { workspaceRoots?: string[] } = {}): Promise<void> {
     // `hapi runner start` spawns this process with stdio ignored, so a warning
     // on stderr would never reach anyone: send it to the runner log instead.
-    setCleartextWarningSink((message) => logger.warn(message));
+    setCleartextWarningSink((message) => {
+        // stderr so a foreground supervisor sees a warning stream, and the log
+        // file because a detached runner has no visible stdio at all.
+        process.stderr.write(message + '\n');
+        logger.debug(`[WARN] ${message}`);
+    });
   // We don't have cleanup function at the time of server construction
   // Control flow is:
   // 1. Create promise that will resolve when shutdown is requested
