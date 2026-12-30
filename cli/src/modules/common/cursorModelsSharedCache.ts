@@ -134,7 +134,9 @@ export function resolvedPathsCompatible(
 // DUPLICATE: mirrors executableIdentitiesMatch in cli/src/modules/common/cursorModels.ts.
 // Two copies, not one shared function -- keep both in sync if either changes;
 // not deduplicated now to avoid import churn while Code review is engaged on
-// this PR for the first time. Dedup tracked as its own issue (tiann/hapi#3116).
+// this PR for the first time.
+// KNOWN GAP (tiann/hapi#3116, declined on #1753): the two copies are not
+// deduplicated into one shared function; dedup tracked separately.
 export function cursorExecutableIdentityEqual(
     a: CursorExecutableIdentity | null | undefined,
     b: CursorExecutableIdentity | null | undefined,

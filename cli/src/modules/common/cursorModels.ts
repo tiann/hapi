@@ -884,7 +884,9 @@ function isEnvelopeTrusted(
 // cli/src/modules/common/cursorModelsSharedCache.ts. Two copies, not one
 // shared function -- keep both in sync if either changes; not deduplicated
 // now to avoid import churn while Code review is engaged on this PR for the
-// first time. Dedup tracked as its own issue (tiann/hapi#3116).
+// first time.
+// KNOWN GAP (tiann/hapi#3116, declined on #1753): the two copies are not
+// deduplicated into one shared function; dedup tracked separately.
 function executableIdentitiesMatch(
     left: { path: string; realPath: string; mtimeMs: number; size: number; ino: number } | null | undefined,
     right: { path: string; realPath: string; mtimeMs: number; size: number; ino: number } | null | undefined,
@@ -950,8 +952,11 @@ function executableIdentitiesMatch(
  * fingerprint pair where one copy had silently drifted from the other).
  * This only reduces how many places could drift the comparison itself; it
  * does not reduce the number of call sites that must remember to call a
- * check at all before trusting an envelope. That remaining read-side
- * chokepoint gap is tracked separately as tiann/hapi#3131.
+ * check at all before trusting an envelope.
+ *
+ * KNOWN GAP (tiann/hapi#3131, declined on #1753): no structural chokepoint
+ * forces every read site to call this before trusting an envelope -- a new
+ * call site could still forget to.
  */
 function sharedEnvelopeMatchesProfile(
     envelope: ReturnType<typeof readSharedCursorModelsCacheEnvelope>,
@@ -1015,8 +1020,11 @@ function snapshotMatchesCurrentExecutable(acp: CursorModelsSnapshot): boolean {
     // CursorModelsSnapshot has no profile, selector, or resolvedPath field
     // at all (the early return above already short-circuits the
     // null-executable case, so this call never reaches the
-    // selector/resolvedPath-dependent branch) -- a separate, pre-existing
-    // gap tracked as tiann/hapi#3117, not this one.
+    // selector/resolvedPath-dependent branch).
+    // KNOWN GAP (tiann/hapi#3117, declined on #1753): CursorModelsSnapshot
+    // carries no profile/selector/resolvedPath field, so this comparison
+    // cannot apply them even when the executable IS fingerprinted; tracked
+    // separately from this function's own fix.
     return executableIdentitiesMatch(acp.cursorExecutable, getResolvedCursorExecutableIdentity(), null, null, null, null);
 }
 
