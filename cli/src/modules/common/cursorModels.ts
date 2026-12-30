@@ -1165,6 +1165,18 @@ async function listCursorModelsWhileAcpActive(invokedCwd: string): Promise<ListC
         );
         return attachCliSkusToResponse(cache.response, cachedSkus, cache.liveDiscoveredFamilyBases ?? []);
     }
+    // KNOWN GAP (tiann/hapi#3226, declined on #1753): defect at cli/src/modules/common/cursorModels.ts --
+    // this flat empty response is indistinguishable, in shape, from "this
+    // profile genuinely has no models" -- there is no signal that the guard
+    // is merely held by a DIFFERENT profile's in-flight probe and a catalog
+    // might be available moments later. Confirmed pre-existing (not
+    // introduced by #1753: merge-base's own single-global-cache version of
+    // this fallback already returned this exact shape in the equivalent
+    // situation). A SAME-profile instance of this symptom was fixed directly
+    // on #1753 (inflightByProfile is now checked before this function is
+    // ever reached); a DIFFERENT profile's request has nothing of its own to
+    // join and would need a new "blocked, retry" response shape threaded
+    // through cli/hub/web/Android -- real scope, tracked separately.
     return { success: true, availableModels: [], currentModelId: null };
 }
 
