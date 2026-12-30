@@ -171,7 +171,9 @@ hapi job run "$HAPI_SESSION_ID" beets \
 
 **Required** for a moving fraction bar — pick one:
 
-1. **Portable (upstream):** `hapi job run --progress unknown --why '<why no total exists>'` while the child runs, plus a continuous updater (`hapi job update` / MCP `session_job` `update`, or your own JSONL→update feeder) from the first progress event through exit. Or `--progress fraction` **only if** that updater keeps `--done`/`--remaining` moving.
+1. **Portable (upstream):** a continuous updater (`hapi job update` / MCP `session_job` `update`, or your own JSONL→update feeder) from the first progress event through exit, plus the mode that matches what you know at launch:
+   - total known at launch: `hapi job run --progress fraction --done 0 --total <N>`, and keep `--done`/`--remaining` moving.
+   - total only appears after launch: `hapi job run --progress unknown --why '<why no total exists>'`, and the first updates can carry the counts once they exist.
 2. **Known deadline:** `--progress until --until <ISO>` (heartbeats re-stamp `remaining`; optional `--started-at <epoch-ms>` = window start on mid-window re-attach).
 3. **Optional estate helper** (not part of upstream HAPI): some operators ship `hapi-job-run-metered` locally to refuse fraction meters without a feeder. Do not assume it exists on PATH for every HAPI install.
 
