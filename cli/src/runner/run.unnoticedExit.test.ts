@@ -119,6 +119,7 @@ describe('process of an earlier runner that ends without an exit event', () => {
 
     beforeEach(() => {
         vi.clearAllMocks()
+        mocks.windowsTable.mockReset()
         mocks.isWindows.mockReturnValue(false)
         mocks.isProcessAlive.mockReturnValue(true)
         mocks.startMarker.mockReturnValue('generation')
@@ -192,6 +193,13 @@ describe('process of an earlier runner that ends without an exit event', () => {
         expect(mocks.spawnHappyCLI).toHaveBeenCalledTimes(1)
     })
 
+    it('is noticed by the heartbeat without a start', async () => {
+        endProcessOf('pruned')
+        await heartbeat()
+        expect(mocks.reportChildExit).toHaveBeenCalledExactlyOnceWith({ sid: 'pruned', pid: OLD_PIDS.pruned, processStartMarker: 'generation' })
+        expect(mocks.spawnHappyCLI).not.toHaveBeenCalled()
+    })
+
     it('leaves a new process alone that got the PID while the heartbeat waited for Windows', async () => {
         const heartbeatQuery = Promise.withResolvers<WindowsProcessTable>()
         mocks.isWindows.mockReturnValue(true)
@@ -207,12 +215,5 @@ describe('process of an earlier runner that ends without an exit event', () => {
         expect(mocks.reportChildExit).toHaveBeenCalledTimes(1)
         await start('samePid')
         expect(mocks.spawnHappyCLI).toHaveBeenCalledTimes(1)
-    })
-
-    it('is noticed by the heartbeat without a start', async () => {
-        endProcessOf('pruned')
-        await heartbeat()
-        expect(mocks.reportChildExit).toHaveBeenCalledExactlyOnceWith({ sid: 'pruned', pid: OLD_PIDS.pruned, processStartMarker: 'generation' })
-        expect(mocks.spawnHappyCLI).not.toHaveBeenCalled()
     })
 })
