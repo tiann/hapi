@@ -150,7 +150,11 @@ class FakeAgyBackend {
     getSessionModesMetadata() {
         return { availableModes: this.availableModes };
     }
-    async setMode(_sessionId: string, modeId: string): Promise<void> {
+    // Like AcpSdkBackend: waits for the late output unless told that agy has answered.
+    async setMode(_sessionId: string, modeId: string, options?: { afterAnswer?: boolean }): Promise<void> {
+        if (this.draining && !options?.afterAnswer) {
+            await new Promise<void>((resolve) => this.drained.push(resolve));
+        }
         if (this.setModeError) throw this.setModeError;
         this.wireEvents.push(`mode:${modeId}`);
         this.setModeCalls.push(modeId);
@@ -170,7 +174,8 @@ class FakeAgyBackend {
     // as an open request (a steer is accepted then).
     preSendDelayMs = 0;
     postResponseDrainMs = 0;
-    private draining = false;
+    draining = false;
+    private drained: Array<() => void> = [];
     private openSteers = 0;
     isPromptRequestInFlight(): boolean {
         return this.promptInFlight;
@@ -219,12 +224,13 @@ class FakeAgyBackend {
             }
         } finally {
             this.promptInFlight = false;
+            this.draining = this.postResponseDrainMs > 0;
             timing?.onAnswered?.();
         }
         if (this.postResponseDrainMs) {
-            this.draining = true;
             await new Promise((resolve) => setTimeout(resolve, this.postResponseDrainMs));
             this.draining = false;
+            this.drained.splice(0).forEach((resolve) => resolve());
         }
         return true;
     }
@@ -6164,5 +6170,171 @@ describe('AgyAcpRemoteLauncher HAPI MCP bridge, systemPrompt.append, safe auto-a
         } finally {
             await cleanupUploadDir(client.sessionId);
         }
+    });
+});
+
+describe('AgyAcpRemoteLauncher Auto reset timing', () => {
+    it('resets Auto to default while late-output drain is still pending', async () => {
+        const { session, queue } = makeSession();
+        const backend = new FakeAgyBackend();
+        backend.availableModes = ['default', 'auto'];
+        backend.postResponseDrainMs = 2000;
+        queue.push('auto-turn', { permissionMode: 'auto' }, 'a');
+
+        const { run } = launch(session, [backend]);
+        await vi.waitFor(() => expect(backend.draining).toBe(true));
+
+        // Reset must be sent while drain is still pending.
+        expect(backend.setModeCalls).toEqual(['auto', 'default']);
+
+        queue.close();
+        await run;
+    });
+
+    it('does not reset Auto while a steer request is still open, then resets when the steer is answered', async () => {
+        const { session, queue, client } = makeSession();
+        const backend = new FakeAgyBackend();
+        backend.availableModes = ['default', 'auto'];
+        backend.postResponseDrainMs = 2000;
+
+        let releaseFirst!: () => void;
+        backend.promptScripts.push(async (onUpdate) => {
+            onUpdate({ type: 'tool_call', id: 't1', name: 'run_command', input: {}, status: 'in_progress' });
+            await new Promise<void>((resolve) => { releaseFirst = resolve; });
+            onUpdate({ type: 'usage', inputTokens: 1, outputTokens: 1, totalTokens: 2 });
+            onUpdate({ type: 'turn_complete', stopReason: 'end_turn' });
+        });
+        queue.push('run', { permissionMode: 'auto' }, 'first');
+
+        const { run } = launch(session, [backend]);
+        await vi.waitFor(() => expect(backend.prompts).toHaveLength(1));
+
+        queue.push('also lint', { permissionMode: 'auto' }, 'steer-1');
+        const handlers = client.rpcHandlerManager.handlers as Map<string, (p?: unknown) => Promise<unknown>>;
+        const steerResult = await handlers.get(RPC_METHODS.SteerQueuedMessage)!({ localId: 'steer-1' });
+        expect(steerResult).toEqual({ steered: true });
+
+        releaseFirst();
+        await vi.waitFor(() => expect(backend.draining).toBe(true));
+        // Main answered, but the steer request is still open.
+        expect(backend.setModeCalls).toEqual(['auto']);
+
+        const steer = backend.steerCompletions[0]!;
+        steer.answer('answered');
+        steer.resolve('end_turn');
+
+        // Steer answered: reset now, while drain is still pending.
+        await vi.waitFor(() => expect(backend.setModeCalls).toEqual(['auto', 'default']));
+        expect(backend.draining).toBe(true);
+
+        queue.close();
+        await run;
+    });
+
+    it('refuses a steer after Auto reset has started during late-output drain', async () => {
+        const { session, queue, client } = makeSession();
+        const backend = new FakeAgyBackend();
+        backend.availableModes = ['default', 'auto'];
+        backend.postResponseDrainMs = 2000;
+        queue.push('auto-turn', { permissionMode: 'auto' }, 'a');
+
+        const { run } = launch(session, [backend]);
+        await vi.waitFor(() => expect(backend.draining).toBe(true));
+        await vi.waitFor(() => expect(backend.setModeCalls).toEqual(['auto', 'default']));
+
+        queue.push('late steer', { permissionMode: 'auto' }, 'steer-late');
+        const handlers = client.rpcHandlerManager.handlers as Map<string, (p?: unknown) => Promise<unknown>>;
+        const result = await handlers.get(RPC_METHODS.SteerQueuedMessage)!({ localId: 'steer-late' });
+
+        expect(result).toEqual({ steered: false, error: 'No active steerable turn' });
+        expect(backend.steerPrompts).toEqual([]);
+        expect(queue.size()).toBe(1);
+
+        queue.close();
+        await run;
+    });
+
+    it('fails a hung Auto enable after 10 s and still resets Auto', async () => {
+        vi.useFakeTimers();
+        try {
+            const { session, queue, client } = makeSession();
+            const backend = new FakeAgyBackend();
+            backend.availableModes = ['default', 'auto'];
+            backend.setMode = async (_sessionId: string, modeId: string) => {
+                (backend as any).wireEvents.push(`mode:${modeId}`);
+                (backend as any).setModeCalls.push(modeId);
+                if (modeId === 'auto') {
+                    await new Promise<void>(() => {});
+                }
+            };
+            queue.push('auto-turn', { permissionMode: 'auto' }, 'a');
+
+            const { run } = launch(session, [backend]);
+            await vi.advanceTimersByTimeAsync(0);
+            await vi.advanceTimersByTimeAsync(0);
+            expect(backend.setModeCalls).toEqual(['auto']);
+            expect(backend.prompts).toEqual([]);
+
+            await vi.advanceTimersByTimeAsync(10_000);
+
+            await vi.waitFor(() => {
+                expect(sessionEvents(client)).toContainEqual({
+                    type: 'error',
+                    message: expect.stringContaining('Failed to switch Antigravity mode')
+                });
+            });
+            expect(backend.prompts).toEqual([]);
+            await vi.waitFor(() => {
+                expect(backend.setModeCalls).toEqual(['auto', 'default']);
+            });
+
+            queue.close();
+            await run;
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
+    it('retires backend after drained output is forwarded when early Auto reset fails', async () => {
+        const { session, queue, client } = makeSession();
+        const backend = new FakeAgyBackend();
+        backend.availableModes = ['default', 'auto'];
+        backend.postResponseDrainMs = 2000;
+        backend.promptScripts.push(async (onUpdate) => {
+            onUpdate({ type: 'text', text: 'late answer' });
+            onUpdate({ type: 'turn_complete', stopReason: 'end_turn' });
+        });
+        const origSetMode = backend.setMode.bind(backend);
+        backend.setMode = async (sessionId: string, modeId: string, options?: { afterAnswer?: boolean }) => {
+            if (modeId === 'default') {
+                (backend as any).wireEvents.push(`mode:${modeId}`);
+                (backend as any).setModeCalls.push(modeId);
+                throw new Error('reset failed');
+            }
+            return origSetMode(sessionId, modeId, options);
+        };
+
+        queue.push('auto-turn', { permissionMode: 'auto' }, 'a');
+        const { run } = launch(session, [backend]);
+
+        await vi.waitFor(() => expect(backend.draining).toBe(true));
+        expect(backend.setModeCalls).toEqual(['auto', 'default']);
+
+        const allAgentMessages = (client.sendAgentMessage as any).mock.calls.flatMap((call: unknown[]) => call);
+        expect(JSON.stringify(allAgentMessages)).toContain('late answer');
+        expect(backend.disconnected).toBe(false);
+        expect(sessionEvents(client)).not.toContainEqual({
+            type: 'message',
+            message: 'Antigravity did not leave Auto mode, so HAPI stopped it. Your next message starts it again.'
+        });
+
+        await vi.waitFor(() => expect(backend.disconnected).toBe(true), { timeout: 5000 });
+        expect(sessionEvents(client)).toContainEqual({
+            type: 'message',
+            message: 'Antigravity did not leave Auto mode, so HAPI stopped it. Your next message starts it again.'
+        });
+
+        queue.close();
+        await run;
     });
 });

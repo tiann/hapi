@@ -615,6 +615,8 @@ type AgyTurn = {
     abandonSteers: Array<() => void>;
     releaseSteerWait: () => void;
     steerWaitReleased: Promise<void>;
+    /** Set once HAPI starts to switch agy back from Auto. */
+    autoReset: Promise<'done' | 'refused' | 'lost'> | null;
 };
 
 /**
@@ -1827,7 +1829,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
     private async enableAutoMode(backend: AcpSdkBackend, acpSessionId: string): Promise<boolean> {
         this.autoModeArmed = true;
         try {
-            await backend.setMode(acpSessionId, 'auto');
+            await this.sendAcpModeWithTimeout(backend, acpSessionId, 'auto', 10_000);
             return true;
         } catch (error) {
             this.reportTurnError(`Failed to switch Antigravity mode: ${errorMessage(error)}`);
@@ -1836,24 +1838,33 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
     }
 
     /**
-     * Auto belongs to the turn that asked for it: work agy starts by itself later
-     * must ask again. An agy that does not confirm the reset is stopped.
+     * Auto belongs to the turn that asked for it, so it goes off with agy's last
+     * answer: work agy starts by itself while late output drains must ask again.
      */
-    private async resetAutoModeIfNeeded(): Promise<void> {
-        if (!this.autoModeArmed) return;
+    private startAutoReset(turn: AgyTurn): void {
+        if (!this.autoModeArmed || turn.requests.some((request) => request.answeredAt === null)) return;
+        turn.autoReset = this.sendAutoReset({ afterAnswer: true });
+    }
+
+    private async sendAutoReset(options?: { afterAnswer?: boolean }): Promise<'done' | 'refused' | 'lost'> {
         this.autoModeArmed = false;
         const { backend, acpSessionId } = this;
-        if (!backend) return;
-        let refused = false;
-        if (!this.backendLost && acpSessionId && backend.isTransportAlive()) {
-            try {
-                await this.sendAcpModeWithTimeout(backend, acpSessionId, 'default', 10_000);
-                return;
-            } catch (error) {
-                logger.warn('[agy-acp] Failed to reset Auto mode before idle; retiring backend', error);
-                refused = true;
-            }
+        if (!backend || this.backendLost || !acpSessionId || !backend.isTransportAlive()) return 'lost';
+        try {
+            await this.sendAcpModeWithTimeout(backend, acpSessionId, 'default', 10_000, options);
+            return 'done';
+        } catch (error) {
+            logger.warn('[agy-acp] Failed to reset Auto mode; retiring backend at the turn end', error);
+            return 'refused';
         }
+    }
+
+    /** An agy that does not confirm the reset is stopped, after its output has arrived. */
+    private async finishAutoReset(turn: AgyTurn): Promise<void> {
+        if (this.autoModeArmed) turn.autoReset = this.sendAutoReset();
+        const outcome = await turn.autoReset;
+        const { backend } = this;
+        if (!outcome || outcome === 'done' || !backend) return;
         // A closed transport does not prove the process is gone.
         this.backendLost = true;
         this.backend = null;
@@ -1864,7 +1875,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
         } catch (error) {
             logger.debug('[agy-acp] Failed to retire backend after an Auto turn', error);
         }
-        if (refused) {
+        if (outcome === 'refused') {
             this.session.sendSessionEvent({
                 type: 'message',
                 message: 'Antigravity did not leave Auto mode, so HAPI stopped it. Your next message starts it again.'
@@ -1876,12 +1887,13 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
         backend: AcpSdkBackend,
         acpSessionId: string,
         acpMode: string,
-        timeoutMs: number
+        timeoutMs: number,
+        options?: { afterAnswer?: boolean }
     ): Promise<void> {
         let timer: ReturnType<typeof setTimeout> | null = null;
         try {
             await Promise.race([
-                backend.setMode(acpSessionId, acpMode),
+                backend.setMode(acpSessionId, acpMode, options),
                 new Promise<never>((_, reject) => {
                     timer = setTimeout(() => reject(new Error(`session/set_mode timed out after ${timeoutMs}ms`)), timeoutMs);
                 })
@@ -1977,7 +1989,8 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
             cancelledSteers: [],
             abandonSteers: [],
             releaseSteerWait,
-            steerWaitReleased
+            steerWaitReleased,
+            autoReset: null
         };
         // Registered before any await so Stop can reach the turn while agy
         // restarts or switches settings.
@@ -2121,6 +2134,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
                             turn.answeredAt = Date.now();
                             turn.requests[0]!.answeredAt = turn.answeredAt;
                             turn.answerMain();
+                            this.startAutoReset(turn);
                         }
                     }
                 });
@@ -2236,7 +2250,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
                         : {})
                 });
             }
-            await this.resetAutoModeIfNeeded();
+            await this.finishAutoReset(turn);
             session.onThinkingChange(false);
             await this.permissionHandler?.cancelAll('Prompt finished');
             if (session.queue.size() === 0 && !this.shouldExit) {
@@ -2540,7 +2554,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
         const backend = this.backend;
         const acpSessionId = this.acpSessionId;
         const turn = this.turn;
-        if (!turn || turn.aborted || !backend || !acpSessionId || this.shouldExit) {
+        if (!turn || turn.aborted || turn.autoReset || !backend || !acpSessionId || this.shouldExit) {
             return { steered: false, error: 'No active steerable turn' };
         }
         // agy rejects a prompt while an approval or a question is open.
@@ -2672,6 +2686,11 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
                 markIndeterminate();
             }
         };
+        // The turn was answered meanwhile; a steer sent now would run without Auto.
+        if (turn.autoReset) {
+            await restoreQueued();
+            return { steered: false, error: 'No active steerable turn' };
+        }
         let steer: ReturnType<AcpSdkBackend['beginSoftSteerPrompt']>;
         try {
             steer = backend.beginSoftSteerPrompt(
@@ -2731,6 +2750,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
             if (this.turn === turn) {
                 turn.answeredAt = Date.now();
                 request.answeredAt = turn.answeredAt;
+                this.startAutoReset(turn);
             }
         }));
         turn.abandonSteers.push(markIndeterminate);

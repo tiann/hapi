@@ -2230,6 +2230,31 @@ describe('AcpSdkBackend', () => {
         expect(responseComplete).toBe(true);
     });
 
+    it('setMode waits for late output unless the agent has answered', async () => {
+        const backend = new AcpSdkBackend({ command: 'agent' });
+        const sent: unknown[] = [];
+        const backendInternal = backend as unknown as {
+            transport: { sendRequest: (method: string, params: unknown) => Promise<unknown>; close: () => Promise<void> } | null;
+            activePromptRequests: number;
+            finishPromptRequest: (epoch: number) => void;
+        };
+        backendInternal.activePromptRequests = 1;
+        backendInternal.transport = {
+            sendRequest: async (method, params) => { sent.push([method, params]); return {}; },
+            close: async () => {}
+        };
+
+        await backend.setMode('session-1', 'default', { afterAnswer: true });
+        expect(sent).toEqual([['session/set_mode', { sessionId: 'session-1', modeId: 'default' }]]);
+
+        const waiting = backend.setMode('session-1', 'plan');
+        await Promise.resolve();
+        expect(sent).toHaveLength(1);
+        backendInternal.finishPromptRequest(0);
+        await waiting;
+        expect(sent).toHaveLength(2);
+    });
+
     it('softSteerPrompt awaits session/prompt completion', async () => {
         const backend = new AcpSdkBackend({ command: 'agent' });
         let resolvePrompt: ((value: unknown) => void) | null = null;

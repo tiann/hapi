@@ -505,12 +505,13 @@ export class AcpSdkBackend implements AgentBackend {
         else this.extensionHandlers.delete(method);
     }
 
-    async setMode(sessionId: string, modeId: string): Promise<void> {
+    /** `afterAnswer`: the agent has answered every prompt, so do not wait for its late output. */
+    async setMode(sessionId: string, modeId: string, options?: { afterAnswer?: boolean }): Promise<void> {
         if (!this.transport) {
             throw new Error('ACP transport not initialized');
         }
 
-        await this.waitForResponseComplete();
+        if (!options?.afterAnswer) await this.waitForResponseComplete();
 
         if (this.setModeSupported !== false) {
             try {
