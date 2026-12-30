@@ -41,10 +41,9 @@ import { CURSOR_PLAN_CONTINUE } from './utils/cursorPlanContinue';
 import { cursorPassThroughStatusMessage, isCursorSlashCommand, parseCursorSpecialCommand } from './cursorSpecialCommands';
 import { buildCursorModelsSeedPayload, seedCursorModelsCache } from '@/modules/common/cursorModels';
 import {
-    captureCursorCatalogOriginIdentity,
+    captureCursorCatalogIdentityForResolvedSpawn,
     cursorExecutableIdentityEqual,
     readSharedCursorModelsCacheEnvelope,
-    snapshotLiveCatalogCapture,
     type CursorCatalogCapture
 } from '@/modules/common/cursorModelsSharedCache';
 import type { AcpSdkBackend } from '@/agent/backends/acp';
@@ -348,9 +347,10 @@ class CursorAcpRemoteLauncher extends RemoteLauncherBase {
                 autoReview,
                 worktree: session.cursorWorktree,
                 addDirs: session.cursorAddDirs,
-                onBeforeSpawn: () => {
-                    captureCursorCatalogOriginIdentity({ cwd: session.path });
-                    this.launchedCatalogCapture = snapshotLiveCatalogCapture({ cwd: session.path });
+                onBeforeSpawn: ({ command, cursorConfigDir, cursorSelector }) => {
+                    this.launchedCatalogCapture = captureCursorCatalogIdentityForResolvedSpawn(
+                        command, cursorConfigDir, cursorSelector
+                    );
                 }
             });
             this.backend = backend;
@@ -471,9 +471,10 @@ class CursorAcpRemoteLauncher extends RemoteLauncherBase {
                             autoReview,
                             worktree: session.cursorWorktree,
                             addDirs: session.cursorAddDirs,
-                            onBeforeSpawn: () => {
-                                captureCursorCatalogOriginIdentity({ cwd: session.path });
-                                this.launchedCatalogCapture = snapshotLiveCatalogCapture({ cwd: session.path });
+                            onBeforeSpawn: ({ command, cursorConfigDir, cursorSelector }) => {
+                                this.launchedCatalogCapture = captureCursorCatalogIdentityForResolvedSpawn(
+                                    command, cursorConfigDir, cursorSelector
+                                );
                             }
                         });
                         this.backend = backend;
@@ -537,9 +538,10 @@ class CursorAcpRemoteLauncher extends RemoteLauncherBase {
                             autoReview,
                             worktree: session.cursorWorktree,
                             addDirs: session.cursorAddDirs,
-                            onBeforeSpawn: () => {
-                                captureCursorCatalogOriginIdentity({ cwd: session.path });
-                                this.launchedCatalogCapture = snapshotLiveCatalogCapture({ cwd: session.path });
+                            onBeforeSpawn: ({ command, cursorConfigDir, cursorSelector }) => {
+                                this.launchedCatalogCapture = captureCursorCatalogIdentityForResolvedSpawn(
+                                    command, cursorConfigDir, cursorSelector
+                                );
                             }
                         });
                         this.backend = backend;
@@ -2637,9 +2639,10 @@ class CursorAcpRemoteLauncher extends RemoteLauncherBase {
             autoReview: args.autoReview,
             worktree: session.cursorWorktree,
             addDirs: session.cursorAddDirs,
-            onBeforeSpawn: () => {
-                captureCursorCatalogOriginIdentity({ cwd: session.path });
-                this.launchedCatalogCapture = snapshotLiveCatalogCapture({ cwd: session.path });
+            onBeforeSpawn: ({ command, cursorConfigDir, cursorSelector }) => {
+                this.launchedCatalogCapture = captureCursorCatalogIdentityForResolvedSpawn(
+                    command, cursorConfigDir, cursorSelector
+                );
             }
         });
         this.replacementBackend = backend;

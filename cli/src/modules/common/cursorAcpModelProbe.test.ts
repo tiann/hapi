@@ -12,7 +12,10 @@ const harness = vi.hoisted(() => ({
 }));
 
 vi.mock('@/cursor/utils/cursorAcpBackend', () => ({
-    createCursorAcpBackend: vi.fn((opts?: { onBeforeSpawn?: () => void }) => {
+    createCursorAcpBackend: vi.fn((opts?: {
+        cwd?: string
+        onBeforeSpawn?: (identity: { command: string; cursorConfigDir: string; cursorSelector: string | null }) => void
+    }) => {
         if (harness.constructError) {
             throw harness.constructError;
         }
@@ -25,7 +28,11 @@ vi.mock('@/cursor/utils/cursorAcpBackend', () => ({
                 if (harness.deferBeforeSpawn) {
                     await harness.deferBeforeSpawn;
                 }
-                opts?.onBeforeSpawn?.();
+                opts?.onBeforeSpawn?.({
+                    command: '/fake/cursor-agent',
+                    cursorConfigDir: opts?.cwd ?? '/tmp/project',
+                    cursorSelector: null
+                });
                 if (harness.initializeError) {
                     throw harness.initializeError;
                 }

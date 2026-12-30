@@ -13,7 +13,13 @@ import {
     getCursorResolveCwd,
     resolveCursorLaunchCommand,
 } from '@/agent/agentLaunchCommand';
-import { getCursorCatalogProfileDir } from '@/modules/common/cursorModelsSharedCache';
+import { currentCursorSelector, getCursorCatalogProfileDir } from '@/modules/common/cursorModelsSharedCache';
+
+export type CursorAcpSpawnIdentity = {
+    command: string;
+    cursorConfigDir: string;
+    cursorSelector: string | null;
+};
 
 export type CursorAcpBackendOptions = {
     cwd: string;
@@ -29,12 +35,17 @@ export type CursorAcpBackendOptions = {
     addDirs?: readonly string[];
     /**
      * Invoked immediately before the actual process spawn (after any
-     * agent-cli spawn lease wait). The caller should capture the catalog
-     * origin identity here, not before calling this factory -- the lease
-     * wait can block while another launch holds it, and the on-disk
-     * executable can be upgraded during that wait.
+     * agent-cli spawn lease wait), with the command/profile/selector this
+     * factory already fixed -- not a fresh ambient resolve. The caller
+     * should capture catalog origin identity by fingerprinting THESE
+     * values (captureCursorCatalogIdentityForResolvedSpawn), not by
+     * independently re-resolving ambient state: the lease wait can block
+     * while another launch holds it, and PATH or the launcher override can
+     * point somewhere else entirely by the time it resolves, which a fresh
+     * ambient resolve would follow even though the command already fixed
+     * here is what actually gets spawned.
      */
-    onBeforeSpawn?: () => void;
+    onBeforeSpawn?: (identity: CursorAcpSpawnIdentity) => void;
 };
 
 export const isSafeCursorWorktreeName = (name: string): boolean => SAFE_WORKTREE_NAME.test(name);
@@ -107,21 +118,21 @@ export function createCursorAcpBackend(opts: CursorAcpBackendOptions): AcpSdkBac
     }
     const trustedCwd = getCursorResolveCwd();
     const env = absolutizeEnvPath(filterEnv(process.env), trustedCwd);
+    // Fixed here, once, synchronously -- the same values onBeforeSpawn below
+    // reports back to the caller. This factory runs well before the agent-cli
+    // spawn lease wait inside AcpStdioTransport.create, so nothing here must
+    // be re-resolved later: the actual spawn uses exactly this command and
+    // CURSOR_CONFIG_DIR regardless of what PATH or the launcher override
+    // point to by the time the lease clears.
+    const cursorConfigDir = getCursorCatalogProfileDir({ cwd: opts.cwd });
+    const cursorSelector = currentCursorSelector();
     return new AcpSdkBackend({
         command,
         args: buildCursorAcpArgs(opts),
         env: cursorSpawnEnv(command, {
             ...env,
-            // Cursor reads CURSOR_CONFIG_DIR, not the HAPI alias. The
-            // onBeforeSpawn callback's own capture (fired right before the
-            // actual spawn, see AcpStdioTransport.create) resolves profile
-            // via getCursorCatalogProfileDir({ cwd: opts.cwd }) directly, so
-            // the backend must match it exactly here, not this process's own
-            // getInvokedCwd() (a DIFFERENT session's basis when opts.cwd
-            // belongs to a remote session). Using getInvokedCwd() would
-            // connect under one profile while the launcher's own capture
-            // believes it is a different one.
-            CURSOR_CONFIG_DIR: getCursorCatalogProfileDir({ cwd: opts.cwd }),
+            // Cursor reads CURSOR_CONFIG_DIR, not the HAPI alias.
+            CURSOR_CONFIG_DIR: cursorConfigDir,
         }),
         flavor: 'cursor',
         textChunkMode: 'delta',
@@ -131,7 +142,9 @@ export function createCursorAcpBackend(opts: CursorAcpBackendOptions): AcpSdkBac
         // via absolutizeEnvPath, cwd search disable via cursorSpawnEnv's
         // NoDefaultCurrentDirectoryInExePath on Windows), not by moving cwd.
         spawnCwd: opts.cwd,
-        onBeforeSpawn: opts.onBeforeSpawn,
+        onBeforeSpawn: () => {
+            opts.onBeforeSpawn?.({ command, cursorConfigDir, cursorSelector });
+        },
     });
 }
 

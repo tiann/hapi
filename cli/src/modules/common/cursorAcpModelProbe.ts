@@ -3,8 +3,7 @@ import { createCursorAcpBackend } from '@/cursor/utils/cursorAcpBackend';
 import { buildCursorModelsSnapshotFromAcp } from '@/cursor/utils/cursorAcpModelsSnapshot';
 import type { ListCursorModelsResponse } from './cursorModels';
 import {
-    captureCursorCatalogOriginIdentity,
-    snapshotLiveCatalogCapture,
+    captureCursorCatalogIdentityForResolvedSpawn,
     type CursorCatalogCapture
 } from './cursorModelsSharedCache';
 import { getInvokedCwd } from '@/utils/invokedCwd';
@@ -25,7 +24,12 @@ function hasAcpWireCatalog(response: ListCursorModelsResponse): boolean {
  * pinned earlier itself -- the lease wait can block arbitrarily long while
  * another launch holds it, during which Cursor can be upgraded, so a
  * pre-wait capture can misattribute this probe's own (post-upgrade)
- * discoveries to a pre-upgrade identity.
+ * discoveries to a pre-upgrade identity. The capture itself fingerprints
+ * the EXACT command/profile createCursorAcpBackend already fixed, not a
+ * fresh ambient re-resolve -- PATH or the launcher override can point
+ * somewhere else entirely by the time the lease clears, and a fresh resolve
+ * would follow that even though the already-fixed command is what actually
+ * gets spawned.
  */
 export async function runCursorAcpModelProbe(
     cwd?: string,
@@ -42,9 +46,8 @@ export async function runCursorAcpModelProbe(
     try {
         backend = createCursorAcpBackend({
             cwd: resolvedCwd,
-            onBeforeSpawn: () => {
-                captureCursorCatalogOriginIdentity({ cwd: resolvedCwd });
-                onCapture?.(snapshotLiveCatalogCapture({ cwd: resolvedCwd }));
+            onBeforeSpawn: ({ command, cursorConfigDir, cursorSelector }) => {
+                onCapture?.(captureCursorCatalogIdentityForResolvedSpawn(command, cursorConfigDir, cursorSelector));
             }
         });
         await backend.initialize();

@@ -1207,6 +1207,20 @@ export async function listCursorModels(options: { cwd?: string } = {}): Promise<
         // blindly trust whatever disk envelope happens to exist, including a
         // different profile's or a different install sharing this profile.
         && sharedEnvelope
+        // sharedEnvelopeMatchesProfile checks profile+selector+resolvedPath
+        // ONLY, by design, for installs that were NEVER fingerprintable on
+        // either side. A fingerprintable launcher replaced in place by an
+        // opaque wrapper makes currentIdentity null NOW, but the envelope
+        // can still carry a non-null cursorExecutable from BEFORE that
+        // replacement -- profile/selector/resolvedPath can all still match
+        // (the resolved launcher path itself does not change, only the
+        // opaque payload behind it does), so without this check a cache the
+        // warm-memory identity check (above) correctly rejected on exactly
+        // this fingerprint mismatch would still be adopted here moments
+        // later via the looser, no-fingerprint-available path -- serving
+        // the previous executable's model choices without ever attempting
+        // discovery against the new one.
+        && !sharedEnvelope.cursorExecutable
         && sharedEnvelopeMatchesProfile(sharedEnvelope, requestedProfile)
         && (envelopeAgeMs(sharedEnvelope) ?? Number.POSITIVE_INFINITY) <= CACHE_TTL_MS
         && (sharedEnvelope.response.availableModels?.length ?? 0) > 0

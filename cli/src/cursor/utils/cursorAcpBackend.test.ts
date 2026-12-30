@@ -197,6 +197,54 @@ describe('createCursorAcpBackend', () => {
         }
     });
 
+    it('reports the command fixed at construction time to onBeforeSpawn, not a fresh ambient resolve', () => {
+        // Dimension: distinct from an in-place upgrade of the SAME wrapper
+        // path (covered elsewhere) -- here PATH is pointed at an entirely
+        // DIFFERENT install between construction and onBeforeSpawn firing,
+        // simulating "another Cursor appears earlier on PATH while this
+        // launch is queued behind the agent-cli spawn lease". The actual
+        // spawn always uses the command fixed at construction time
+        // (AcpStdioTransport.create reads options.command once); onBeforeSpawn
+        // must report THAT command, not whatever PATH resolves to by the
+        // time it fires, or the published catalog would be attributed to an
+        // executable that was never actually spawned.
+        withFakeCursorAgent((agentPath) => {
+            let reported: { command: string; cursorConfigDir: string; cursorSelector: string | null } | undefined;
+            const backend = createCursorAcpBackend({
+                cwd: '/tmp/session-workspace',
+                onBeforeSpawn: (identity) => {
+                    reported = identity;
+                }
+            });
+            const internal = backend as unknown as {
+                options?: { command?: string; onBeforeSpawn?: () => void };
+            };
+            const fixedCommand = internal.options?.command;
+            expect(fixedCommand).toBe(agentPath);
+
+            const otherDir = mkdtempSync(join(tmpdir(), 'hapi-cursor-acp-agent-other-'));
+            const otherAgentPath = join(otherDir, cursorAgentFixtureName());
+            try {
+                writeFileSync(
+                    otherAgentPath,
+                    process.platform === 'win32' ? '@echo off\r\nexit /b 0\r\n' : '#!/bin/sh\nexit 0\n'
+                );
+                if (process.platform !== 'win32') {
+                    chmodSync(otherAgentPath, 0o755);
+                }
+                process.env.PATH = `${otherDir}${delimiter}${process.env.PATH ?? ''}`;
+                expect(internal.options?.command).toBe(fixedCommand);
+
+                internal.options?.onBeforeSpawn?.();
+
+                expect(reported?.command).toBe(fixedCommand);
+                expect(reported?.command).not.toBe(otherAgentPath);
+            } finally {
+                rmSync(otherDir, { recursive: true, force: true });
+            }
+        });
+    });
+
     it('exports the resolved Cursor profile to the ACP child when only the HAPI alias is set', () => {
         const custom = mkdtempSync(join(tmpdir(), 'hapi-cursor-alias-profile-'));
         const previousNative = process.env.CURSOR_CONFIG_DIR;

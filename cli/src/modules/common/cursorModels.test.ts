@@ -2,7 +2,7 @@ import { afterAll, afterEach, beforeEach, describe, expect, test, vi } from 'vit
 import { setCursorAcpModelsSnapshot } from '@/cursor/utils/cursorAcpModelsBridge'
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { delimiter, join } from 'node:path'
+import { delimiter, dirname, join } from 'node:path'
 
 // Isolate the on-disk cursor-models cache to this file's own HAPI_HOME so
 // parallel vitest workers don't race on the shared $HAPI_HOME/cache path
@@ -2955,6 +2955,61 @@ describe('listCursorModels', () => {
         const second = await listCursorModels()
         expect(second.availableModels?.map((row) => row.modelId)).toEqual(['composer-2.5[fast=false]'])
         expect(acpProbeMock.runCursorAcpModelProbe).toHaveBeenCalledTimes(1)
+    })
+
+    test('does not reach the no-fingerprint fast path for an envelope stamped while the launcher was still fingerprintable', async () => {
+        // Dimension the test above does not vary: there, the launcher is
+        // unverifiable from the very start, so the envelope's own
+        // cursorExecutable is null too -- the no-fingerprint fast path and a
+        // (hypothetical) fingerprint-aware one would agree by coincidence.
+        // Here the launcher STARTS fingerprintable (the envelope gets
+        // stamped with a REAL fingerprint) and only becomes opaque
+        // afterward, replaced in place at the SAME resolved path with no
+        // selector change -- profile/selector/resolvedPath all still match,
+        // so sharedEnvelopeMatchesProfile alone cannot tell this transition
+        // apart from "always been unverifiable." Only checking the
+        // envelope's own recorded cursorExecutable can.
+        acpProbeMock.runCursorAcpModelProbe.mockResolvedValue({
+            success: true,
+            availableModels: [{ modelId: 'composer-2.5[fast=false]', name: 'composer-2.5' }],
+            currentModelId: 'composer-2.5[fast=false]'
+        })
+
+        const first = await listCursorModels()
+        expect(first.availableModels?.map((row) => row.modelId)).toEqual(['composer-2.5[fast=false]'])
+        expect(readSharedCursorModelsCacheEnvelope()?.cursorExecutable).not.toBeNull()
+        expect(getResolvedCursorExecutableIdentity()).not.toBeNull()
+
+        // Replace the SAME path with an opaque wrapper: a bare symlink (POSIX)
+        // or a trivial .cmd with no cursor-agent.ps1 dispatch (Windows) --
+        // neither resolveCursorIdentityTarget pattern this fixture used to
+        // match as a fingerprintable payload.
+        const agentDir = dirname(fakeAgent!.path)
+        rmSync(fakeAgent!.path, { force: true })
+        if (process.platform === 'win32') {
+            writeFileSync(fakeAgent!.path, '@echo off\r\nexit /b 0\r\n')
+        } else {
+            const shim = join(agentDir, 'agent.cmd')
+            writeFileSync(shim, '@echo off\r\nexit /b 0\r\n')
+            chmodSync(shim, 0o755)
+            symlinkSync(shim, fakeAgent!.path)
+        }
+        expect(getResolvedCursorExecutableIdentity()).toBeNull()
+
+        _clearInMemoryCursorModelsCacheForTests()
+        acpProbeMock.runCursorAcpModelProbe.mockClear()
+        acpProbeMock.runCursorAcpModelProbe.mockResolvedValue({
+            success: true,
+            availableModels: [{ modelId: 'gpt-5.5[fast=false]', name: 'gpt-5.5' }],
+            currentModelId: 'gpt-5.5[fast=false]'
+        })
+
+        const second = await listCursorModels()
+
+        // Rediscovery was attempted -- not silently skipped by serving the
+        // stale fingerprinted envelope through the no-fingerprint fast path.
+        expect(acpProbeMock.runCursorAcpModelProbe).toHaveBeenCalledTimes(1)
+        expect(second.availableModels?.map((row) => row.modelId)).toEqual(['gpt-5.5[fast=false]'])
     })
 
     test('does not reuse the in-memory catalog once the selector changes while the executable stays unverifiable', async () => {

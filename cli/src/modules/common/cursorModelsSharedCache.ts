@@ -949,6 +949,41 @@ export function captureCursorCatalogOriginIdentity(
     return existing.cursorExecutable;
 }
 
+/**
+ * Capture identity for the EXACT command/profile a caller already resolved
+ * and fixed, rather than re-resolving ambient PATH/override state. For an
+ * ACP backend, the command string and CURSOR_CONFIG_DIR are fixed once at
+ * construction time -- before any agent-cli spawn lease wait -- while the
+ * actual spawn happens only after that wait resolves. Capturing via a fresh
+ * ambient resolve at spawn time (captureCursorCatalogOriginIdentity /
+ * snapshotLiveCatalogCapture) can name a DIFFERENT install than the one
+ * already fixed and about to be spawned, if PATH or the launcher override
+ * changes during the wait -- not just an in-place upgrade of the SAME path,
+ * but PATH resolving to an entirely different location. Fingerprinting the
+ * already-fixed command directly (not re-resolving it) closes that gap.
+ */
+export function captureCursorCatalogIdentityForResolvedSpawn(
+    command: string,
+    cursorConfigDir: string,
+    cursorSelector: string | null
+): CursorCatalogCapture {
+    const cursorExecutable = cursorExecutableIdentityFromResolvedPath(command);
+    const capturedAt = Date.now();
+    catalogOriginByProfile.set(cursorConfigDir, {
+        cursorExecutable,
+        cursorSelector,
+        resolvedPath: command,
+        capturedAt
+    });
+    return {
+        capturedAt,
+        cursorExecutable,
+        cursorProfile: cursorConfigDir,
+        cursorSelector,
+        resolvedPath: command
+    };
+}
+
 function liveCatalogCapture(cwd?: string): CursorCatalogCapture {
     // cwd only changes this when CURSOR_CONFIG_DIR/HAPI_CURSOR_MCP_CONFIG_DIR
     // is relative, since an absolute env value makes path.resolve ignore cwd
