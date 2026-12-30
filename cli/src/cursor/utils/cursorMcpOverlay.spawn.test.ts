@@ -3,6 +3,7 @@ import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:f
 import { tmpdir } from 'node:os'
 import { delimiter, join } from 'node:path'
 import { randomUUID } from 'node:crypto'
+import { pathEnvKey } from '@/agent/agentLaunchCommand'
 
 const spawnSyncCross = vi.hoisted(() => vi.fn(() => ({
     status: 0,
@@ -82,9 +83,13 @@ describe('default Cursor MCP enable spawn', () => {
         const selectedDir = join(tmpdir(), `hapi-cursor-mcp-bin-${randomUUID()}`)
         mkdirSync(selectedDir, { recursive: true })
         roots.push(selectedDir)
-        const selected = join(selectedDir, 'cursor-agent')
-        writeFileSync(selected, '#!/bin/sh\nexit 0\n')
-        chmodSync(selected, 0o755)
+        // Platform-adaptive, same as the test above: the resolver appends
+        // PATHEXT extensions when verifying this override on Windows, so an
+        // extensionless fixture never resolves there and the test fails
+        // before it can reach the mocked spawn at all.
+        const selected = join(selectedDir, process.platform === 'win32' ? 'agent.exe' : 'cursor-agent')
+        writeFileSync(selected, process.platform === 'win32' ? '' : '#!/bin/sh\nexit 0\n')
+        if (process.platform !== 'win32') chmodSync(selected, 0o755)
         process.env.HAPI_CURSOR_PATH = selected
 
         const trustedCwd = mkdtempSync(join(tmpdir(), 'hapi-cursor-mcp-trusted-'))
@@ -103,7 +108,12 @@ describe('default Cursor MCP enable spawn', () => {
             const call = spawnSyncCross.mock.calls[0] as unknown as [string, string[], { cwd?: string; env?: Record<string, string> }]
             const options = call?.[2]
             expect(options?.cwd).toBe(cwd)
-            expect(options?.env?.PATH?.split(delimiter)[0]).toBe(join(trustedCwd, 'relative-bin'))
+            // Case-insensitive: the rewrite preserves whichever casing the
+            // ambient env's PATH key was already stored under (`Path` on a
+            // real Windows host), not necessarily the literal `PATH`.
+            const env = options?.env ?? {}
+            const rewrittenPath = env[pathEnvKey(env)]
+            expect(rewrittenPath?.split(delimiter)[0]).toBe(join(trustedCwd, 'relative-bin'))
         } finally {
             if (previousResolveCwd === undefined) delete process.env.HAPI_CURSOR_RESOLVE_CWD
             else process.env.HAPI_CURSOR_RESOLVE_CWD = previousResolveCwd

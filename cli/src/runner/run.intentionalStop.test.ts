@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { EventEmitter } from 'node:events'
@@ -411,6 +411,51 @@ describe('runner intentional-stop marker cleanup', () => {
         } finally {
             if (previousConfigDir === undefined) delete process.env.CURSOR_CONFIG_DIR
             else process.env.CURSOR_CONFIG_DIR = previousConfigDir
+        }
+    })
+
+    it('resolves the SAME CURSOR_CONFIG_DIR across creation and reopen for a new directory beneath a symlink', async () => {
+        // A relative CURSOR_CONFIG_DIR resolves through realpath. Resolving
+        // it at this function's own entry (before workspace creation) meant
+        // realpath failed and fell back to the unresolved, symlink spelling
+        // for a directory that does not exist yet -- then succeeded and
+        // resolved through the symlink's real target once the directory
+        // existed on reopen, pinning two different profiles for the same
+        // session. Resolving against spawnDirectory AFTER creation/
+        // validation closes this: the directory exists by the time this
+        // runs on BOTH the fresh-spawn and the reopen call.
+        const previousConfigDir = process.env.CURSOR_CONFIG_DIR
+        process.env.CURSOR_CONFIG_DIR = '../cursor-profile'
+        const root = mkdtempSync(join(tmpdir(), 'hapi-cursor-symlink-create-'))
+        const realBase = join(root, 'real-base')
+        mkdirSync(realBase, { recursive: true })
+        const linkBase = join(root, 'link-base')
+        symlinkSync(realBase, linkBase)
+        const missingDir = join(linkBase, 'new-project')
+        try {
+            const sessionId = 'sess-symlink-create-reopen'
+            const firstChild = makeFakeChild(6506)
+            mocks.spawnHappyCLI.mockImplementation(() => firstChild)
+            const createPromise = handlers.spawnSession({ directory: missingDir, agent: 'cursor', reservedSessionId: sessionId })
+            await confirmSpawn(createPromise, sessionId, 6506)
+            await expect(createPromise).resolves.toEqual({ type: 'success', sessionId })
+            const createdProfileDir = (mocks.spawnHappyCLI.mock.calls.at(-1)?.[1] as { env?: Record<string, string> } | undefined)?.env?.CURSOR_CONFIG_DIR
+            firstChild.emit('exit', 0, null)
+
+            const secondChild = makeFakeChild(6507)
+            mocks.spawnHappyCLI.mockImplementation(() => secondChild)
+            const reopenPromise = handlers.spawnSession({ directory: missingDir, agent: 'cursor', existingSessionId: sessionId })
+            await confirmSpawn(reopenPromise, sessionId, 6507)
+            await expect(reopenPromise).resolves.toEqual({ type: 'success', sessionId })
+            const reopenedProfileDir = (mocks.spawnHappyCLI.mock.calls.at(-1)?.[1] as { env?: Record<string, string> } | undefined)?.env?.CURSOR_CONFIG_DIR
+
+            expect(reopenedProfileDir).toBe(createdProfileDir)
+            expect(createdProfileDir).toBe(join(realpathSync(realBase), 'cursor-profile'))
+            secondChild.emit('exit', 0, null)
+        } finally {
+            if (previousConfigDir === undefined) delete process.env.CURSOR_CONFIG_DIR
+            else process.env.CURSOR_CONFIG_DIR = previousConfigDir
+            rmSync(root, { recursive: true, force: true })
         }
     })
 })

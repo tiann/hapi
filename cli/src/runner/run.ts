@@ -666,24 +666,6 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
       const agent = options.agent ?? 'claude';
       if (agent === 'grok') await identifyGrokAliases();
       const cursorResolveCwd = pinCursorResolveCwdToProcess();
-      // Resolved against the session's own workspace for BOTH a fresh spawn
-      // and a reopen/resume -- not the runner's own invoked cwd for fresh
-      // spawns (tiann/hapi#3217's original fix, since corrected: that
-      // framing claimed no single static rule could make both directions
-      // correct, which overstated it). The only reason fresh-spawn used the
-      // runner's own cwd was to match scheduleCursorModelsPrewarm's
-      // in-memory warm cache, which (having no session to reference at
-      // machine-connect time) necessarily resolves a relative
-      // CURSOR_CONFIG_DIR against the runner's own cwd. A profile-key miss
-      // there is not a correctness bug -- the catalog cache is a plain Map
-      // keyed by profile string, and a miss just runs its own correct,
-      // independent discovery -- so the workspace-based rule is safe for
-      // both directions. Reopening an EXISTING session still requires this:
-      // that session's Cursor process already stored its data under a
-      // profile resolved against ITS OWN workspace, and resolving anything
-      // else on resume points Cursor at a different session store than the
-      // one this session's data actually lives in.
-      const cursorCatalogProfileDir = getCursorCatalogProfileDir({ cwd: directory });
       const availability = getAgentAvailability(agent);
       if (!availability.available) {
         const errorMessage = agentUnavailableMessage(availability);
@@ -845,6 +827,34 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
       };
 
       try {
+
+        // Resolved against spawnDirectory (final, post-creation/worktree),
+        // not the original `directory` -- for BOTH a fresh spawn and a
+        // reopen/resume (tiann/hapi#3217's original fix, since corrected:
+        // that framing claimed no single static rule could make both
+        // directions correct, which overstated it). The only reason
+        // fresh-spawn once used the runner's own cwd was to match
+        // scheduleCursorModelsPrewarm's in-memory warm cache, which (having
+        // no session to reference at machine-connect time) necessarily
+        // resolves a relative CURSOR_CONFIG_DIR against the runner's own
+        // cwd. A profile-key miss there is not a correctness bug -- the
+        // catalog cache is a plain Map keyed by profile string, and a miss
+        // just runs its own correct, independent discovery -- so the
+        // workspace-based rule is safe for both directions. Reopening an
+        // EXISTING session still requires this: that session's Cursor
+        // process already stored its data under a profile resolved against
+        // ITS OWN workspace, and resolving anything else on resume points
+        // Cursor at a different session store than the one this session's
+        // data actually lives in.
+        //
+        // Resolved AFTER workspace creation/validation above, not at this
+        // function's own entry: a relative CURSOR_CONFIG_DIR resolves
+        // through realpath, which fails (and falls back to the unresolved,
+        // symlink spelling) while the directory does not exist yet on a
+        // fresh spawn beneath a symlink -- then succeeds and resolves
+        // through the symlink's real target once the directory exists on
+        // reopen, pinning two different profiles for the same session.
+        const cursorCatalogProfileDir = getCursorCatalogProfileDir({ cwd: spawnDirectory });
 
         // Resolve authentication token if provided
         let extraEnv: Record<string, string> = {};
