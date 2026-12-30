@@ -6,7 +6,6 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vites
 import type { CodexRuntimeRecord } from '@/codex/shared/registry'
 import type { startRunnerControlServer } from './controlServer'
 import { getCursorCatalogProfileDir } from '@/modules/common/cursorModelsSharedCache'
-import { getInvokedCwd } from '@/utils/invokedCwd'
 
 // Exercise the real runner closure end to end so the test can observe what
 // reportSessionChildExited receives after a stop and a later child exit.
@@ -263,15 +262,15 @@ describe('runner intentional-stop marker cleanup', () => {
         child.emit('exit', 0, null)
     })
 
-    it('wires CURSOR_CONFIG_DIR as an already-resolved absolute path into a FRESH spawned session child\'s env', async () => {
-        // Machine-level discovery (scheduleCursorModelsPrewarm, the machine
-        // RPC handler) resolves a relative CURSOR_CONFIG_DIR against this
-        // runner's own invoked cwd. A FRESH spawned session resolves the SAME
-        // relative value against ITS workspace cwd instead -- a different
-        // directory whenever the session isn't the runner's own cwd -- so
-        // the runner's own prewarmed profile and the session's own catalog
-        // lookups silently disagree unless the runner passes through the
-        // ALREADY-RESOLVED absolute value. This proves that value actually
+    it('wires CURSOR_CONFIG_DIR as an already-resolved absolute path, against the session\'s own workspace, into a FRESH spawned session child\'s env', async () => {
+        // Resolved against the session's own workspace for a fresh spawn,
+        // same rule as reopen below (tiann/hapi#3217's original fix used the
+        // runner's own invoked cwd here instead, reasoning that no single
+        // static rule could make both directions correct -- that framing was
+        // corrected: the only reason fresh-spawn needed the runner's cwd was
+        // to match scheduleCursorModelsPrewarm's in-memory warm cache, and a
+        // miss there is not a correctness bug, just a redundant discovery
+        // round). This proves the ALREADY-RESOLVED absolute value actually
         // reaches the child, not just this runner process's own resolution.
         // reservedSessionId (not existingSessionId): a Hub-preallocated id
         // for a session that has never actually started is still a FRESH
@@ -279,7 +278,7 @@ describe('runner intentional-stop marker cleanup', () => {
         const previousConfigDir = process.env.CURSOR_CONFIG_DIR
         process.env.CURSOR_CONFIG_DIR = 'cursor-home-relative'
         try {
-            const expectedProfileDir = getCursorCatalogProfileDir({ cwd: getInvokedCwd() })
+            const expectedProfileDir = getCursorCatalogProfileDir({ cwd: home })
             const child = makeFakeChild(6500)
             mocks.spawnHappyCLI.mockImplementation(() => child)
             const spawnPromise = handlers.spawnSession({ directory: home, agent: 'claude', reservedSessionId: 'sess-cursor-config-dir' })
@@ -298,16 +297,15 @@ describe('runner intentional-stop marker cleanup', () => {
     })
 
     it('wires CURSOR_CONFIG_DIR resolved against the session\'s OWN workspace when reopening an existing session', async () => {
-        // The opposite case from the fresh-spawn test above: an existing
-        // session's Cursor process already stored its data under a profile
-        // resolved against ITS OWN workspace. Forcing the runner's own
-        // profile on resume would point Cursor at a different session store
-        // than the one this session's data actually lives in.
+        // Same rule as the fresh-spawn test above: an existing session's
+        // Cursor process already stored its data under a profile resolved
+        // against ITS OWN workspace. Forcing the runner's own profile on
+        // resume would point Cursor at a different session store than the
+        // one this session's data actually lives in.
         const previousConfigDir = process.env.CURSOR_CONFIG_DIR
         process.env.CURSOR_CONFIG_DIR = 'cursor-home-relative'
         try {
             const expectedProfileDir = getCursorCatalogProfileDir({ cwd: home })
-            const runnerOwnProfileDir = getCursorCatalogProfileDir({ cwd: getInvokedCwd() })
             const child = makeFakeChild(6501)
             mocks.spawnHappyCLI.mockImplementation(() => child)
             const spawnPromise = handlers.spawnSession({ directory: home, agent: 'claude', existingSessionId: 'sess-cursor-config-dir-resume' })
@@ -316,9 +314,6 @@ describe('runner intentional-stop marker cleanup', () => {
 
             const spawnOptions = mocks.spawnHappyCLI.mock.calls.at(-1)?.[1] as { env?: Record<string, string> } | undefined
             expect(spawnOptions?.env?.CURSOR_CONFIG_DIR).toBe(expectedProfileDir)
-            if (runnerOwnProfileDir !== expectedProfileDir) {
-                expect(spawnOptions?.env?.CURSOR_CONFIG_DIR).not.toBe(runnerOwnProfileDir)
-            }
 
             child.emit('exit', 0, null)
         } finally {

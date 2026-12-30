@@ -53,7 +53,6 @@ import { coalesceStopRequests } from './stopSessionRequests';
 import { scheduleCursorModelsPrewarm } from '@/modules/common/cursorModelsPrewarm';
 import { pinCursorResolveCwdToProcess } from '@/agent/agentLaunchCommand';
 import { getCursorCatalogProfileDir } from '@/modules/common/cursorModelsSharedCache';
-import { getInvokedCwd } from '@/utils/invokedCwd';
 import { isLinkedGitWorktree } from '@/utils/isLinkedGitWorktree';
 import { agentUnavailableMessage, getAgentAvailability } from '@/agent/agentAvailability';
 import { identifyGrokAliases } from '@/agent/grokCommand';
@@ -667,47 +666,24 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
       const agent = options.agent ?? 'claude';
       if (agent === 'grok') await identifyGrokAliases();
       const cursorResolveCwd = pinCursorResolveCwdToProcess();
-      // Machine-level discovery (scheduleCursorModelsPrewarm, the machine RPC
-      // handler) resolves a relative CURSOR_CONFIG_DIR against this runner's
-      // OWN invoked cwd, same as getCursorCatalogProfileDir does here. A
-      // FRESH spawned session instead resolves it against ITS workspace
-      // (session.path) -- a different directory whenever the session isn't
-      // the runner's own cwd. Passing the ALREADY-RESOLVED absolute value
-      // through means the child's own resolution (same function, relative
-      // value already made absolute) lands on this exact path regardless of
-      // its own cwd, instead of two profiles the runner's warm cache and the
-      // session's own catalog lookups silently disagree on.
-      //
-      // Reopening an EXISTING session is the opposite case: that session's
-      // Cursor process already stored its data under a profile resolved
-      // against ITS OWN workspace (this same runner-cwd override did not
-      // exist yet when it first started, or simply never applies to it).
-      // Forcing the runner's own profile on resume would point Cursor at a
-      // different session store than the one this session's data actually
-      // lives in. Resolve against the session's own `directory` instead,
-      // matching what it was always resolved against.
-      //
-      // Only `existingSessionId` means reopen/resume (SpawnSessionOptions'
-      // own doc comment). `reservedSessionId` is a Hub-preallocated stub for
-      // a session that has never actually started -- explicitly documented
-      // there as "must NOT take the reopen path" -- so it stays on the
-      // fresh-spawn branch below, same as no id at all.
-      //
-      // KNOWN GAP (tiann/hapi#3217, declined on #1753): defect at cli/src/runner/run.ts --
-      // this closes the LEGACY case (a session created before this
-      // mechanism existed, stored under its workspace profile) but opens
-      // the opposite one: a session created AFTER this landed stores its
-      // data under the RUNNER's profile (the fresh-spawn branch below), and
-      // reopening that same session now resolves under the WORKSPACE
-      // profile instead whenever the two cwds differ. Neither a single
-      // static rule nor this PR's diff can make both directions correct at
-      // once; closing it needs either abandoning the runner-cwd override
-      // for sessions entirely, or persisting the profile actually used at
-      // creation and restoring that exact value on reopen.
-      const isResumingExistingSession = Boolean(options.existingSessionId);
-      const cursorCatalogProfileDir = getCursorCatalogProfileDir({
-        cwd: isResumingExistingSession ? directory : getInvokedCwd()
-      });
+      // Resolved against the session's own workspace for BOTH a fresh spawn
+      // and a reopen/resume -- not the runner's own invoked cwd for fresh
+      // spawns (tiann/hapi#3217's original fix, since corrected: that
+      // framing claimed no single static rule could make both directions
+      // correct, which overstated it). The only reason fresh-spawn used the
+      // runner's own cwd was to match scheduleCursorModelsPrewarm's
+      // in-memory warm cache, which (having no session to reference at
+      // machine-connect time) necessarily resolves a relative
+      // CURSOR_CONFIG_DIR against the runner's own cwd. A profile-key miss
+      // there is not a correctness bug -- the catalog cache is a plain Map
+      // keyed by profile string, and a miss just runs its own correct,
+      // independent discovery -- so the workspace-based rule is safe for
+      // both directions. Reopening an EXISTING session still requires this:
+      // that session's Cursor process already stored its data under a
+      // profile resolved against ITS OWN workspace, and resolving anything
+      // else on resume points Cursor at a different session store than the
+      // one this session's data actually lives in.
+      const cursorCatalogProfileDir = getCursorCatalogProfileDir({ cwd: directory });
       const availability = getAgentAvailability(agent);
       if (!availability.available) {
         const errorMessage = agentUnavailableMessage(availability);
