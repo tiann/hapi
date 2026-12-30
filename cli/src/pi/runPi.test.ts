@@ -1960,6 +1960,47 @@ describe('Pi built-in slash commands', () => {
         await running;
     });
 
+    it('aborts a /compact that Pi starts only after Stop and runs the queued prompt', async () => {
+        const { running, onUserMessage } = await startReadySession();
+        onUserMessage({ role: 'user', content: { type: 'text', text: '/compact' } }, 'late-start-compact-id');
+        onUserMessage({ role: 'user', content: { type: 'text', text: 'queued after late start' } }, 'queued-after-late-start-id');
+        const compact = await vi.waitFor(() => {
+            const found = harness.sent.find((item) => (item as { type?: string }).type === 'compact') as { id: string } | undefined;
+            expect(found).toBeDefined();
+            return found!;
+        });
+        const abortRpcs = () => harness.sent.filter((item) => (item as { type?: string }).type === 'abort') as { id: string }[];
+
+        const abortPromise = harness.rpcHandlers.get(RPC_METHODS.Abort)!({});
+        await vi.waitFor(() => expect(abortRpcs()).toHaveLength(1));
+        harness.onEvent!({ type: 'response', id: abortRpcs()[0].id, command: 'abort', success: true });
+        harness.onEvent!({ type: 'compaction_start', reason: 'manual' });
+        await vi.waitFor(() => expect(abortRpcs()).toHaveLength(2));
+        expect(harness.sent).not.toContainEqual(expect.objectContaining({ type: 'prompt' }));
+
+        harness.onEvent!({ type: 'response', id: abortRpcs()[1].id, command: 'abort', success: true });
+        harness.onEvent!({ type: 'response', id: compact.id, command: 'compact', success: false, error: 'Compaction cancelled' });
+        await abortPromise;
+        expect(harness.cleanupCount).toBe(0);
+        await vi.waitFor(() => expect(harness.sent).toContainEqual(expect.objectContaining({
+            type: 'prompt', message: 'queued after late start',
+        })));
+
+        harness.onError?.(new Error('finish test'));
+        await running;
+    });
+
+    it('does not abort a compaction that starts without Stop', async () => {
+        const { running, onUserMessage } = await startReadySession();
+        onUserMessage({ role: 'user', content: { type: 'text', text: '/compact' } }, 'plain-start-compact-id');
+        await vi.waitFor(() => expect(harness.sent).toContainEqual(expect.objectContaining({ type: 'compact' })));
+        harness.onEvent!({ type: 'compaction_start', reason: 'manual' });
+        expect(harness.sent).not.toContainEqual(expect.objectContaining({ type: 'abort' }));
+
+        harness.onError?.(new Error('finish test'));
+        await running;
+    });
+
     it('shows an extension dialog opened after Stop finished as usual', async () => {
         const { running, onUserMessage } = await startReadySession();
         onUserMessage({ role: 'user', content: { type: 'text', text: '/compact' } }, 'dialog-after-finish-compact-id');

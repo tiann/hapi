@@ -442,6 +442,7 @@ export type PiTransportEventController = {
 type PiTransportEventOptions = {
     onStartupFailure?: (error: Error) => void;
     onExtensionUiRequest?: () => void;
+    onCompactionStarted?: () => void;
     onReady?: () => void;
     /** Observes each Pi agent_start/turn_start without releasing the prompt queue. */
     onAgentLifecycleStarted?: () => void;
@@ -819,6 +820,7 @@ export function wireTransportEvents(
             options.onAgentLifecycleStarted?.();
         }
         if (event.type === 'compaction_start') {
+            options.onCompactionStarted?.();
             clearCompactionRetryPending();
             maintenanceActive.add('compaction');
             clearLegacySettleFallback();

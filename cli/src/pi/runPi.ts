@@ -626,6 +626,13 @@ export async function runPi(opts: {
         onReady: () => piSession.runWhenReady(pumpPromptQueue),
         // An unanswered dialog would keep the compaction that Stop waits for from ending.
         onExtensionUiRequest: () => { if (stoppingCompaction) cancelCompactionDialogs(); },
+        // Pi waits for the interrupted turn before it creates the compaction's abort controller,
+        // so an abort sent during that wait does not reach the compaction.
+        onCompactionStarted: () => {
+            if (!stoppingCompaction) return;
+            void sendPiRpcAndWait(piSession, transport, { type: 'abort' }, PI_ABORT_OPERATION_TIMEOUT_MS)
+                .catch((error: unknown) => logger.debug('[pi] Abort of a compaction that started after Stop failed', error));
+        },
         onAgentLifecycleStarted: () => {
             const wasStarted = agentLifecycleStarted;
             agentLifecycleStarted = true;
