@@ -1300,6 +1300,27 @@ export async function listCursorModels(options: { cwd?: string } = {}): Promise<
                 if (!probeResponse?.success) {
                     return sharedEnvelope.response;
                 }
+                // sharedEnvelopeMatchesProfile checks profile+selector+
+                // resolvedPath only, not the fingerprint -- those three stay
+                // the SAME across an in-place Cursor upgrade. The probe that
+                // just ran reflects whatever executable is CURRENTLY
+                // ambient, which can be the upgraded one even though this
+                // envelope's own recorded identity is the pre-upgrade
+                // payload. Merging and persisting its results under this
+                // envelope's stamp would attribute a newer executable's
+                // confirmations to the older one's provenance, which a
+                // rollback could then trust as if the old executable had
+                // advertised them.
+                if (!executableIdentitiesMatch(
+                    sharedEnvelope.cursorExecutable,
+                    getResolvedCursorExecutableIdentity(),
+                    sharedEnvelope.cursorSelector,
+                    currentCursorSelector(),
+                    sharedEnvelope.resolvedPath,
+                    currentResolvedCursorPath()
+                )) {
+                    return sharedEnvelope.response;
+                }
                 const probedBases = (probeResponse.availableModels ?? [])
                     .map((entry) => cursorCliSkuBaseId(entry.modelId))
                     .filter((base) => base.length > 0);

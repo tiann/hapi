@@ -724,6 +724,65 @@ describe('listCursorModels', () => {
         expect(second.cliModelSkus?.map((row) => row.modelId)).toContain('gpt-5.5-high')
     })
 
+    test('does not attribute a post-upgrade probe result to the pre-upgrade envelope in the last-good fallback', async () => {
+        // Dimension none of the siblings above vary: whether the probe's
+        // CURRENTLY ambient executable still matches the fallback envelope's
+        // own recorded identity. sharedEnvelopeMatchesProfile checks
+        // profile+selector+resolvedPath only -- all three stay the same
+        // across an in-place upgrade (same path, same override), so without
+        // this check the probe's post-upgrade discovery would be merged AND
+        // persisted under the pre-upgrade envelope's stamp.
+        const origin = getResolvedCursorExecutableIdentity()
+        expect(origin).not.toBeNull()
+        acpProbeMock.runCursorAcpModelProbe.mockResolvedValue({ success: false, error: 'no wires' })
+        writeSharedCursorModelsCache({
+            success: true,
+            availableModels: [{ modelId: 'gpt-5.5[fast=false]', name: 'gpt-5.5' }],
+            currentModelId: 'gpt-5.5[fast=false]'
+        }, {
+            capture: {
+                capturedAt: Date.now() - 25 * 60 * 60 * 1000,
+                cursorExecutable: origin,
+                cursorProfile: getCursorCatalogProfileDir(),
+                cursorSelector: currentCursorSelector(),
+                resolvedPath: currentResolvedCursorPath()
+            }
+        })
+
+        writeFileSync(
+            cursorAgentIdentityPath(fakeAgent!.path),
+            process.platform === 'win32' ? 'v2-upgraded' : '#!/bin/sh\nexit 0\n# upgraded\n'
+        )
+        if (process.platform !== 'win32') {
+            chmodSync(fakeAgent!.path, 0o755)
+        }
+        const upgraded = getResolvedCursorExecutableIdentity()
+        expect(upgraded).not.toEqual(origin)
+
+        spawnMock.mockImplementation(() => ({
+            stdout: {
+                on: vi.fn((event: string, handler: (chunk: Buffer) => void) => {
+                    if (event === 'data') {
+                        handler(Buffer.from('gpt-5.5-high - GPT-5.5 High\n'))
+                    }
+                })
+            },
+            stderr: { on: vi.fn() },
+            on: vi.fn((event: string, handler: (code: number) => void) => {
+                if (event === 'exit') {
+                    setTimeout(() => handler(0), 0)
+                }
+            }),
+            kill: vi.fn()
+        }))
+
+        const result = await listCursorModels()
+
+        expect(result.cliModelSkus?.map((row) => row.modelId) ?? []).not.toContain('gpt-5.5-high')
+        expect(readSharedCursorModelsCache()?.cliModelSkus?.map((row) => row.modelId) ?? []).not.toContain('gpt-5.5-high')
+        expect(readSharedCursorModelsCacheEnvelope()?.cursorExecutable).toEqual(origin)
+    })
+
     test('keeps a family the live probe discovers that the ACP snapshot does not have yet', async () => {
         // Cursor added grok-5 after this catalog was captured -- the ACP
         // snapshot's own wires only know about gpt-5.5. A live probe (same
