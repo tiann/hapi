@@ -125,8 +125,9 @@ export function assertCreateProgressMode(
                 + '(e.g. --why "file count only exists after the scan"). '
                 + 'If the total is derivable, use --progress fraction. unknown stays '
                 + 'striped until counts arrive; if the total becomes derivable mid-run, '
-                + '`hapi job update <session> <key> --done N --total M` turns the row into '
-                + 'a determinate bar.'
+                + '`hapi job update <session> <key> --expected-run-id <run-id> --done N --total M` '
+                + 'turns the row into a determinate bar; the run-id guard keeps a delayed update '
+                + 'off a newer run that reused the key.'
             )
         }
         return
