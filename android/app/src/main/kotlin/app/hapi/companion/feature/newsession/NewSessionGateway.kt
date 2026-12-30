@@ -49,8 +49,8 @@ interface NewSessionGateway {
     /** `GET /api/machines/:id/pi-models`. */
     suspend fun piModels(machineId: String): PiModelsResponse
 
-    /** `GET /api/machines/:id/cursor-models`. */
-    suspend fun cursorModels(machineId: String): CursorModelsResponse
+    /** `GET /api/machines/:id/cursor-models?cwd=` — null [cwd] omits the query, falling back to the runner's own directory. */
+    suspend fun cursorModels(machineId: String, cwd: String? = null): CursorModelsResponse
 
     /** `GET /api/machines/:id/opencode-models?cwd=` — catalog is cwd-scoped. */
     suspend fun opencodeModels(machineId: String, cwd: String): OpencodeModelsResponse
@@ -94,8 +94,8 @@ class ApiNewSessionGateway(private val api: HapiApi) : NewSessionGateway {
     override suspend fun piModels(machineId: String): PiModelsResponse =
         api.getMachinePiModels(machineId)
 
-    override suspend fun cursorModels(machineId: String): CursorModelsResponse =
-        api.getMachineCursorModels(machineId)
+    override suspend fun cursorModels(machineId: String, cwd: String?): CursorModelsResponse =
+        api.getMachineCursorModels(machineId, cwd)
 
     override suspend fun opencodeModels(machineId: String, cwd: String): OpencodeModelsResponse =
         api.getMachineOpencodeModels(machineId, cwd)

@@ -1154,17 +1154,23 @@ class NewSessionViewModel(
             flavorCatalogs.update { it.copy(agy = Load.Idle, agyFetching = false) }
         }
 
+        val cwd = current.trimmedDirectory
+        val cwdExists = pathExistence.value[cwd]
+        val cwdGateOpen = cwd.isNotEmpty() && cwdExists == true
+
+        // Unlike opencode/grok/kimi below, cursor is NOT gated on
+        // cwdGateOpen: the machine RPC's cwd is optional and falls back to
+        // the runner's own directory when empty, so a not-yet-typed or
+        // not-yet-existing directory must still fetch something rather than
+        // sit Idle (merge-base behavior, preserved).
         if (agent == "cursor" && machineId != null) {
-            refreshCursorModels(machineId)
+            refreshCursorModels(machineId, cwd)
         } else {
             cursorJob?.cancel()
             cursorKey = null
             flavorCatalogs.update { it.copy(cursor = Load.Idle) }
         }
 
-        val cwd = current.trimmedDirectory
-        val cwdExists = pathExistence.value[cwd]
-        val cwdGateOpen = cwd.isNotEmpty() && cwdExists == true
         if (agent == "opencode" && machineId != null && cwdGateOpen) {
             refreshOpencodeModels(machineId, cwd)
             refreshOpencodeVariants(machineId, cwd)
@@ -1308,14 +1314,24 @@ class NewSessionViewModel(
         }
     }
 
-    private fun refreshCursorModels(machineId: String) {
+    private fun refreshCursorModels(machineId: String, cwd: String) {
+        // Deliberately NOT keyed on cwd like the sibling ForCwd flavors below:
+        // unlike Grok/Opencode/Kimi, Cursor's catalog does not need a fresh
+        // probe for every directory edit, and re-keying on every keystroke
+        // would reset an already-loaded catalog (and any pending variant
+        // selection) to Loading mid-interaction. cwd is still passed through
+        // to the request -- using whatever directory is already known at the
+        // moment this machine's cursor catalog is first fetched (e.g. a
+        // restored draft's remembered directory) lets the server resolve the
+        // selected workspace's profile when it can, without forcing a reload
+        // on every later directory change.
         if (cursorKey == machineId && flavorCatalogs.value.cursor !is Load.Idle) return
         cursorKey = machineId
         cursorJob?.cancel()
         flavorCatalogs.update { it.copy(cursor = Load.Loading) }
         cursorJob = scope.launch {
             val state = try {
-                val response = gateway.cursorModels(machineId)
+                val response = gateway.cursorModels(machineId, cwd.ifEmpty { null })
                 if (response.success) {
                     Load.Ready(CursorCatalog(response.availableModels.orEmpty(), response.cliModelSkus.orEmpty()))
                 } else {

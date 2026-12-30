@@ -386,7 +386,7 @@ private class RecordingChatApi : ChatSessionApi {
 
     var machineCursorModelsResult: CursorModelsResponse =
         CursorModelsResponse(success = false, error = "not scripted")
-    override suspend fun getMachineCursorModels(machineId: String): CursorModelsResponse = machineCursorModelsResult
+    override suspend fun getMachineCursorModels(machineId: String, cwd: String?): CursorModelsResponse = machineCursorModelsResult
 
     var slashCommandsResult: SlashCommandsResponse = SlashCommandsResponse(success = false, error = "not scripted")
     val slashCommandsCalls = MutableStateFlow(0)

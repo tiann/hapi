@@ -173,11 +173,13 @@ interface ChatSessionApi : MessagesApi, AttachmentUploadApi {
     suspend fun getSessionCursorModels(sessionId: String): CursorModelsResponse
 
     /**
-     * `GET /api/machines/:id/cursor-models` — secondary catalog merged into
-     * the session's own ([getSessionCursorModels]) to fill display names and
-     * extra CLI skus. Failure is tolerated (session catalog still renders).
+     * `GET /api/machines/:id/cursor-models?cwd=` — secondary catalog merged
+     * into the session's own ([getSessionCursorModels]) to fill display
+     * names and extra CLI skus. Failure is tolerated (session catalog still
+     * renders). Null [cwd] omits the query, falling back to the runner's
+     * own directory.
      */
-    suspend fun getMachineCursorModels(machineId: String): CursorModelsResponse
+    suspend fun getMachineCursorModels(machineId: String, cwd: String? = null): CursorModelsResponse
 
     /**
      * `GET /api/sessions/:id/slash-commands` (RPC-wrapped: check `success`) —

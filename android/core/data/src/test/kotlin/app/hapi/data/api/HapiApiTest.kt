@@ -530,7 +530,7 @@ class HapiApiTest {
         assertTrue(sessionCursor.parameterized == true)
 
         server.enqueue(ok("""{"success":true,"availableModels":[],"cliModelSkus":[]}"""))
-        runBlocking { session.api.getMachineCursorModels("m1") }
+        runBlocking { session.api.getMachineCursorModels("m1", null) }
         assertEquals("/api/machines/m1/cursor-models", server.takeRequest().path)
     }
 
