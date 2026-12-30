@@ -1,44 +1,58 @@
 import { describe, expect, it } from 'vitest'
 import { cleartextRedirectGuard, sendsTokenCleartext, setCleartextWarningSink, warnIfTokenSentCleartext } from './apiUrlInit'
+const PROXY_VARS = [
+    'HTTP_PROXY', 'http_proxy', 'HTTPS_PROXY', 'https_proxy',
+    'ALL_PROXY', 'all_proxy', 'NO_PROXY', 'no_proxy'
+] as const
+
+/** Run `fn` with only the given proxy variables set; restore the rest after. */
+function withProxyEnv(values: Partial<Record<(typeof PROXY_VARS)[number], string>>, fn: () => void): void {
+    const saved = new Map<string, string | undefined>()
+    for (const key of PROXY_VARS) {
+        saved.set(key, process.env[key])
+        delete process.env[key]
+    }
+    for (const [key, value] of Object.entries(values)) {
+        if (value !== undefined) process.env[key] = value
+    }
+    try {
+        fn()
+    } finally {
+        for (const key of PROXY_VARS) {
+            const value = saved.get(key)
+            if (value === undefined) delete process.env[key]
+            else process.env[key] = value
+        }
+    }
+}
+
 
 describe('sendsTokenCleartext', () => {
     it('keeps the loopback hosts the CLI bypasses quiet', () => {
-        const saved = { HTTP_PROXY: process.env.HTTP_PROXY, ALL_PROXY: process.env.ALL_PROXY }
-        delete process.env.HTTP_PROXY
-        delete process.env.ALL_PROXY
-        try {
+        withProxyEnv({}, () => {
             expect(sendsTokenCleartext('http://localhost:3006')).toBe(false)
             expect(sendsTokenCleartext('http://127.0.0.1:3006')).toBe(false)
             expect(sendsTokenCleartext('http://[::1]:3006')).toBe(false)
-        } finally {
-            for (const [key, value] of Object.entries(saved)) {
-                if (value === undefined) delete process.env[key]
-                else process.env[key] = value
-            }
-        }
+        })
+    })
+
+    it('honors the uppercase bypass when the lowercase value is empty', () => {
+        // Both transports fall back to the uppercase list when the lowercase
+        // value is empty, so loopback stays direct.
+        withProxyEnv({ HTTP_PROXY: 'http://proxy.corp.example:3128', NO_PROXY: '*', no_proxy: '' }, () => {
+            expect(sendsTokenCleartext('http://localhost:3006')).toBe(false)
+        })
     })
 
     it('warns for loopback the effective bypass does not cover', () => {
         // Startup's wildcard shortcut can leave the lowercase list (the one the
         // transport reads) without loopback, so the request can reach a proxy.
-        const saved = {
-            HTTP_PROXY: process.env.HTTP_PROXY,
-            NO_PROXY: process.env.NO_PROXY,
-            no_proxy: process.env.no_proxy
-        }
-        process.env.HTTP_PROXY = 'http://proxy.corp.example:3128'
-        process.env.NO_PROXY = '*'
-        process.env.no_proxy = 'internal.example'
-        try {
+        withProxyEnv({ HTTP_PROXY: 'http://proxy.corp.example:3128', NO_PROXY: '*', no_proxy: 'internal.example' }, () => {
             expect(sendsTokenCleartext('http://localhost:3006')).toBe(true)
-            process.env.no_proxy = 'localhost,internal.example'
+        })
+        withProxyEnv({ HTTP_PROXY: 'http://proxy.corp.example:3128', NO_PROXY: '*', no_proxy: 'localhost,internal.example' }, () => {
             expect(sendsTokenCleartext('http://localhost:3006')).toBe(false)
-        } finally {
-            for (const [key, value] of Object.entries(saved)) {
-                if (value === undefined) delete process.env[key]
-                else process.env[key] = value
-            }
-        }
+        })
     })
 
     it('warns for a .localhost subdomain instead of modelling proxy routing', () => {
@@ -53,9 +67,11 @@ describe('sendsTokenCleartext', () => {
     })
 
     it('treats a remote plain WebSocket as cleartext', () => {
-        expect(sendsTokenCleartext('ws://example.com:3006')).toBe(true)
-        expect(sendsTokenCleartext('ws://127.0.0.1:3006')).toBe(false)
-        expect(sendsTokenCleartext('wss://example.com:3006')).toBe(false)
+        withProxyEnv({}, () => {
+            expect(sendsTokenCleartext('ws://example.com:3006')).toBe(true)
+            expect(sendsTokenCleartext('ws://127.0.0.1:3006')).toBe(false)
+            expect(sendsTokenCleartext('wss://example.com:3006')).toBe(false)
+        })
     })
 
     it('stays quiet for https and unparsable values', () => {
@@ -122,8 +138,10 @@ describe('cleartextRedirectGuard', () => {
     it('stays quiet for an https redirect and for loopback', () => {
         const lines: string[] = []
         const guard = cleartextRedirectGuard((message) => lines.push(message))
-        guard({ href: 'https://hub.example.com/api/auth' })
-        guard({ href: 'http://127.0.0.1:3006/api/auth' })
+        withProxyEnv({}, () => {
+            guard({ href: 'https://hub.example.com/api/auth' })
+            guard({ href: 'http://127.0.0.1:3006/api/auth' })
+        })
         expect(lines).toHaveLength(0)
     })
 
