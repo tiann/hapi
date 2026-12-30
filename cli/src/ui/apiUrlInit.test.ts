@@ -3,9 +3,42 @@ import { cleartextRedirectGuard, sendsTokenCleartext, setCleartextWarningSink, w
 
 describe('sendsTokenCleartext', () => {
     it('keeps the loopback hosts the CLI bypasses quiet', () => {
-        expect(sendsTokenCleartext('http://localhost:3006')).toBe(false)
-        expect(sendsTokenCleartext('http://127.0.0.1:3006')).toBe(false)
-        expect(sendsTokenCleartext('http://[::1]:3006')).toBe(false)
+        const saved = { HTTP_PROXY: process.env.HTTP_PROXY, ALL_PROXY: process.env.ALL_PROXY }
+        delete process.env.HTTP_PROXY
+        delete process.env.ALL_PROXY
+        try {
+            expect(sendsTokenCleartext('http://localhost:3006')).toBe(false)
+            expect(sendsTokenCleartext('http://127.0.0.1:3006')).toBe(false)
+            expect(sendsTokenCleartext('http://[::1]:3006')).toBe(false)
+        } finally {
+            for (const [key, value] of Object.entries(saved)) {
+                if (value === undefined) delete process.env[key]
+                else process.env[key] = value
+            }
+        }
+    })
+
+    it('warns for loopback the effective bypass does not cover', () => {
+        // Startup's wildcard shortcut can leave the lowercase list (the one the
+        // transport reads) without loopback, so the request can reach a proxy.
+        const saved = {
+            HTTP_PROXY: process.env.HTTP_PROXY,
+            NO_PROXY: process.env.NO_PROXY,
+            no_proxy: process.env.no_proxy
+        }
+        process.env.HTTP_PROXY = 'http://proxy.corp.example:3128'
+        process.env.NO_PROXY = '*'
+        process.env.no_proxy = 'internal.example'
+        try {
+            expect(sendsTokenCleartext('http://localhost:3006')).toBe(true)
+            process.env.no_proxy = 'localhost,internal.example'
+            expect(sendsTokenCleartext('http://localhost:3006')).toBe(false)
+        } finally {
+            for (const [key, value] of Object.entries(saved)) {
+                if (value === undefined) delete process.env[key]
+                else process.env[key] = value
+            }
+        }
     })
 
     it('warns for a .localhost subdomain instead of modelling proxy routing', () => {

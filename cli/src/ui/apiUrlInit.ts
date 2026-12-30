@@ -59,6 +59,29 @@ export async function hasConfiguredCliToken(): Promise<boolean> {
     return Boolean((settings.cliApiToken ?? '').trim())
 }
 
+function proxyConfigured(): boolean {
+    const env = process.env
+    return Boolean(
+        env.HTTP_PROXY || env.http_proxy
+        || env.HTTPS_PROXY || env.https_proxy
+        || env.ALL_PROXY || env.all_proxy
+    )
+}
+
+/**
+ * True when the bypass the transport actually reads keeps this loopback host
+ * off the proxy. The lowercase value wins when both are set, and only an
+ * exact host entry or a wildcard counts.
+ */
+function loopbackBypassesProxy(host: string): boolean {
+    const env = process.env
+    const effective = (env.no_proxy ?? env.NO_PROXY ?? '').trim()
+    if (!effective) return false
+    return effective.split(',')
+        .map((entry) => entry.trim().toLowerCase())
+        .some((entry) => entry === '*' || entry === host.toLowerCase())
+}
+
 export function sendsTokenCleartext(rawUrl: string): boolean {
     let url: URL
     try {
@@ -68,12 +91,14 @@ export function sendsTokenCleartext(rawUrl: string): boolean {
     }
     if (url.protocol !== 'http:' && url.protocol !== 'ws:') return false
     const host = url.hostname.replace(/^\[|\]$/g, '')
-    // Only the hosts the CLI itself keeps off any proxy are quiet: it patches
-    // NO_PROXY with localhost and the loopback IPs at startup. A *.localhost
-    // subdomain warns, because whether a proxy takes it depends on the
-    // transport's own precedence rules, and a missing warning hides a real
-    // exposure while an extra one only repeats itself once.
-    return !LOOPBACK_HOSTS.has(host)
+    if (LOOPBACK_HOSTS.has(host)) {
+        // Startup normally keeps loopback off the proxy; when it did not, the
+        // request can leave the machine and the warning is warranted.
+        return proxyConfigured() && !loopbackBypassesProxy(host)
+    }
+    // A *.localhost subdomain warns: whether a proxy takes it depends on the
+    // transport's own rules, and a missing warning hides a real exposure.
+    return true
 }
 
 /**

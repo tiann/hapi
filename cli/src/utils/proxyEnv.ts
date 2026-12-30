@@ -19,32 +19,7 @@
 const LOOPBACK_HOSTS = ['localhost', '127.0.0.1', '::1'];
 
 export function ensureLoopbackProxyBypass(env: NodeJS.ProcessEnv = process.env): void {
-    const upper = env.NO_PROXY;
-    const lower = env.no_proxy ?? '';
-    const hasWildcard = (value: string): boolean =>
-        value.split(',').some((entry) => entry.trim() === '*');
-
-    // The only case the base selection got wrong: an uppercase wildcard skipped
-    // the lowercase list entirely, and the transport reads the lowercase value.
-    // Give that list the loopback entries and nothing else.
-    if (hasWildcard(upper ?? '') && lower !== '' && !hasWildcard(lower)) {
-        const entries = lower
-            .split(',')
-            .map((entry) => entry.trim())
-            .filter((entry) => entry.length > 0);
-        const present = new Set(entries.map((entry) => entry.toLowerCase()));
-        for (const host of LOOPBACK_HOSTS) {
-            if (!present.has(host)) {
-                entries.push(host);
-            }
-        }
-        env.no_proxy = entries.join(',');
-        return;
-    }
-
-    // Unchanged base behavior: the uppercase value wins when it is set at all,
-    // even when empty, and the result is written to both spellings.
-    const existing = upper ?? lower;
+    const existing = env.NO_PROXY ?? env.no_proxy ?? '';
     const entries = existing
         .split(',')
         .map((entry) => entry.trim())
