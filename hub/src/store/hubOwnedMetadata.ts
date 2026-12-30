@@ -47,6 +47,13 @@ export const CLIENT_FORGEABLE_HUB_METADATA_FIELDS: ReadonlyArray<string> = [
 const HUB_OWNED_METADATA_KEY_SET: ReadonlySet<string> = new Set(CLIENT_FORGEABLE_HUB_METADATA_FIELDS)
 
 /**
+ * The one hub-owned field a client may name itself: a live Shared Codex fork
+ * sends the parent session id with its own bootstrap. The route keeps it only
+ * after the hub has confirmed the caller can reach that session.
+ */
+export const CLIENT_PASSABLE_HUB_METADATA_FIELDS = ['forkedFrom'] as const
+
+/**
  * Remove hub-owned fields from client-supplied metadata.
  *
  * Non-object payloads pass through untouched so callers keep their existing
@@ -63,4 +70,27 @@ export function stripHubOwnedMetadata(metadata: unknown): unknown {
         }
     }
     return stripped ? record : metadata
+}
+
+/**
+ * Put a stored row's hub-owned values back after a merge.
+ *
+ * Adoption merges client metadata over the stub, and that merge only fills in
+ * missing fields, so an explicit client value would win. Restoring the stub's
+ * own values keeps the hub's fields out of client hands even if something
+ * reaches the store without going through the route filter.
+ */
+export function restoreHubOwnedMetadata(prior: unknown, merged: unknown): unknown {
+    if (!merged || typeof merged !== 'object' || Array.isArray(merged)) return merged
+    const existing = prior && typeof prior === 'object' && !Array.isArray(prior)
+        ? prior as Record<string, unknown>
+        : {}
+    const result = { ...(merged as Record<string, unknown>) }
+    const passable: ReadonlySet<string> = new Set(CLIENT_PASSABLE_HUB_METADATA_FIELDS)
+    for (const key of CLIENT_FORGEABLE_HUB_METADATA_FIELDS) {
+        if (passable.has(key)) continue
+        if (Object.prototype.hasOwnProperty.call(existing, key)) result[key] = existing[key]
+        else delete result[key]
+    }
+    return result
 }

@@ -5,7 +5,7 @@ import { bumpSessionDeletionEpoch } from './sessionInvalidation'
 import { randomUUID } from 'node:crypto'
 import { preserveSessionTitle } from './sessionTitleLock'
 import { stripIncomingArchivedLifecycle } from '@hapi/protocol'
-import { HUB_OWNED_METADATA_FIELDS } from './hubOwnedMetadata'
+import { HUB_OWNED_METADATA_FIELDS, restoreHubOwnedMetadata } from './hubOwnedMetadata'
 
 import type { StoredSession, VersionedUpdateResult } from './types'
 import { safeJsonParse } from './json'
@@ -513,9 +513,11 @@ export function adoptPreallocatedSession(
                 isPlainObject(existing.metadata) ? existing.metadata : {},
             )
             : metadata
+        // Adoption keeps the stub's own hub-owned values: the merge only fills
+        // missing fields, so without this an explicit client value would win.
         const metadataJson = JSON.stringify(preserveSessionTitle(
             existing.metadata,
-            mergeSessionMetadata(existing.metadata, adoptSanitized),
+            restoreHubOwnedMetadata(existing.metadata, mergeSessionMetadata(existing.metadata, adoptSanitized)),
         ))
         const compactedAgentState = compactAnsweredRequestInputs(db, id, agentState)
         const agentStateJson = compactedAgentState === null || compactedAgentState === undefined ? null : JSON.stringify(compactedAgentState)

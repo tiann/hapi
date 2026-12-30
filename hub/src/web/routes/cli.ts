@@ -170,7 +170,14 @@ export function createCliRoutes(
             // still work. Adopt keeps lifecycle metadata intact for the store's
             // transactional stripIncoming against the stub.
             if (metadata && typeof metadata === 'object' && !Array.isArray(metadata)) {
-                const record = stripHubOwnedMetadata(metadata) as Record<string, unknown>
+                const requestedParent = (metadata as Record<string, unknown>).forkedFrom
+                const record = { ...(stripHubOwnedMetadata(metadata) as Record<string, unknown>) }
+                // A live Shared Codex fork names its parent when it bootstraps.
+                // Keep the link only for a session this caller can reach.
+                if (typeof requestedParent === 'string' && requestedParent !== ''
+                    && engine.resolveSessionAccess(requestedParent, namespace).ok) {
+                    record.forkedFrom = requestedParent
+                }
                 const isAdopt = parsed.data.adopt === true && Boolean(parsed.data.id)
                 metadata = !isAdopt && record.lifecycleState === 'archived'
                     ? withoutArchivedLifecycleFields(record)
