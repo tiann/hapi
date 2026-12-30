@@ -281,7 +281,7 @@ describe('runner intentional-stop marker cleanup', () => {
             const expectedProfileDir = getCursorCatalogProfileDir({ cwd: home })
             const child = makeFakeChild(6500)
             mocks.spawnHappyCLI.mockImplementation(() => child)
-            const spawnPromise = handlers.spawnSession({ directory: home, agent: 'claude', reservedSessionId: 'sess-cursor-config-dir' })
+            const spawnPromise = handlers.spawnSession({ directory: home, agent: 'cursor', reservedSessionId: 'sess-cursor-config-dir' })
             await confirmSpawn(spawnPromise, 'sess-cursor-config-dir', 6500)
             await expect(spawnPromise).resolves.toEqual({ type: 'success', sessionId: 'sess-cursor-config-dir' })
 
@@ -308,7 +308,7 @@ describe('runner intentional-stop marker cleanup', () => {
             const expectedProfileDir = getCursorCatalogProfileDir({ cwd: home })
             const child = makeFakeChild(6501)
             mocks.spawnHappyCLI.mockImplementation(() => child)
-            const spawnPromise = handlers.spawnSession({ directory: home, agent: 'claude', existingSessionId: 'sess-cursor-config-dir-resume' })
+            const spawnPromise = handlers.spawnSession({ directory: home, agent: 'cursor', existingSessionId: 'sess-cursor-config-dir-resume' })
             await confirmSpawn(spawnPromise, 'sess-cursor-config-dir-resume', 6501)
             await expect(spawnPromise).resolves.toEqual({ type: 'success', sessionId: 'sess-cursor-config-dir-resume' })
 
@@ -334,7 +334,7 @@ describe('runner intentional-stop marker cleanup', () => {
             const sessionId = 'sess-cursor-config-dir-roundtrip'
             const firstChild = makeFakeChild(6502)
             mocks.spawnHappyCLI.mockImplementation(() => firstChild)
-            const createPromise = handlers.spawnSession({ directory: home, agent: 'claude', reservedSessionId: sessionId })
+            const createPromise = handlers.spawnSession({ directory: home, agent: 'cursor', reservedSessionId: sessionId })
             await confirmSpawn(createPromise, sessionId, 6502)
             await expect(createPromise).resolves.toEqual({ type: 'success', sessionId })
             const createdProfileDir = (mocks.spawnHappyCLI.mock.calls.at(-1)?.[1] as { env?: Record<string, string> } | undefined)?.env?.CURSOR_CONFIG_DIR
@@ -342,7 +342,7 @@ describe('runner intentional-stop marker cleanup', () => {
 
             const secondChild = makeFakeChild(6503)
             mocks.spawnHappyCLI.mockImplementation(() => secondChild)
-            const reopenPromise = handlers.spawnSession({ directory: home, agent: 'claude', existingSessionId: sessionId })
+            const reopenPromise = handlers.spawnSession({ directory: home, agent: 'cursor', existingSessionId: sessionId })
             await confirmSpawn(reopenPromise, sessionId, 6503)
             await expect(reopenPromise).resolves.toEqual({ type: 'success', sessionId })
             const reopenedProfileDir = (mocks.spawnHappyCLI.mock.calls.at(-1)?.[1] as { env?: Record<string, string> } | undefined)?.env?.CURSOR_CONFIG_DIR
@@ -370,7 +370,7 @@ describe('runner intentional-stop marker cleanup', () => {
         try {
             const child = makeFakeChild(6504)
             mocks.spawnHappyCLI.mockImplementation(() => child)
-            const spawnPromise = handlers.spawnSession({ directory: home, agent: 'claude', reservedSessionId: 'sess-mcp-alias-only' })
+            const spawnPromise = handlers.spawnSession({ directory: home, agent: 'cursor', reservedSessionId: 'sess-mcp-alias-only' })
             await confirmSpawn(spawnPromise, 'sess-mcp-alias-only', 6504)
             await expect(spawnPromise).resolves.toEqual({ type: 'success', sessionId: 'sess-mcp-alias-only' })
 
@@ -383,6 +383,34 @@ describe('runner intentional-stop marker cleanup', () => {
             else process.env.CURSOR_CONFIG_DIR = previousConfigDir
             if (previousAlias === undefined) delete process.env.HAPI_CURSOR_MCP_CONFIG_DIR
             else process.env.HAPI_CURSOR_MCP_CONFIG_DIR = previousAlias
+        }
+    })
+
+    it('does not stamp CURSOR_CONFIG_DIR into a non-Cursor agent child\'s env', async () => {
+        // With a relative value, a Claude child that later changes into
+        // another workspace and invokes Cursor itself would otherwise
+        // inherit THIS session's pinned profile instead of resolving fresh
+        // from its own new workspace -- the override only makes sense when
+        // the runner is actually launching Cursor. All the CURSOR_CONFIG_DIR
+        // tests above exercise a Cursor child specifically; this is the
+        // counterpart the bot review on #1753 asked for: assert a Claude
+        // child does not have it stamped at all.
+        const previousConfigDir = process.env.CURSOR_CONFIG_DIR
+        process.env.CURSOR_CONFIG_DIR = 'cursor-home-relative'
+        try {
+            const child = makeFakeChild(6505)
+            mocks.spawnHappyCLI.mockImplementation(() => child)
+            const spawnPromise = handlers.spawnSession({ directory: home, agent: 'claude', reservedSessionId: 'sess-claude-no-cursor-stamp' })
+            await confirmSpawn(spawnPromise, 'sess-claude-no-cursor-stamp', 6505)
+            await expect(spawnPromise).resolves.toEqual({ type: 'success', sessionId: 'sess-claude-no-cursor-stamp' })
+
+            const spawnOptions = mocks.spawnHappyCLI.mock.calls.at(-1)?.[1] as { env?: Record<string, string> } | undefined
+            expect(spawnOptions?.env?.CURSOR_CONFIG_DIR).toBe('cursor-home-relative')
+
+            child.emit('exit', 0, null)
+        } finally {
+            if (previousConfigDir === undefined) delete process.env.CURSOR_CONFIG_DIR
+            else process.env.CURSOR_CONFIG_DIR = previousConfigDir
         }
     })
 })

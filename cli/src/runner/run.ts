@@ -898,11 +898,15 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
           ...extraEnv,
           // Keep relative PATH lookup on the runner cwd after the child enters the workspace.
           HAPI_CURSOR_RESOLVE_CWD: cursorResolveCwd,
-          // Keep the Cursor catalog profile the same one machine-level
-          // discovery already resolved, regardless of a relative
-          // CURSOR_CONFIG_DIR resolving differently against the session's
-          // own workspace cwd.
-          ...(onlyMcpAliasConfigured ? {} : { CURSOR_CONFIG_DIR: cursorCatalogProfileDir })
+          // Only when the runner is actually launching Cursor: with a
+          // relative value, a NON-Cursor (e.g. Claude) child that later
+          // changes into another workspace and invokes Cursor itself would
+          // otherwise inherit THIS session's pinned profile instead of
+          // resolving fresh from its own new workspace. Keep the Cursor
+          // catalog profile the same one machine-level discovery already
+          // resolved, regardless of a relative CURSOR_CONFIG_DIR resolving
+          // differently against the session's own workspace cwd.
+          ...(agent === 'cursor' && !onlyMcpAliasConfigured ? { CURSOR_CONFIG_DIR: cursorCatalogProfileDir } : {})
         };
 
         // --cursor-worktree only when Cursor itself creates the worktree.
