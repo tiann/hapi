@@ -1239,10 +1239,14 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
     // A child that an earlier runner started sends no exit event. Without this
     // check, a start before the next heartbeat would get the old result: nothing
     // starts, and the hub waits for the session in vain.
-    spawnSession = createSpawnDeduplicator(spawnSessionOnce, (existingSessionId) => pruneExitedChildren(new Set(
-      [...existingSessionIdByChildPid.keys()].filter((pid) =>
-        existingSessionIdByChildPid.get(pid) === existingSessionId && !pidToTrackedSession.get(pid)?.childProcess)
-    )));
+    spawnSession = createSpawnDeduplicator(spawnSessionOnce, async (sessionId) => {
+      const getPids = () => [...existingSessionIdByChildPid.keys(), ...persistedResumeProcesses.keys()].filter((pid) =>
+        existingSessionIdByChildPid.get(pid) === sessionId || persistedResumeProcesses.get(pid)?.requestedSessionId === sessionId);
+      await pruneExitedChildren(new Set(getPids().filter((pid) => !pidToTrackedSession.get(pid)?.childProcess)));
+      // An exit clears the result of the session that the process was started for,
+      // but not of one that was opened in it later.
+      if (getPids().length === 0) spawnSession.onChildExited(sessionId);
+    });
     for (const [pid, record] of persistedResumeProcesses) {
       const verified = pidToRequestedSessionId.get(pid) === record.requestedSessionId;
       existingSessionIdByChildPid.set(pid, record.requestedSessionId);

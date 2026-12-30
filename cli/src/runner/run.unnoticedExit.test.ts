@@ -74,7 +74,7 @@ const HEARTBEAT_MS = 3_600_000
 const OLD_PIDS = {
     gone: 5001, twice: 5002, reused: 5003, handedOver: 5004, alive: 5005,
     windows: 5006, failing: 5007, overtaken: 5008, pruned: 5009, samePid: 5010, toTerminal: 5011, lateReport: 5012,
-    stopped: 5013,
+    stopped: 5013, shared: 5014,
 }
 type SessionId = keyof typeof OLD_PIDS
 
@@ -89,7 +89,7 @@ describe('process of an earlier runner that ends without an exit event', () => {
     let nextPid = 6000
     const stopped = new Error('runner stopped')
 
-    const start = (sessionId: SessionId | 'other', agent: 'codex' | 'claude' = 'codex') =>
+    const start = (sessionId: string, agent: 'codex' | 'claude' = 'codex') =>
         handlers.spawnSession({ directory: home, agent, existingSessionId: sessionId })
     const report = (sessionId: string, pid: number, startedBy: 'runner' | 'terminal', more = {}) => handlers.onHappySessionWebhook(sessionId, {
         path: home, host: 'localhost', machineId: 'machine', hostPid: pid, startedBy, flavor: 'codex', lifecycleState: 'running', ...more,
@@ -262,6 +262,37 @@ describe('process of an earlier runner that ends without an exit event', () => {
         await heartbeat()
         expect(mocks.reportChildExit).toHaveBeenCalledExactlyOnceWith({ sid: 'pruned', pid: OLD_PIDS.pruned, processStartMarker: 'generation' })
         expect(mocks.spawnHappyCLI).not.toHaveBeenCalled()
+    })
+
+    it('starts new processes for a session that was opened in the old one later, and for its first one', async () => {
+        report('opened later', OLD_PIDS.shared, 'runner', { hostStartMarker: 'generation', capabilities: { concurrentClients: true } })
+        await heartbeat()
+        await start('opened later')
+        await start('shared')
+        expect(mocks.spawnHappyCLI).not.toHaveBeenCalled()
+
+        endProcessOf('shared')
+        await expect(start('opened later')).resolves.toEqual({ type: 'success', sessionId: 'opened later' })
+        expect(mocks.spawnHappyCLI).toHaveBeenCalledTimes(1)
+        expect(mocks.reportChildExit.mock.calls.map(([notice]) => notice.sid).sort()).toEqual(['opened later', 'shared'])
+        expect(mocks.reportChildExit.mock.invocationCallOrder[1]).toBeLessThan(mocks.spawnHappyCLI.mock.invocationCallOrder[0])
+
+        await start('shared')
+        await start('opened later')
+        expect(mocks.spawnHappyCLI).toHaveBeenCalledTimes(2)
+    })
+
+    it('starts a new process for a session that is only known from its own report', async () => {
+        const pid = 7001
+        report('reported', pid, 'runner', { hostStartMarker: 'generation' })
+        await heartbeat()
+        await start('reported')
+        expect(mocks.spawnHappyCLI).not.toHaveBeenCalled()
+
+        mocks.isProcessAlive.mockImplementation(other => other !== pid)
+        await heartbeat()
+        await start('reported')
+        expect(mocks.spawnHappyCLI).toHaveBeenCalledTimes(1)
     })
 
     it('leaves a new process alone that got the PID while the heartbeat waited for Windows', async () => {
