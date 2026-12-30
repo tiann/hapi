@@ -5550,8 +5550,10 @@ export function SessionList(props: {
             {showHeaderRow ? (
                 // One toolbar row always. Never flex-wrap: wrapping burned a whole
                 // line on Quest when the icon slab did not fit beside search
-                // (tiann/hapi#2039). Secondary chrome sheds via container query
-                // instead of taking a second row.
+                // (tiann/hapi#2039). Secondary chrome sheds by measured width
+                // instead of taking a second row. No `@container` here: before
+                // Chrome 129 it puts the open menus behind the list and keeps
+                // their `fixed` backdrops inside this row (tiann/hapi#3220).
                 <div
                     ref={headerRowRef}
                     data-testid="session-list-header-row"
@@ -5559,7 +5561,7 @@ export function SessionList(props: {
                     // dialog closes and neither its row nor the jump pill is
                     // still mounted, so focus never falls to the document body.
                     tabIndex={-1}
-                    className={cn('@container flex min-w-0 w-full flex-nowrap items-center gap-1 px-2 py-1 outline-none', searchDialogOpen && 'pr-12')}
+                    className={cn('flex min-w-0 w-full flex-nowrap items-center gap-1 px-2 py-1 outline-none', searchDialogOpen && 'pr-12')}
                     // Collapse on departure from the ROW, not from the search
                     // container (#1717). The blocked controls are siblings of
                     // that container, so once it stops collapsing on focus

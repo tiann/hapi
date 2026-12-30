@@ -164,3 +164,24 @@ test('keeps compact date text and centers or clamps the content-sized menu as it
     expect(box.x + box.width).toBeLessThanOrEqual(312)
     await screenshot(page, 'ux-small-viewport-long-date')
 })
+
+test('shows the menu above the list and closes it from outside in browsers before Chrome 129', async ({ page }) => {
+    await open(page, 1280)
+    // There, container-type also applies layout containment: a stacking context
+    // that holds fixed descendants. Give containers the same in newer browsers.
+    await page.addStyleTag({ content: '.\\@container { contain: layout }' })
+    await page.getByRole('button', { name: 'Sort and filter', exact: true }).click()
+    const menu = page.getByRole('menu', { name: 'Sort and filter' })
+    await expect(menu).toBeVisible()
+    const covered = await menu.evaluate(el => {
+        const box = el.getBoundingClientRect()
+        const hidden: number[] = []
+        for (let y = box.top + 12; y < box.bottom - 12; y += 12) {
+            if (!el.contains(document.elementFromPoint(box.left + box.width / 2, y))) hidden.push(Math.round(y - box.top))
+        }
+        return hidden
+    })
+    expect(covered).toEqual([])
+    await page.mouse.click(200, 830)
+    await expect(menu).toHaveCount(0)
+})
