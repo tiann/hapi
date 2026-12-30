@@ -69,18 +69,25 @@ export type SpawnDeduplicator = ((options: SpawnSessionOptions) => Promise<Spawn
 
 export function createSpawnDeduplicator(
   spawnOnce: (options: SpawnSessionOptions) => Promise<SpawnSessionResult>,
-  // Must call onChildExited when the child of this session is gone.
-  checkChild: (existingSessionId: string) => Promise<void> = async () => {}
+  // Must call onChildExited if a recovered child is gone. It sends no exit event.
+  checkRecoveredChild: (existingSessionId: string) => Promise<void> = async () => {}
 ): SpawnDeduplicator {
   const completedOrInFlight = new Map<string, Promise<SpawnSessionResult>>();
   const childState = new Map<string, 'alive' | 'stopping'>();
+  const recoveredChildren = new Set<string>();
+  const runningChecks = new Map<string, Promise<void>>();
 
   const dedupe = async (options: SpawnSessionOptions): Promise<SpawnSessionResult> => {
     const key = options.existingSessionId ?? options.reservedSessionId;
     if (!key) {
       return await spawnOnce(options);
     }
-    if (completedOrInFlight.has(key)) await checkChild(key);
+    if (recoveredChildren.has(key)) {
+      // Requests at the same time share one check, so that they also share the new child.
+      const check = runningChecks.get(key) ?? checkRecoveredChild(key).finally(() => runningChecks.delete(key));
+      runningChecks.set(key, check);
+      await check;
+    }
     const existing = completedOrInFlight.get(key);
     if (existing) {
       return await existing;
@@ -103,6 +110,7 @@ export function createSpawnDeduplicator(
     return await task;
   };
   dedupe.recoverChild = (existingSessionId: string, result: SpawnSessionResult) => {
+    recoveredChildren.add(existingSessionId);
     childState.set(existingSessionId, 'alive');
     completedOrInFlight.set(existingSessionId, Promise.resolve(result));
   };
@@ -115,6 +123,7 @@ export function createSpawnDeduplicator(
     }
   };
   dedupe.onChildExited = (existingSessionId: string) => {
+    recoveredChildren.delete(existingSessionId);
     childState.delete(existingSessionId);
     completedOrInFlight.delete(existingSessionId);
   };
@@ -1833,12 +1842,14 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
     };
 
     const pruneExitedChildren = async (pidsToCheck: Set<number>) => {
+      const trackedBefore = new Map(pidToTrackedSession);
       // The heartbeat runs during stop RPCs. Synchronous per-PID WMI probes
       // can block their acknowledgements even after tree shutdown is async.
       const heartbeatTable = isWindows() && pidsToCheck.size
         ? await readWindowsProcessTable(10_000, [...pidsToCheck]) : undefined;
       for (const pid of pidsToCheck) {
         if (heartbeatTable === null) continue; // Failed query is not exit proof.
+        if (pidToTrackedSession.get(pid) !== trackedBefore.get(pid)) continue; // The PID went to a new process meanwhile.
         if (heartbeatTable ? !heartbeatTable.has(pid) : !isProcessAlive(pid)) {
           logger.debug(`[RUNNER RUN] Removing stale session with PID ${pid} (process no longer exists)`);
           onChildExited(pid);

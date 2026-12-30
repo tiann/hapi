@@ -67,7 +67,7 @@ import { startRunner } from './run'
 type RunnerHandlers = Parameters<typeof startRunnerControlServer>[0]
 
 const HEARTBEAT_MS = 3_600_000
-const OLD_PIDS = { gone: 5001, twice: 5002, reused: 5003, alive: 5004, windows: 5005, pruned: 5006 }
+const OLD_PIDS = { gone: 5001, twice: 5002, reused: 5003, alive: 5004, windows: 5005, pruned: 5006, failing: 5007, samePid: 5008 }
 type SessionId = keyof typeof OLD_PIDS
 
 describe('process of an earlier runner that ends without an exit event', () => {
@@ -170,6 +170,42 @@ describe('process of an earlier runner that ends without an exit event', () => {
         mocks.windowsTable.mockResolvedValue(new Map())
         await start('windows')
         expect(mocks.windowsTable).toHaveBeenLastCalledWith(expect.any(Number), [OLD_PIDS.windows])
+        expect(mocks.spawnHappyCLI).toHaveBeenCalledTimes(1)
+    })
+
+    it('gives requests during a start the result of that start', async () => {
+        const laterQueries = Promise.withResolvers<WindowsProcessTable>()
+        mocks.isWindows.mockReturnValue(true)
+        mocks.windowsTable.mockResolvedValueOnce(new Map()).mockReturnValue(laterQueries.promise)
+        const child = Object.assign(new EventEmitter(), { pid: nextPid++ })
+        mocks.spawnHappyCLI.mockReturnValue(child)
+
+        const requests = [start('failing'), start('failing')]
+        await vi.waitFor(() => expect(mocks.spawnHappyCLI).toHaveBeenCalled())
+        requests.push(start('failing'))
+        child.emit('exit', 1, null)
+        const result = await requests[0]
+        laterQueries.resolve(new Map())
+
+        expect(result.type).toBe('error')
+        await expect(Promise.all(requests)).resolves.toEqual([result, result, result])
+        expect(mocks.spawnHappyCLI).toHaveBeenCalledTimes(1)
+    })
+
+    it('leaves a new process alone that got the PID while the heartbeat waited for Windows', async () => {
+        const heartbeatQuery = Promise.withResolvers<WindowsProcessTable>()
+        mocks.isWindows.mockReturnValue(true)
+        mocks.windowsTable.mockReturnValueOnce(heartbeatQuery.promise).mockResolvedValue(new Map())
+        const pruning = heartbeat()
+        const listed = mocks.windowsTable.mock.lastCall![1]!.filter(pid => pid !== OLD_PIDS.samePid)
+
+        nextPid = OLD_PIDS.samePid
+        await start('samePid')
+        heartbeatQuery.resolve(new Map(listed.map(pid => [pid, { parentPid: 1, marker: 'generation', name: '', commandLine: '' }])))
+        await pruning
+
+        expect(mocks.reportChildExit).toHaveBeenCalledTimes(1)
+        await start('samePid')
         expect(mocks.spawnHappyCLI).toHaveBeenCalledTimes(1)
     })
 
