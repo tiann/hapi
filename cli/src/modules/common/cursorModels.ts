@@ -1288,13 +1288,26 @@ export async function listCursorModels(options: { cwd?: string } = {}): Promise<
                 // unchanged discarded that result. Merge it in without
                 // touching capturedAt/revision -- this is a read-time
                 // enrichment of the returned value, not a re-persist.
-                return probeResponse?.success
-                    ? attachCliSkusToResponse(
-                        sharedEnvelope.response,
-                        probeResponse.availableModels ?? [],
-                        sharedEnvelope.liveDiscoveredFamilyBases ?? []
-                    )
-                    : sharedEnvelope.response;
+                //
+                // liveDiscoveredBases must include bases THIS probe just
+                // confirmed, not only the previously persisted ones: a
+                // brand-new family the probe discovered (absent from both
+                // the saved ACP rows and liveDiscoveredFamilyBases) would
+                // otherwise fail attachCliSkusToResponse's own eligibility
+                // filter and be silently dropped, even though it just
+                // passed the probe a moment ago. Same derivation
+                // enrichCursorModelsWithCliSkus uses for its own probe.
+                if (!probeResponse?.success) {
+                    return sharedEnvelope.response;
+                }
+                const probedBases = (probeResponse.availableModels ?? [])
+                    .map((entry) => cursorCliSkuBaseId(entry.modelId))
+                    .filter((base) => base.length > 0);
+                return attachCliSkusToResponse(
+                    sharedEnvelope.response,
+                    probeResponse.availableModels ?? [],
+                    [...new Set([...(sharedEnvelope.liveDiscoveredFamilyBases ?? []), ...probedBases])]
+                );
             }
             if (acpResponse.success) {
                 return acpResponse;

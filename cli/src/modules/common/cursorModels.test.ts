@@ -619,6 +619,53 @@ describe('listCursorModels', () => {
         expect(result.currentModelId).toBe('gpt-5.5[fast=false]')
     })
 
+    test('keeps a newly confirmed family (not just a variant of an existing one) in the last-good catalog fallback', async () => {
+        // The sibling test above covers a variant of a family the last-good
+        // envelope's own ACP rows already know about (gpt-5.5), which
+        // attachCliSkusToResponse accepts via modelId === base or
+        // applyableBases alone. A genuinely NEW family's variant (no ACP
+        // wire for it at all) only passes attachCliSkusToResponse's third
+        // clause -- liveDiscoveredBases, gated on response.parameterized --
+        // so passing only the envelope's PREVIOUSLY PERSISTED
+        // liveDiscoveredFamilyBases (not bases this probe itself just
+        // confirmed) silently dropped it.
+        acpProbeMock.runCursorAcpModelProbe.mockResolvedValue({ success: false, error: 'no wires' })
+        writeSharedCursorModelsCache({
+            success: true,
+            availableModels: [{ modelId: 'gpt-5.5[fast=false]', name: 'gpt-5.5' }],
+            currentModelId: 'gpt-5.5[fast=false]',
+            parameterized: true
+        }, {
+            capture: {
+                capturedAt: Date.now() - 25 * 60 * 60 * 1000,
+                cursorExecutable: getResolvedCursorExecutableIdentity(),
+                cursorProfile: getCursorCatalogProfileDir(),
+                cursorSelector: currentCursorSelector(),
+                resolvedPath: currentResolvedCursorPath()
+            }
+        })
+        spawnMock.mockImplementation(() => ({
+            stdout: {
+                on: vi.fn((event: string, handler: (chunk: Buffer) => void) => {
+                    if (event === 'data') {
+                        handler(Buffer.from('grok-5-high - Grok 5 High\n'))
+                    }
+                })
+            },
+            stderr: { on: vi.fn() },
+            on: vi.fn((event: string, handler: (code: number) => void) => {
+                if (event === 'exit') {
+                    setTimeout(() => handler(0), 0)
+                }
+            }),
+            kill: vi.fn()
+        }))
+
+        const result = await listCursorModels()
+
+        expect(result.cliModelSkus?.map((row) => row.modelId)).toContain('grok-5-high')
+    })
+
     test('keeps a family the live probe discovers that the ACP snapshot does not have yet', async () => {
         // Cursor added grok-5 after this catalog was captured -- the ACP
         // snapshot's own wires only know about gpt-5.5. A live probe (same
