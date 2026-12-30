@@ -377,6 +377,8 @@ hapi job --help
 
 Requires HAPI 0.34.5 or newer on both the hub and the CLI. Run `hapi --version` to check, and upgrade if `hapi job` is not recognized.
 
+`--why` is newer than that minimum: an older CLI rejects it with `unexpected flag: --why`. If `hapi job --help` does not list `--why`, upgrade the CLI before using the examples above; the rest of `hapi job` works on the older build.
+
 | Method | Path | Notes |
 |--------|------|-------|
 | `GET` | `/api/sessions/:id/jobs` | List jobs; each job has `stale: boolean`, and `staleMs` is the threshold |
