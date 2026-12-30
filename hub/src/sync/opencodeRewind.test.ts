@@ -547,6 +547,46 @@ describe('OpenCode durable Hub rewind commit', () => {
         } finally { f.engine.stop(); f.store.close() }
     })
 
+    it('rewind preview matches the committed rewind for a straddling backfilled pair', async () => {
+        const f = fixture()
+        let operation!: OpenCodeRewindOperation
+        const hashes = { sourceHash: 'a'.repeat(64), prefixHash: 'b'.repeat(64) }
+        const backfillContent = (kind: 'call' | 'result', nativeMessageId: string) => ({
+            role: 'agent',
+            content: { type: 'backfill', kind, nativeMessageId },
+            meta: { sentFrom: 'cli', isBackfilledToolCall: true, nativeMessageId }
+        })
+        try {
+            const boundaryRow = f.store.messages.getAllMessages(f.id).find(message => message.localId === 'two')!
+            const boundaryAt = boundaryRow.invokedAt!
+            // Retained pair (native a1) straddles the cut: call before, result after.
+            const straddling = f.store.messages.addBackfilledToolCallPair(
+                f.id,
+                { content: backfillContent('call', 'a1'), localId: 'opencode-backfill:straddle-retained:call', createdAt: boundaryAt - 1_000 },
+                { content: backfillContent('result', 'a1'), localId: 'opencode-backfill:straddle-retained:result', createdAt: boundaryAt + 1_000 }
+            )
+            const preview = await (f.engine as any).forkPreview(f.id, 'default', 'rewind', 'two')
+            expect(preview.type).toBe('success')
+            if (preview.type !== 'success') throw new Error(preview.message)
+
+            ;(f.engine as any).rpcGateway.rewindConversation = async (_id: string, request: { opencodeRewind: OpenCodeRewindOperation }) => {
+                operation = request.opencodeRewind
+                const clearedCheckpoint = { sessionId: 'native', messageIds: ['u1', 'a1'], userMessageIds: ['u1'], localMessageIds: [] }
+                f.engine.reportOpenCodeRewind(f.id, 'default', { operation, phase: 'prepared', ...hashes }, f.version())
+                f.engine.reportOpenCodeRewind(f.id, 'default', { operation, phase: 'applied', ...hashes, checkpoint: clearedCheckpoint, indexes: { one: 0 } }, f.version())
+                return { success: true, truncateFromLocalId: 'two' }
+            }
+            expect(await f.engine.rewindConversation(f.id, 'default', 'two')).toEqual({ type: 'success' })
+            const remainingIds = f.store.messages.getAllMessages(f.id).map(message => message.id)
+            const keptTailIds = preview.preview.keptTail.map((row: { id: string }) => row.id)
+            expect(remainingIds).toContain(straddling.call.id)
+            expect(remainingIds).toContain(straddling.result.id)
+            expect(preview.preview.counts).toEqual({ kept: remainingIds.length, excluded: 6 - remainingIds.length })
+            expect([...keptTailIds].sort()).toEqual([...remainingIds].sort())
+            expect(preview.preview.excluded[0]?.localId).toBe('two')
+        } finally { f.engine.stop(); f.store.close() }
+    })
+
     it('keeps a fork-copied backfilled pair whose native id the child checkpoint does not know', async () => {
         const store = new Store(':memory:')
         const engine = new SyncEngine(store, {} as never, new RpcRegistry(), { broadcast() {} } as never)

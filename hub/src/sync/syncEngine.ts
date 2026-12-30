@@ -44,7 +44,7 @@ import {
     waitUntilSessionActive,
 } from './sessionJobWake'
 import { SessionReceiptService } from './sessionReceiptService'
-import { isOpenCodeRewindPending } from './opencodeRewindPolicy'
+import { isOpenCodeRewindPending, openCodeRewindNativeMessageIds } from './opencodeRewindPolicy'
 import { forgetSessionSteerSentAt, rememberSteerSentAt } from './steerSentAt'
 
 import { isUserInputMessage } from '../store/sessionUserActivity'
@@ -4327,6 +4327,21 @@ export class SyncEngine {
         } catch (error) {
             return { type: 'error', message: error instanceof Error ? error.message : String(error) }
         }
+        // An OpenCode rewind removes a backfilled pair with its native message,
+        // wherever the pair sits, so the preview asks for the same rows.
+        const nativeIds = mode === 'rewind' && flavor === 'opencode'
+            ? openCodeRewindNativeMessageIds(source.metadata, messageLocalId!)
+            : null
+        if (nativeIds) {
+            const ordered = [...resolved.prefix, ...resolved.excluded]
+            const boundaryRow = resolved.excluded[0]!
+            const deletedIds = this.store.messages.selectOpenCodeRewindDeletedIds(sessionId, boundaryRow.seq, boundaryRow.id, nativeIds)
+            resolved = {
+                ...resolved,
+                prefix: ordered.filter((row) => !deletedIds.has(row.id)),
+                excluded: [boundaryRow, ...ordered.filter((row) => row !== boundaryRow && deletedIds.has(row.id))]
+            }
+        }
         const toRow = (message: StoredMessage): ForkPreviewRow =>
             ({ id: message.id, seq: message.seq, localId: message.localId, content: message.content, createdAt: message.createdAt, invokedAt: message.invokedAt })
         // A backfilled tool call and its result are stored at separate
@@ -4335,7 +4350,7 @@ export class SyncEngine {
         // the same rows the fork would copy. An OpenCode fork additionally
         // never copies a backfill row whose native id the source session's
         // verified checkpoint knows: both rows of a pair share that id, so
-        // the pair drops whole. A rewind keeps rows positionally.
+        // the pair drops whole. A rewind keeps its rows as resolved above.
         const positionalPrefix = dropBackfillRowsWithoutPartner(resolved.prefix)
         const checkpointIds = mode !== 'rewind' && flavor === 'opencode'
             ? openCodeForkCheckpointIds(source.metadata)
@@ -5040,8 +5055,7 @@ export class SyncEngine {
         const current = this.store.sessions.getSession(session.id)!
         const metadata = MetadataSchema.parse(current.metadata)
         const checkpoint = metadata.opencodeHistoryCheckpoint
-        const index = metadata.conversationHistoryIndexes?.[localId]
-        const nativeMessageId = index === undefined ? undefined : checkpoint?.userMessageIds[index]
+        const nativeMessageId = openCodeRewindNativeMessageIds(metadata, localId)?.nativeMessageId
         if (!metadata.opencodeWorkerId || !metadata.opencodeWorkerProcess
             || metadata.opencodeWorkerProcess.workerId !== metadata.opencodeWorkerId
             || !checkpoint || !nativeMessageId || checkpoint.localPublicationPending

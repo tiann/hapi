@@ -61,6 +61,7 @@ import {
     getMessageById,
     truncateMessagesFromLocalId,
     truncateOpenCodeRewind,
+    selectOpenCodeRewindDeletedIds,
     type CancelQueuedMessageResult,
     type LookupQueuedMessageResult,
     type LocalMessageState,
@@ -81,6 +82,10 @@ export class MessageStore {
 
     constructor(db: Database) {
         this.db = db
+    }
+
+    selectOpenCodeRewindDeletedIds(sessionId: string, cutoffSeq: number, boundaryId: string, nativeMessageIds?: { known: ReadonlySet<string>; retained: ReadonlySet<string> }): Set<string> {
+        return selectOpenCodeRewindDeletedIds(this.db, sessionId, cutoffSeq, boundaryId, nativeMessageIds)
     }
 
     truncateOpenCodeRewind(sessionId: string, cutoffSeq: number, boundaryId: string, nativeMessageIds?: { known: ReadonlySet<string>; retained: ReadonlySet<string> }): number {
