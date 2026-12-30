@@ -3,7 +3,7 @@ import { createContext, Fragment, memo, useCallback, useContext, useEffect, useE
 import * as Popover from '@radix-ui/react-popover'
 import { SessionListScrollAnchor } from './SessionListScrollAnchor'
 import type { SessionContentSearchResponse, SessionSummary } from '@/types/api'
-import type { ApiClient } from '@/api/client'
+import { ApiError, type ApiClient } from '@/api/client'
 import { collectGroupMembers, layoutSessionGroups, summarizeGroupMembers } from '@/lib/sessionGroups'
 import { canDissolveGroup, DissolveGroupDialog } from '@/components/DissolveGroupDialog'
 import {
@@ -2883,6 +2883,8 @@ type PullToRefreshState = 'idle' | 'pulling' | 'ready'
 
 const PULL_REFRESH_FEEDBACK_PX = 16
 const PULL_REFRESH_TRIGGER_PX = 64
+const CONTENT_SEARCH_DEBOUNCE_MS = 180
+const CONTENT_SEARCH_REFRESH_MS = 10_000
 
 export function getPullToRefreshState(distancePx: number): PullToRefreshState {
     if (distancePx >= PULL_REFRESH_TRIGGER_PX) {
@@ -3117,6 +3119,7 @@ export function SessionList(props: {
     const [contentSearchResponse, setContentSearchResponse] = useState<SessionContentSearchResponse | null>(null)
     const [contentSearchLoading, setContentSearchLoading] = useState(false)
     const [contentSearchError, setContentSearchError] = useState(false)
+    const [lastContentSearch, setLastContentSearch] = useState<{ signature: string | null; finishedAt: number } | null>(null)
     const [sidebarSearchExpanded, setSearchExpanded] = useState(false)
     const searchExpanded = searchDialogOpen || sidebarSearchExpanded
     const searchDialogRef = useRef<HTMLDivElement>(null)
@@ -3563,8 +3566,10 @@ export function SessionList(props: {
     const contentSearchSessionIds = useMemo(() => {
         const next = contentSearchCandidateSessions.map(session => session.id)
         const previous = contentSearchSessionIdsRef.current
+        // A refetched list can return the same sessions in a different order.
+        const previousIds = new Set(previous)
         const unchanged = next.length === previous.length
-            && next.every((id, index) => id === previous[index])
+            && next.every(id => previousIds.has(id))
         if (unchanged) return previous
         contentSearchSessionIdsRef.current = next
         return next
@@ -3581,12 +3586,47 @@ export function SessionList(props: {
     // (#1717 cold-review round 37). A rewind that deletes an indexed
     // message has no equivalent signal on the summary today and is
     // tracked separately (tiann/hapi#2708) rather than folded in here. A
-    // plain string of these two per candidate compares by VALUE in the
-    // effect's dependency array below, so it only forces a refetch when
-    // one of them actually changed.
-    const contentSearchRevisionSignature = contentSearchCandidateSessions
-        .map(session => `${session.id}:${session.contentRevision ?? 0}:${session.lastUserMessageAt ?? 0}`)
+    // plain string of these two per candidate compares by VALUE, so the
+    // results are only refreshed when one of them actually changed.
+    const contentSearchRevisionSignature = contentSearchSessionIds
+        .map(id => {
+            const session = sessionsById.get(id)
+            return `${id}:${session?.contentRevision ?? 0}:${session?.lastUserMessageAt ?? 0}`
+        })
         .join(',')
+
+    const searchContent = useEffectEvent((controller: AbortController, isRefresh: boolean) => {
+        const { signal } = controller
+        const signature = contentSearchRevisionSignature
+        const limit = Math.min(100, Math.max(50, contentSearchSessionIds.length))
+        void api?.searchSessionContent(
+            normalizedQuery,
+            limit,
+            signal,
+            contentSearchSessionIds
+        )
+            .then((response) => {
+                if (signal.aborted) return
+                setContentSearchResponse(response)
+                setContentSearchError(false)
+                setContentSearchLoading(false)
+                setLastContentSearch({ signature, finishedAt: Date.now() })
+            })
+            .catch((error: unknown) => {
+                if (signal.aborted) return
+                // A large search is split into several requests. The others may still be running.
+                controller.abort()
+                setContentSearchLoading(false)
+                // Without a signature, the search stays outdated and is tried again.
+                // The hub would reject an invalid query again, so that one isn't.
+                const invalid = error instanceof ApiError && error.status === 400
+                setLastContentSearch(invalid ? null : { signature: null, finishedAt: Date.now() })
+                // A failed refresh leaves the results it was meant to update.
+                if (isRefresh) return
+                setContentSearchResponse({ results: [], hasPotentiallyIncompleteResults: false })
+                setContentSearchError(true)
+            })
+    })
 
     useEffect(() => {
         if (!contentSearchReady || !api) {
@@ -3608,34 +3648,34 @@ export function SessionList(props: {
 
         const controller = new AbortController()
         setContentSearchLoading(true)
-        const timer = window.setTimeout(() => {
-            const limit = Math.min(100, Math.max(50, contentSearchSessionIds.length))
-            void api.searchSessionContent(
-                normalizedQuery,
-                limit,
-                controller.signal,
-                contentSearchSessionIds
-            )
-                .then((response) => {
-                    if (controller.signal.aborted) return
-                    setContentSearchResponse(response)
-                })
-                .catch(() => {
-                    if (controller.signal.aborted) return
-                    setContentSearchResponse({ results: [], hasPotentiallyIncompleteResults: false })
-                    setContentSearchError(true)
-                })
-                .finally(() => {
-                    if (!controller.signal.aborted) setContentSearchLoading(false)
-                })
-        }, 180)
+        const timer = window.setTimeout(() => searchContent(controller, false), CONTENT_SEARCH_DEBOUNCE_MS)
 
         return () => {
             window.clearTimeout(timer)
             controller.abort()
         }
-    }, [api, contentSearchReady, contentSearchSessionIds, contentSearchRevisionSignature, normalizedQuery])
+    }, [api, contentSearchReady, contentSearchSessionIds, normalizedQuery])
 
+    // New messages refresh the shown results in the background. Restarting the
+    // search for each one would hide the results again and again while sessions
+    // are running, and keep the hub busy with full-text searches.
+    const contentSearchOutdated = contentSearchResponse !== null
+        && contentSearchSessionIds.length > 0
+        && lastContentSearch !== null
+        && lastContentSearch.signature !== contentSearchRevisionSignature
+    useEffect(() => {
+        if (!contentSearchOutdated) return
+        const controller = new AbortController()
+        const timer = window.setTimeout(
+            () => searchContent(controller, true),
+            // Counted from the end of the last search, so that a slow hub gets a break in between.
+            Math.max(CONTENT_SEARCH_DEBOUNCE_MS, lastContentSearch.finishedAt + CONTENT_SEARCH_REFRESH_MS - Date.now())
+        )
+        return () => {
+            window.clearTimeout(timer)
+            controller.abort()
+        }
+    }, [api, contentSearchOutdated, contentSearchSessionIds, lastContentSearch, normalizedQuery])
 
     // Apply the session lens after search/time and before machine scope — so
     // machineFilters (from allSessions) stay stable. Filtering into allSessions

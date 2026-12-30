@@ -2610,7 +2610,7 @@ describe('SessionList search toggle', () => {
             )
 
             await act(async () => {
-                vi.advanceTimersByTime(180)
+                vi.advanceTimersByTime(10_000)
                 await Promise.resolve()
                 await Promise.resolve()
             })
@@ -2685,12 +2685,142 @@ describe('SessionList search toggle', () => {
             )
 
             await act(async () => {
-                vi.advanceTimersByTime(180)
+                vi.advanceTimersByTime(10_000)
                 await Promise.resolve()
                 await Promise.resolve()
             })
 
             expect(searchSessionContent).toHaveBeenCalledTimes(2)
+        } finally {
+            vi.useRealTimers()
+        }
+    })
+
+    it('keeps content results on screen and refreshes them at most every 10 seconds while a session is running', async () => {
+        vi.useFakeTimers()
+        try {
+            const running = makeSession({
+                id: 'content-running',
+                updatedAt: 100,
+                contentRevision: 1,
+                metadata: { path: '/work/hapi', name: 'Running session', flavor: 'codex' },
+            })
+            const idle = makeSession({
+                id: 'content-idle',
+                updatedAt: 200,
+                metadata: { path: '/work/hapi', name: 'Idle session', flavor: 'codex' },
+            })
+            const response = {
+                results: [{ session: running, match: { messageId: 'message-1', role: 'assistant' as const, seq: 1, createdAt: 1, snippet: 'query result' } }],
+            }
+            // Each search takes longer than the time until the next message.
+            const searchSessionContent = vi.fn((_query: string, _limit: number, signal: AbortSignal) => new Promise((resolve, reject) => {
+                const timer = setTimeout(() => resolve(response), 1500)
+                signal.addEventListener('abort', () => {
+                    clearTimeout(timer)
+                    reject(new DOMException('Aborted', 'AbortError'))
+                })
+            }))
+            const api = { searchSessionContent } as unknown as ApiClient
+            let produceOutput: () => void = () => {}
+            function Search() {
+                const [contentRevision, setContentRevision] = useState(1)
+                produceOutput = () => setContentRevision(revision => revision + 1)
+                const sessions = [{ ...running, contentRevision }, idle]
+                return (
+                    <SessionList
+                        sessions={contentRevision % 2 === 0 ? sessions : sessions.reverse()}
+                        selectedSessionId={null}
+                        onSelect={vi.fn()}
+                        onNewSession={vi.fn()}
+                        onRefresh={vi.fn()}
+                        isLoading={false}
+                        renderHeader={false}
+                        api={api}
+                    />
+                )
+            }
+            renderWithProviders(<Search />)
+            fireEvent.click(screen.getByRole('button', { name: SEARCH_LABEL }))
+            fireEvent.click(screen.getByTestId('session-list-search-scope'))
+            fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'query' } })
+
+            for (let second = 1; second <= 25; second++) {
+                act(produceOutput)
+                await act(async () => { await vi.advanceTimersByTimeAsync(1000) })
+                if (second < 2) continue
+                expect(screen.getByRole('button', { name: /Running session/ })).toBeInTheDocument()
+                expect(screen.queryByText('Searching message content…')).toBeNull()
+            }
+            expect(searchSessionContent).toHaveBeenCalledTimes(3)
+        } finally {
+            vi.useRealTimers()
+        }
+    })
+
+    it('retries a failed content search, but not for an invalid query or a changed session order', async () => {
+        vi.useFakeTimers()
+        try {
+            const sessions = ['first', 'second'].map(id => makeSession({
+                id, contentRevision: 1, metadata: { path: '/work/hapi', name: 'Session ' + id, flavor: 'codex' },
+            }))
+            const searchSessionContent = vi.fn().mockResolvedValue({
+                results: [{ session: sessions[0], match: { messageId: 'message-1', role: 'assistant' as const, seq: 1, createdAt: 1, snippet: 'query result' } }],
+            })
+            const api = { searchSessionContent } as unknown as ApiClient
+            let update: (sessions: SessionSummary[]) => void = () => {}
+            function Search() {
+                const [current, setCurrent] = useState(sessions)
+                update = setCurrent
+                return (
+                    <SessionList
+                        sessions={current} selectedSessionId={null} onSelect={vi.fn()} onNewSession={vi.fn()}
+                        onRefresh={vi.fn()} isLoading={false} renderHeader={false} api={api}
+                    />
+                )
+            }
+            const advance = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms) })
+            renderWithProviders(<Search />)
+            fireEvent.click(screen.getByRole('button', { name: SEARCH_LABEL }))
+            fireEvent.click(screen.getByTestId('session-list-search-scope'))
+
+            searchSessionContent.mockRejectedValueOnce(new Error('Temporary search failure'))
+            fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'query' } })
+            await advance(180)
+            expect(screen.getByText('Message content search failed.')).toBeInTheDocument()
+            expect(screen.queryByText('Searching message content…')).toBeNull()
+            // Stops other requests of the same search before the next attempt.
+            expect(searchSessionContent.mock.lastCall?.[2].aborted).toBe(true)
+            await advance(10_000)
+            expect(searchSessionContent).toHaveBeenCalledTimes(2)
+            expect(screen.queryByText('Message content search failed.')).toBeNull()
+
+            searchSessionContent.mockRejectedValueOnce(new Error('Temporary search failure'))
+            act(() => update([{ ...sessions[0], contentRevision: 2 }, sessions[1]]))
+            await advance(10_000)
+            expect(searchSessionContent).toHaveBeenCalledTimes(3)
+            expect(screen.getByRole('button', { name: /Session first/ })).toBeInTheDocument()
+            await advance(10_000)
+            expect(searchSessionContent).toHaveBeenCalledTimes(4)
+
+            act(() => update([sessions[1], { ...sessions[0], contentRevision: 2 }]))
+            await advance(30_000)
+            expect(searchSessionContent).toHaveBeenCalledTimes(4)
+
+            searchSessionContent.mockRejectedValueOnce(new ApiError('Query is too long', 400))
+            fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'a rejected query' } })
+            await advance(180)
+            await advance(30_000)
+            act(() => update([sessions[1], { ...sessions[0], contentRevision: 3 }]))
+            await advance(30_000)
+            expect(searchSessionContent).toHaveBeenCalledTimes(5)
+            expect(screen.getByText('Message content search failed.')).toBeInTheDocument()
+
+            fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'query' } })
+            await advance(180)
+            act(() => update([sessions[1], { ...sessions[0], contentRevision: 4 }]))
+            await advance(10_000)
+            expect(searchSessionContent).toHaveBeenCalledTimes(7)
         } finally {
             vi.useRealTimers()
         }
