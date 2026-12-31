@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
-import { mkdirSync, mkdtempSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
+import { closeSync, fstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { resolveHapiHomeDir } from '@/configuration'
@@ -54,8 +54,9 @@ function writeServerFile(path: string, server: { url: string; token: string }): 
     mkdirSync(dirname(path), { recursive: true, mode: 0o700 })
     const tmp = `${path}.${process.pid}-${randomBytes(6).toString('hex')}.tmp`
     const data = JSON.stringify(server)
+    const fd = process.platform === 'win32' ? null : openSync(tmp, 'wx', 0o600)
     try {
-        if (process.platform === 'win32') {
+        if (fd === null) {
             const powershell = join(process.env.SystemRoot!, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
             execFileSync(powershell, ['-NoProfile', '-NonInteractive', '-Command', createPrivateFile], {
                 env: { ...process.env, HAPI_PRIVATE_FILE: tmp },
@@ -64,7 +65,17 @@ function writeServerFile(path: string, server: { url: string; token: string }): 
                 stdio: ['pipe', 'ignore', 'ignore'],
             })
         } else {
-            writeFileSync(tmp, data, { mode: 0o600, flag: 'wx' })
+            try {
+                // Some mounts ignore the requested mode. Check the same open
+                // file we will write before exposing any credential bytes.
+                const stat = fstatSync(fd)
+                if (stat.uid !== process.geteuid!() || (stat.mode & 0o777) !== 0o600) {
+                    throw new Error('Cannot enforce private MCP credential file permissions')
+                }
+                writeFileSync(fd, data)
+            } finally {
+                closeSync(fd)
+            }
         }
         renameSync(tmp, path)
     } catch (error) {
