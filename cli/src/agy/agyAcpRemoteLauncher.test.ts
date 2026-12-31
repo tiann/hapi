@@ -511,20 +511,8 @@ describe('AgyAcpRemoteLauncher', () => {
             type: 'error',
             message: 'Failed to start agy acp (requires Antigravity CLI 1.5.0 or newer): unknown command "acp"'
         });
-        expect(client.emitMessagesConsumed).not.toHaveBeenCalled();
-        expect(sessionEvents(client)).toContainEqual({ type: 'abort-restore', text: 'hello' });
-        queue.close();
-    });
-
-    it('keeps unsent prompts when a session that can be reopened fails to start', async () => {
-        const { session, queue, client } = makeSession('agy-conv-1');
-        const backend = new FakeAgyBackend();
-        backend.initialize = async () => { throw new Error('unknown command "acp"'); };
-        queue.push('hello', REVIEW, 'a');
-
-        await expect(launch(session, [backend]).run).rejects.toThrow('requires Antigravity CLI 1.5.0 or newer');
-
         expect(client.holdUndeliveredOnEnd).toHaveBeenCalledOnce();
+        expect(client.emitMessagesConsumed).not.toHaveBeenCalled();
         queue.close();
     });
 
@@ -1510,7 +1498,6 @@ describe('AgyAcpRemoteLauncher', () => {
             type: 'error',
             message: 'Failed to switch Antigravity model to gemini-9-ultra: unknown model'
         });
-        expect(sessionEvents(client)).toContainEqual({ type: 'abort-restore', text: 'hello' });
     });
 
     it('reports one usage total per turn after the turn output', async () => {

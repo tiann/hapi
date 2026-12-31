@@ -860,13 +860,8 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
                     // A kill or terminal exit during start-up or retry is not a start failure.
                     if (this.shouldExit) return false;
                     if (!(error instanceof AgyAcpSignInError)) {
-                        if (resumeSessionId || this.acpSessionId) {
-                            // This session can be reopened, so it keeps its unsent prompts for a retry.
-                            this.session.client.holdUndeliveredOnEnd();
-                        } else if (queue.queue.length > 0) {
-                            const text = queue.queue.map((item) => item.message).join('\n');
-                            this.session.sendSessionEvent({ type: 'abort-restore', text });
-                        }
+                        // Keep unsent prompts and their uploads for a retry after a reopen.
+                        this.session.client.holdUndeliveredOnEnd();
                         const message = describeAgyStartFailure(error);
                         this.reportTurnError(message);
                         throw new Error(message, { cause: error });
