@@ -1468,8 +1468,11 @@ function formatRequestArguments(value: unknown): string {
         : text
 }
 
-/** Human/agent-readable report for MCP tool results and CLI stdout. */
-export function formatInspectPeerReport(result: InspectPeerResult): string {
+/**
+ * Human/agent-readable report for MCP tool results and CLI stdout. Request
+ * arguments can hold credentials, so only the CLI command shows them.
+ */
+export function formatInspectPeerReport(result: InspectPeerResult, options: { requestArguments?: boolean } = {}): string {
     const depth = result.messageTotal !== null
         ? `messageTotal: ${result.messageTotal}`
         : result.snapshotHeadSeq !== null
@@ -1490,7 +1493,7 @@ export function formatInspectPeerReport(result: InspectPeerResult): string {
         `rowsScanned: ${result.rowsScanned}`,
         `snippetsSkipped: ${result.snippetsSkipped}`,
         `hasMore: ${result.hasMore}`,
-        ...result.pendingRequests.map((request) => terminalText(`pending request ${request.id}: ${request.tool} ${request.arguments}`)),
+        ...result.pendingRequests.map((request) => terminalText(`pending request ${request.id}: ${request.tool}${options.requestArguments ? ` ${request.arguments}` : ''}`)),
         `messages (text snippets): ${result.messages.length}`
     ]
     if (result.messages.length === 0) {
