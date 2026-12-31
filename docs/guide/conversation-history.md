@@ -48,7 +48,7 @@ When the agent finishes a turn, a **Fork** button appears in the action row of t
 
 ### Fork at a message
 
-On agents that support it, earlier user messages also show **Fork**. The new session keeps everything **before** that message. The message you picked and everything after it are left out, so you can send a different prompt from that point.
+On agents that support it, earlier user messages also show **Fork**. The new session keeps everything **before** that message. The message you picked and everything after it are left out, so you can send a different prompt from that point. If you stopped the latest message before the agent answered, it shows two buttons: **Fork** keeps it, and **Before** leaves it out.
 
 A message gets the button only if HAPI recorded a native history point for it. Messages from before the agent supported history points, or messages HAPI couldn't map to a native turn, have no button.
 
