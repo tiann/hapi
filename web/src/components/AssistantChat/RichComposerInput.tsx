@@ -708,7 +708,7 @@ export const RichComposerInput = forwardRef<RichComposerInputHandle, Props>(func
     const composingRef = useRef(false)
     // Text appended to `value` during an IME composition. Rebuilding the editor
     // then would discard the IME text, so it is added when the composition ends.
-    const heldAppendRef = useRef('')
+    const heldAppendRef = useRef<{ value: string; text: string } | null>(null)
     const expectedAppendRef = useRef<string | null>(null)
     const tooltipTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
     const hoveredChipRef = useRef<HTMLElement | null>(null)
@@ -845,20 +845,23 @@ export const RichComposerInput = forwardRef<RichComposerInputHandle, Props>(func
     }, [syncFromValue])
 
     useLayoutEffect(() => {
+        // This also runs when only the callbacks change; the held text then stays held.
+        if (heldAppendRef.current?.value === value) return
         const last = lastEmittedRef.current
+        const replacesHeld = heldAppendRef.current !== null
         const isAppend = value === expectedAppendRef.current
         expectedAppendRef.current = null
-        heldAppendRef.current = isAppend && composingRef.current && last !== null && value.startsWith(last)
-            ? value.slice(last.length)
-            : ''
-        if (value === last || heldAppendRef.current) return
+        heldAppendRef.current = isAppend && composingRef.current && last !== null && value.startsWith(last) && value !== last
+            ? { value, text: value.slice(last.length) }
+            : null
+        if (heldAppendRef.current || (value === last && !replacesHeld)) return
         applyExternalValue(value)
     }, [value, applyExternalValue])
 
     /** Add the held text after what the editor now contains. */
     const commitHeldAppend = useCallback((root: HTMLElement): string => {
-        const held = heldAppendRef.current
-        heldAppendRef.current = ''
+        const held = heldAppendRef.current?.text ?? ''
+        heldAppendRef.current = null
         const text = serializeComposerSegments(segmentsFromEditor(root))
         const next = `${text}${!text || /\s$/.test(text) || /^\s/.test(held) ? '' : ' '}${held}`
         applyExternalValue(next, root.contains(document.activeElement) ? getMirrorSelection(root) : undefined)
