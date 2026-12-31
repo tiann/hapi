@@ -1,6 +1,9 @@
-import { fireEvent, render, screen, within } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 import { ImagePreview } from './ImagePreview'
+
+const heicTo = vi.hoisted(() => vi.fn())
+vi.mock('heic-to/csp', () => ({ heicTo }))
 
 function renderGallery() {
     render(
@@ -240,5 +243,30 @@ describe('ImagePreview gallery navigation', () => {
         expect(onTriggerContextMenu).toHaveBeenCalledTimes(1)
         expect(onTriggerClick).toHaveBeenCalledTimes(1)
         expect(screen.getByRole('dialog', { name: 'Drag image' })).toBeInTheDocument()
+    })
+})
+
+describe('ImagePreview HEIC fallback', () => {
+    const heicSrc = `data:image/heic;base64,${btoa('\0\0\0\x18ftypheic\0\0\0\0mif1heic')}`
+
+    it('converts a HEIC image the browser cannot decode, and reports only a failed conversion', async () => {
+        const createObjectURL = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:converted')
+        const revokeObjectURL = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {})
+        heicTo.mockResolvedValueOnce(new Blob(['jpeg'], { type: 'image/jpeg' }))
+        const onThumbnailError = vi.fn()
+        const view = render(<ImagePreview src={heicSrc} fileName="a.heic" label="Photo" onThumbnailError={onThumbnailError} />)
+
+        fireEvent.error(screen.getByRole('img', { name: 'Photo' }))
+        await waitFor(() => expect(screen.getByRole('img', { name: 'Photo' })).toHaveAttribute('src', 'blob:converted'))
+        expect(onThumbnailError).not.toHaveBeenCalled()
+        view.unmount()
+        expect(revokeObjectURL).toHaveBeenCalledWith('blob:converted')
+
+        heicTo.mockRejectedValueOnce(new Error('corrupt'))
+        render(<ImagePreview src={heicSrc} fileName="b.heic" label="Broken" onThumbnailError={onThumbnailError} />)
+        fireEvent.error(screen.getByRole('img', { name: 'Broken' }))
+        await waitFor(() => expect(onThumbnailError).toHaveBeenCalledTimes(1))
+        createObjectURL.mockRestore()
+        revokeObjectURL.mockRestore()
     })
 })

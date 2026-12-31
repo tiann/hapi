@@ -228,6 +228,8 @@ export default defineConfig({
             },
             injectManifest: {
                 globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2}'],
+                // The HEIC decoder is loaded on demand and exceeds the size limit below.
+                globIgnores: ['**/node_modules/**/*', '**/heic-to-*.js'],
                 // KaTeX fonts keep their stable filenames across releases, so
                 // they must NOT match the default dontCacheBustURLsMatching
                 // (/^assets\//): Workbox then gives each font a content-hash

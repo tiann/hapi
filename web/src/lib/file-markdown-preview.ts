@@ -8,6 +8,8 @@ const IMAGE_MIME_BY_EXTENSION: Record<string, string> = {
     avif: 'image/avif',
     bmp: 'image/bmp',
     gif: 'image/gif',
+    heic: 'image/heic',
+    heif: 'image/heif',
     ico: 'image/x-icon',
     jpeg: 'image/jpeg',
     jpg: 'image/jpeg',

@@ -1,0 +1,60 @@
+import { useCallback, useEffect, useRef, useState, type SyntheticEvent } from 'react'
+import { isHeicImage } from '@hapi/protocol'
+
+type ImageErrorHandler = (event: SyntheticEvent<HTMLImageElement>) => void
+
+/** Convert a HEIC source to JPEG, or return null when the source is not HEIC. */
+async function convertHeic(src: string): Promise<Blob | null> {
+    const bytes = await (await fetch(src)).arrayBuffer()
+    if (!isHeicImage(new Uint8Array(bytes))) return null
+    // The decoder is about 3 MB, so load it only when a HEIC image needs it.
+    const { heicTo } = await import('heic-to/csp')
+    return await heicTo({ blob: new Blob([bytes]), type: 'image/jpeg', quality: 0.92 })
+}
+
+/**
+ * Only Safari decodes HEIC natively. Elsewhere, when an <img> fails on in-page
+ * HEIC data (`data:` or `blob:`), decode it in the browser and swap the source.
+ * `onError` runs only when the image cannot be shown at all.
+ */
+export function useHeicFallback(src: string, onError?: ImageErrorHandler) {
+    const [converted, setConverted] = useState<{ src: string; url: string } | null>(null)
+    const [convertingSrc, setConvertingSrc] = useState<string | null>(null)
+    const srcRef = useRef(src)
+    const onErrorRef = useRef(onError)
+    onErrorRef.current = onError
+
+    useEffect(() => {
+        srcRef.current = src
+        return () => {
+            srcRef.current = ''
+            setConvertingSrc(null)
+        }
+    }, [src])
+
+    useEffect(() => {
+        if (!converted) return
+        return () => URL.revokeObjectURL(converted.url)
+    }, [converted])
+
+    const url = converted?.src === src ? converted.url : null
+
+    const handleError = useCallback<ImageErrorHandler>((event) => {
+        if (url || !/^(?:data|blob):/i.test(src)) {
+            onErrorRef.current?.(event)
+            return
+        }
+        setConvertingSrc(src)
+        void convertHeic(src).catch(() => null).then((blob) => {
+            if (srcRef.current !== src) return
+            setConvertingSrc(null)
+            if (blob) {
+                setConverted({ src, url: URL.createObjectURL(blob) })
+            } else {
+                onErrorRef.current?.(event)
+            }
+        })
+    }, [src, url])
+
+    return { src: url ?? src, converting: convertingSrc === src, onError: handleError }
+}
