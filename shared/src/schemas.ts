@@ -48,7 +48,12 @@ export const OpencodeClearOperationSchema = z.object({
     replacementSessionId: z.string(),
     state: z.enum(['reserved', 'abort-needed', 'cleanup-confirmed', 'finalizing', 'pending', 'failed', 'completed', 'aborted']),
     updatedAt: z.number(),
-    error: z.string().optional()
+    error: z.string().optional(),
+    /** A confirmed, unrecoverable rejection (e.g. the replacement workspace
+     * is gone) - not a transient failure, so the reconciliation sweep must
+     * not retry it every 5s against an unchanged directory. Cleared the
+     * moment a manual retry actually attempts a fresh spawn. */
+    workspaceMissing: z.boolean().optional()
 })
 export type OpencodeClearOperation = z.infer<typeof OpencodeClearOperationSchema>
 
@@ -468,7 +473,12 @@ export const MetadataSchema = z.object({
     codexArchivedFork: z.object({
         operationId: z.string().uuid(), childSessionId: z.string().uuid(),
         boundaryLocalId: z.string().optional(), boundaryTurnId: z.string().optional(),
-        nativeSessionId: z.string().optional(), spawnAttempted: z.boolean().optional()
+        nativeSessionId: z.string().optional(), spawnAttempted: z.boolean().optional(),
+        /** Last attempt ended in a confirmed pre-exec rejection (childStarted:false) -
+         * distinct from an uncertain outcome, which must still block deletion.
+         * Lets the user discard an unrecoverable reservation instead of being
+         * stuck retrying forever. Cleared the moment a fresh attempt starts. */
+        confirmedRejected: z.boolean().optional()
     }).optional(),
     /** CLI binary/package mtime this process started from; compare with its runner's (tiann/hapi#2057). */
     startedCliMtimeMs: z.number().optional(),

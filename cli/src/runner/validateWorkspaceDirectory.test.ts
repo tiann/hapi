@@ -1,10 +1,14 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { mkdtemp, mkdir, writeFile, symlink, rm } from 'fs/promises';
+import { mkdtemp, mkdir, writeFile, symlink, rm, chmod } from 'fs/promises';
 import { tmpdir } from 'os';
 import { join } from 'path';
 
 import {
+    describeCwdSpawnError,
+    describeDirectoryCreatedMessage,
     describeMkdirError,
+    isResumeSpawn,
+    resolveApprovedNewDirectoryCreation,
     validateWorkspaceDirectory,
 } from './validateWorkspaceDirectory';
 
@@ -146,6 +150,124 @@ describe('validateWorkspaceDirectory', () => {
             expect(result.errorMessage).toContain(targetFile);
             expect(result.errorMessage).toMatch(/not a directory/i);
         }
+    });
+});
+
+describe('resolveApprovedNewDirectoryCreation', () => {
+    it('defaults to true for a fresh spawn with no session-identity signal', () => {
+        expect(resolveApprovedNewDirectoryCreation({})).toBe(true);
+    });
+
+    it('defaults to false when resuming an existing hub session', () => {
+        // Regression: a resumed session's workspace is supposed to already
+        // exist. Before this fix, `approvedNewDirectoryCreation` defaulted to
+        // true unconditionally, so a deleted workspace (e.g. `git worktree
+        // remove`) silently got mkdir'd into an empty folder on resume.
+        expect(resolveApprovedNewDirectoryCreation({ existingSessionId: 'sess-1' })).toBe(false);
+    });
+
+    it('defaults to false when resuming a specific agent conversation', () => {
+        expect(resolveApprovedNewDirectoryCreation({ resumeSessionId: 'agent-sess-1' })).toBe(false);
+    });
+
+    it('honors an explicit approvedNewDirectoryCreation over either resume signal', () => {
+        expect(resolveApprovedNewDirectoryCreation({ existingSessionId: 'sess-1', approvedNewDirectoryCreation: true })).toBe(true);
+        expect(resolveApprovedNewDirectoryCreation({ resumeSessionId: 'agent-sess-1', approvedNewDirectoryCreation: true })).toBe(true);
+        expect(resolveApprovedNewDirectoryCreation({ approvedNewDirectoryCreation: false })).toBe(false);
+    });
+
+    it('does not treat a hub-preallocated spawn stub paired with resumeSessionId as a resume', () => {
+        // No current call site combines reservedSessionId (new machine-spawn
+        // stub, "must NOT take the reopen path") with resumeSessionId, but if
+        // one ever does, the fresh stub's directory is new by definition and
+        // must not be forced through the approval gate.
+        expect(resolveApprovedNewDirectoryCreation({ resumeSessionId: 'agent-sess-1', reservedSessionId: 'stub-1' })).toBe(true);
+    });
+
+    it('still treats existingSessionId as a resume even alongside a reservedSessionId', () => {
+        // existingSessionId is the unconditional "this hub row already
+        // existed" signal - reservedSessionId never overrides it.
+        expect(resolveApprovedNewDirectoryCreation({ existingSessionId: 'sess-1', reservedSessionId: 'stub-1' })).toBe(false);
+    });
+});
+
+describe('isResumeSpawn', () => {
+    it('matches resolveApprovedNewDirectoryCreation\'s resume signal for every case above', () => {
+        expect(isResumeSpawn({})).toBe(false);
+        expect(isResumeSpawn({ existingSessionId: 'sess-1' })).toBe(true);
+        expect(isResumeSpawn({ resumeSessionId: 'agent-sess-1' })).toBe(true);
+        expect(isResumeSpawn({ resumeSessionId: 'agent-sess-1', reservedSessionId: 'stub-1' })).toBe(false);
+        expect(isResumeSpawn({ existingSessionId: 'sess-1', reservedSessionId: 'stub-1' })).toBe(true);
+    });
+});
+
+describe('describeDirectoryCreatedMessage', () => {
+    it('describes a fresh spawn as a normal new-folder creation', () => {
+        expect(describeDirectoryCreatedMessage('/tmp/new', false)).toBe(
+            "The path '/tmp/new' did not exist. We created a new folder and spawned a new session there."
+        );
+    });
+
+    it('describes a resume as a recreated, possibly-lost workspace', () => {
+        const message = describeDirectoryCreatedMessage('/tmp/gone', true);
+        expect(message).toContain('/tmp/gone');
+        expect(message).toMatch(/recreated/i);
+        expect(message).toMatch(/resumed session/i);
+    });
+});
+
+describe('describeCwdSpawnError', () => {
+    // chmod does not restrict access on Windows or for root.
+    const canMakeInaccessible = process.platform !== 'win32' && process.getuid?.() !== 0;
+
+    it('names the workspace directory as missing when it does not exist', () => {
+        const message = describeCwdSpawnError('/tmp/gone-workspace', 'spawn claude ENOENT');
+        expect(message).toContain("Workspace directory '/tmp/gone-workspace' does not exist.");
+        expect(message).toContain('spawn claude ENOENT');
+    });
+
+    it.skipIf(!canMakeInaccessible)('distinguishes an inaccessible directory from a missing one', async () => {
+        // stat() on `target` itself only needs lookup permission on its
+        // parent, not on `target` - so the parent (not the target) must be
+        // the one locked down to force EACCES rather than a clean stat.
+        const lockedParent = join(workRoot, 'locked-parent');
+        const target = join(lockedParent, 'child');
+        await mkdir(target, { recursive: true });
+        await chmod(lockedParent, 0o000);
+        try {
+            const message = describeCwdSpawnError(target, 'spawn claude ENOENT');
+            expect(message).toContain(`Workspace directory '${target}' is inaccessible`);
+            expect(message).toContain('EACCES');
+            expect(message).not.toMatch(/does not exist/i);
+            expect(message).toContain('spawn claude ENOENT');
+        } finally {
+            await chmod(lockedParent, 0o755);
+        }
+    });
+
+    it('returns the fallback unchanged when the directory exists and is accessible', async () => {
+        const target = join(workRoot, 'accessible-dir');
+        await mkdir(target);
+        const message = describeCwdSpawnError(target, 'spawn claude ENOENT');
+        expect(message).toBe('spawn claude ENOENT');
+    });
+});
+
+describe('validateWorkspaceDirectory + resolveApprovedNewDirectoryCreation (resume integration)', () => {
+    it('requests approval instead of recreating a missing workspace on resume', async () => {
+        const target = join(workRoot, 'deleted-workspace');
+        // target never created: simulates `git worktree remove` having
+        // deleted it while a session row referencing it still exists.
+        const approvedNewDirectoryCreation = resolveApprovedNewDirectoryCreation({ existingSessionId: 'sess-1' });
+        const result = await validateWorkspaceDirectory(target, { approvedNewDirectoryCreation });
+        expect(result).toEqual({ type: 'requestApproval' });
+    });
+
+    it('still auto-creates a missing workspace for a genuinely new spawn', async () => {
+        const target = join(workRoot, 'new-workspace');
+        const approvedNewDirectoryCreation = resolveApprovedNewDirectoryCreation({});
+        const result = await validateWorkspaceDirectory(target, { approvedNewDirectoryCreation });
+        expect(result).toEqual({ type: 'ok', created: true });
     });
 });
 

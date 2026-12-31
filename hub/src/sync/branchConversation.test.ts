@@ -162,6 +162,17 @@ describe('portable branch lifecycle', () => {
             expect(engine.getSession(childId!)).toBeUndefined()
         } finally { engine.stop() }
     })
+    it('tells the user to retry, not resume, when the branch workspace is gone', async () => {
+        // Caller-specific next action, same as the live-fork and archived-fork
+        // retry paths: a branch has no prior session to resume into.
+        const { engine, source, rpc } = fixture()
+        rpc.spawnSession = async () => ({ type: 'error', message: 'workspace missing', childStarted: false, workspaceMissing: true })
+        try {
+            expect(await engine.branchConversation(source.id, 'default', request)).toEqual({
+                type: 'error', message: 'workspace missing Restore the workspace, then retry.'
+            })
+        } finally { engine.stop() }
+    })
     it('branches a live Pi source and carries its visible turns and tool observations into the child reference', async () => {
         const { store, engine, source, rpc } = fixture('pi')
         // Live Pi agent rows reach the hub in the codex payload envelope

@@ -371,6 +371,20 @@ export function getOrCreateSession(
         }
     }
 
+    // KNOWN GAP (tiann/hapi#3214, declined on #3061): this fresh insert
+    // applies zero hub-owned-field filtering, so a forged codexArchivedFork
+    // or forkedFrom in `metadata` survives untouched. adoptPreallocatedSession
+    // below is only partially better: mergeSessionMetadata's carryForwardIfMissing
+    // carries forward a MISSING field from the prior row, but an explicit
+    // forged value in the incoming metadata still overwrites it there too.
+    // #3061 made codexArchivedFork and forkedFrom hub-owned against the
+    // CLI's update-metadata RPC, which closes the post-creation rewrite
+    // angle that finding specifically named; the creation/adoption-time
+    // forgery vector reached from this insert remains open at #3214 -
+    // this doesn't fully close that issue, just narrows it. #3061's own
+    // delete cascade stays safe regardless - the mutual forkedFrom check
+    // means a freshly-created forged session can never have a
+    // pre-existing victim already pointing back at it.
     const metadataJson = JSON.stringify(preserveSessionTitle(null, metadata))
     const compactedAgentState = compactAnsweredRequestInputs(db, id, agentState)
     const agentStateJson = compactedAgentState === null || compactedAgentState === undefined ? null : JSON.stringify(compactedAgentState)

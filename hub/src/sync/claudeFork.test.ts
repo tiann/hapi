@@ -48,6 +48,41 @@ describe('Claude fork-at-message hub integration', () => {
             engine.stop()
         }
     })
+
+    it('surfaces the missing-workspace diagnostic instead of an unconfirmed-cleanup error', async () => {
+        // The live fork path creates a provisional child and spawns into it
+        // before confirming startup. A confirmed childStarted:false rejection
+        // (e.g. the missing-workspace approval gate) never started a process,
+        // so cleanup must delete the provisional child without a stop RPC -
+        // calling stopRunnerSession for a child the runner never tracked
+        // would report 'unknown' and replace this diagnostic with a generic
+        // "cleanup was not confirmed" error.
+        const { store, engine } = createEngine()
+        try {
+            const session = engine.getOrCreateSession('claude-fork-missing-workspace', {
+                path: '/tmp/project', host: 'localhost', machineId: 'machine-1', flavor: 'claude',
+                capabilities: { conversationHistory: { forkCurrent: true } },
+            }, null, 'default')
+            engine.handleSessionAlive({ sid: session.id, time: Date.now(), mode: 'remote' })
+            store.messages.addMessage(session.id, { role: 'user', content: 'codename is ARLO-7' }, 'local-t1')
+            store.messages.markMessagesInvoked(session.id, ['local-t1'], Date.now())
+
+            const workspaceGoneMessage = "The workspace for this session no longer exists: /tmp/project. Restore the original workspace at that exact path on the machine (e.g. the removed git worktree, with its files) - an empty directory there will satisfy this check but launch the agent with none of its original context."
+            ;(engine as any).rpcGateway.forkConversation = async () => ({ nativeSessionId: 'native-child' })
+            ;(engine as any).rpcGateway.spawnSession = async () => ({ type: 'error', message: workspaceGoneMessage, childStarted: false, workspaceMissing: true })
+            ;(engine as any).rpcGateway.stopRunnerSession = async () => {
+                throw new Error('stop RPC should not be called for a confirmed non-start')
+            }
+
+            const result = await engine.forkConversation(session.id, 'default')
+            // A fork caller gets a fork-appropriate next action - there is no
+            // child to resume after a failed fork, so "resume again" (the
+            // resume caller's own instruction) would be wrong here.
+            expect(result).toEqual({ type: 'error', message: `${workspaceGoneMessage} Restore the workspace, then retry the same fork.` })
+        } finally {
+            engine.stop()
+        }
+    })
 })
 
 describe('Claude --fork-session child binding', () => {

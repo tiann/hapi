@@ -18,7 +18,7 @@ import { formatMessageWithAttachments } from '@/utils/attachmentFormatter';
 import { getInvokedCwd } from '@/utils/invokedCwd';
 import { listSlashCommands } from '@/modules/common/slashCommands';
 import { resolveOpencodeSlashCommand } from './utils/slashCommands';
-import { isRetryableConnectionError } from '@/utils/errorUtils';
+import { extractErrorInfo, isRetryableConnectionError } from '@/utils/errorUtils';
 import { withRetry } from '@/utils/time';
 import { configuration } from '@/configuration';
 import { join } from 'node:path';
@@ -696,7 +696,12 @@ export async function runOpencode(opts: {
                     maxDelay: 30_000,
                     shouldRetry: isRetryableConnectionError,
                     onRetry: (error, attempt, nextDelayMs) => {
-                        const message = error instanceof Error ? error.message : String(error);
+                        // The hub's own message (e.g. workspace restoration
+                        // instructions) lives in the response body, not in
+                        // Axios's generic "Request failed with status code"
+                        // text - surface that instead when present.
+                        const message = extractErrorInfo(error).responseErrorText
+                            || (error instanceof Error ? error.message : String(error));
                         logger.debug(`[opencode] Fresh-session clear handoff failed (attempt ${attempt}), retrying in ${nextDelayMs}ms: ${message}`);
                     }
                 }
@@ -704,7 +709,15 @@ export async function runOpencode(opts: {
         } catch (error) {
             // Only non-retryable failures reach here. Retryable transport and
             // hub failures retain ownership in the loop above until recovery.
-            logger.debug('[opencode] Fresh-session clear spawn failed', error);
+            const message = extractErrorInfo(error).responseErrorText
+                || (error instanceof Error ? error.message : String(error));
+            // KNOWN GAP (tiann/hapi#3216, declined on #3061): this message
+            // (including the hub's workspace-restoration instructions) only
+            // ever reaches this debug log, never a client-visible session
+            // field - web and native users who issued /clear see the
+            // source archive with no replacement and no in-session
+            // restoration instructions.
+            logger.debug(`[opencode] Fresh-session clear spawn failed: ${message}`, error);
             throw error;
         }
         process.exit(0);

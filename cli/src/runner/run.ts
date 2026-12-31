@@ -41,7 +41,7 @@ import { isRetryableConnectionError } from '@/utils/errorUtils';
 import { cleanupRunnerState, getInstalledCliMtimeMs, isRunnerRunningCurrentlyInstalledHappyVersion, stopRunner, waitForRunnerHandoff } from './controlClient';
 import { startRunnerControlServer } from './controlServer';
 import { createWorktree, removeWorktree, type WorktreeInfo } from './worktree';
-import { validateWorkspaceDirectory } from './validateWorkspaceDirectory';
+import { validateWorkspaceDirectory, resolveApprovedNewDirectoryCreation, isResumeSpawn, describeDirectoryCreatedMessage, describeCwdSpawnError } from './validateWorkspaceDirectory';
 import { join } from 'path';
 import { buildMachineMetadata } from '@/agent/sessionFactory';
 import { resolveWorkspaceRoots } from '@/utils/workspaceRoot';
@@ -658,7 +658,9 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
     const spawnSessionOnce = async (options: SpawnSessionOptions): Promise<SpawnSessionResult> => {
       logger.debugLargeJson('[RUNNER RUN] Spawning session', options);
 
-      const { directory, sessionId, machineId, approvedNewDirectoryCreation = true } = options;
+      const { directory, sessionId, machineId } = options;
+      const isResumeSpawnRequest = isResumeSpawn(options);
+      const approvedNewDirectoryCreation = resolveApprovedNewDirectoryCreation(options);
       const agent = options.agent ?? 'claude';
       if (agent === 'grok') await identifyGrokAliases();
       const availability = getAgentAvailability(agent);
@@ -718,6 +720,7 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
             type: 'requestToApproveDirectoryCreation',
             directory,
             childStarted: false,
+            ...(isResumeSpawnRequest ? { isResume: true } : {}),
           };
         }
         if (validation.type === 'error') {
@@ -871,6 +874,12 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
           const combined = current + text;
           return combined.length > MAX_TAIL_CHARS ? combined.slice(-MAX_TAIL_CHARS) : combined;
         };
+        // KNOWN GAP (tiann/hapi#3216, declined on #3061): captured child
+        // stderr - including the OpenCode wrapper's own workspace-
+        // restoration diagnostic on a runner-backed /clear - only ever
+        // reaches this debug log, never a client-visible session field.
+        // Web and native users who issued /clear see the source archive
+        // with no replacement and no in-session restoration instructions.
         const logStderrTail = () => {
           const trimmed = stderrTail.trim();
           if (!trimmed) {
@@ -913,7 +922,13 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
           if (spawnErrorBeforePidCheck) {
             details.push(formatSpawnError(spawnErrorBeforePidCheck));
           }
-          const errorMessage = `Failed to spawn HAPI process - no PID returned (${details.join('; ')})`;
+          const baseErrorMessage = `Failed to spawn HAPI process - no PID returned (${details.join('; ')})`;
+          // A spawn ENOENT is ambiguous between "binary not found" and "cwd
+          // not found" - the OS process never starts either way, so this is
+          // the common no-PID case for a workspace that vanished between
+          // validation and spawn. Check the cwd directly rather than leaving
+          // the diagnostic naming only the agent binary.
+          const errorMessage = describeCwdSpawnError(spawnDirectory, baseErrorMessage);
           logger.debug('[RUNNER RUN] Failed to spawn process - no PID returned', spawnErrorBeforePidCheck ?? null);
           reportSpawnOutcomeToHub?.({
             type: 'error',
@@ -1000,7 +1015,7 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
           requestedHappySessionId: options.existingSessionId ?? options.reservedSessionId ?? options.sessionId,
           childProcess: happyProcess,
           directoryCreated,
-          message: directoryCreated ? `The path '${directory}' did not exist. We created a new folder and spawned a new session there.` : undefined
+          message: directoryCreated ? describeDirectoryCreatedMessage(directory, isResumeSpawnRequest) : undefined
         };
 
         pidToTrackedSession.set(pid, trackedSession);
@@ -1041,7 +1056,12 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
           if (errorAwaiter) {
             pidToErrorAwaiter.delete(pid);
             pidToAwaiter.delete(pid);
-            errorAwaiter(buildWebhookFailureMessage('process-error-before-webhook'));
+            // A spawn ENOENT is ambiguous between "binary not found" and "cwd
+            // not found" - Node names the command either way. Check the cwd
+            // directly so a workspace that vanished between validation and
+            // spawn (e.g. a worktree removed in that window) is reported by
+            // path, not confused for a missing agent executable.
+            errorAwaiter(describeCwdSpawnError(spawnDirectory, buildWebhookFailureMessage('process-error-before-webhook')));
           }
           // A ChildProcess error is not itself proof that the OS process exited.
           // Keep tracking a live PID so machine StopSession can still terminate it.
@@ -1185,19 +1205,26 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
         }
         return spawnResult;
       } catch (error) {
-        const errorMessage = error instanceof Error ? error.message : String(error);
+        const rawErrorMessage = error instanceof Error ? error.message : String(error);
+        const baseErrorMessage = `Failed to spawn session: ${rawErrorMessage}`;
+        // This catch wraps the whole spawn+webhook-wait flow, so an
+        // intermediate throw (e.g. a file operation against spawnDirectory)
+        // can land here with the same binary-vs-cwd ENOENT ambiguity as the
+        // no-PID and process 'error' paths above - check the cwd directly
+        // rather than leaving this one generic diagnostic unchecked.
+        const errorMessage = describeCwdSpawnError(spawnDirectory, baseErrorMessage);
         logger.debug('[RUNNER RUN] Failed to spawn session:', error);
         await cleanupCopiedCodexConfig('exception');
         await maybeCleanupWorktree('exception');
         reportSpawnOutcomeToHub?.({
           type: 'error',
           details: {
-            message: `Failed to spawn session: ${errorMessage}`
+            message: errorMessage
           }
         });
         return {
           type: 'error',
-          errorMessage: `Failed to spawn session: ${errorMessage}`
+          errorMessage
         };
       }
     };
