@@ -347,7 +347,7 @@ describe('RichComposerInput controlled synchronization', () => {
         expect(editor.textContent).toBe(expected)
     })
 
-    it('keeps a held transcript when autocomplete edits the composing draft', () => {
+    it.each(['autocomplete', 'paste', 'cut'])('keeps a held transcript during %s', (action) => {
         const ref = createRef<RichComposerInputHandle>()
         const props = { onValueChange: vi.fn(), onMirrorChange: () => {} }
         const { rerender } = render(<RichComposerInput ref={ref} {...props} value="" />)
@@ -359,11 +359,19 @@ describe('RichComposerInput controlled synchronization', () => {
         ref.current!.expectAppend('spoken')
         rerender(<RichComposerInput ref={ref} {...props} value="spoken" />)
 
-        const result = ref.current!.applyPlainSuggestion('/help')
-        rerender(<RichComposerInput ref={ref} {...props} value={result.text} />)
+        if (action === 'paste') {
+            fireEvent.paste(editor, { clipboardData: { files: [], getData: () => 'lp' } })
+        } else if (action === 'cut') {
+            window.getSelection()!.setBaseAndExtent(editor.firstChild!, 3, editor.firstChild!, 6)
+            fireEvent.cut(editor, { clipboardData: { setData: vi.fn() } })
+        } else {
+            ref.current!.applyPlainSuggestion('/help')
+        }
+        const draft = props.onValueChange.mock.lastCall![0]
+        rerender(<RichComposerInput ref={ref} {...props} value={draft} />)
         fireEvent.compositionEnd(editor)
-        expect(editor.textContent).toBe('你好 /help spoken')
-        expect(props.onValueChange).toHaveBeenLastCalledWith('你好 /help spoken')
+        expect(editor.textContent).toBe(action === 'cut' ? '你好  spoken' : '你好 /help spoken')
+        expect(draft).toBe(editor.textContent)
     })
 
     it('keeps the IME text and the held append when only a callback changes', () => {
