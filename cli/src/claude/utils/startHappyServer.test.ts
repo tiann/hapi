@@ -1480,12 +1480,17 @@ describe('startHappyServer display_links', () => {
         if (process.platform === 'win32') {
             const { execFileSync } = await import('node:child_process')
             const result = execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', `
-                $acl = Get-Acl -LiteralPath $env:HAPI_TEST_FILE
-                $rules = $acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])
-                $acl.AreAccessRulesProtected -and $rules.Count -eq 1 -and
-                    $rules[0].IdentityReference -eq [Security.Principal.WindowsIdentity]::GetCurrent().User
+                $ErrorActionPreference = 'Stop'
+                $acl = [IO.File]::GetAccessControl($env:HAPI_TEST_FILE)
+                $rules = @($acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier]))
+                $acl.AreAccessRulesProtected
+                $rules.Count
+                foreach ($rule in $rules) {
+                    $rule.IdentityReference.Value -eq [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+                    $rule.AccessControlType.ToString()
+                }
             `], { env: { ...process.env, HAPI_TEST_FILE: serverFile }, encoding: 'utf8' })
-            expect(result.trim()).toBe('True')
+            expect(result.trim().split(/\r?\n/)).toEqual(['True', '1', 'True', 'Allow'])
         } else {
             expect(statSync(serverFile).mode & 0o777).toBe(0o600)
         }
