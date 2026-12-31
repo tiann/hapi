@@ -29,6 +29,15 @@ Ask each member to reply in this order:
 2. **Result**: what was done and the current state, briefly.
 3. **Evidence**: test output, pull request links, the branch and commit.
 
+## Keep messages few
+
+Every message starts a turn that rereads the receiver's whole context.
+
+- Tell each member: work to the end of the task without progress messages. Keep notes in a file. Use `ping_peer` only when blocked, when a decision is needed, or when a finding changes another member's work. The final reply arrives on its own.
+- Do not acknowledge replies. Message a member only to change what it does.
+- Put related corrections in one message.
+- Use the agent and model the user named. Otherwise omit both so the user's spawn defaults apply. Choose a costlier model only for a task that needs it, and tell the user.
+
 ## While members work
 
 Tell the user what you handed out and to whom, then end your turn. Replies start your next turns.

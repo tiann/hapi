@@ -6,9 +6,9 @@ import app.hapi.data.auth.AuthInterceptor
 import app.hapi.data.auth.CredentialStore
 import app.hapi.data.auth.HubUrls
 import app.hapi.data.auth.TokenAuthenticator
-import app.hapi.data.net.EndpointRewriteInterceptor
 import app.hapi.data.net.HubEndpointRouter
 import app.hapi.data.net.Ipv4PreferredDns
+import app.hapi.data.net.routeThrough
 import java.io.Closeable
 import java.io.File
 import java.util.concurrent.TimeUnit
@@ -94,7 +94,7 @@ class HubSession internal constructor(
         .followSslRedirects(false)
         .apply {
             if (endpointRouter != null) {
-                addInterceptor(EndpointRewriteInterceptor(this@HubSession.baseUrl, endpointRouter))
+                routeThrough(endpointRouter, this@HubSession.baseUrl)
             }
         }
         .connectTimeout(CONNECT_TIMEOUT_SECONDS, TimeUnit.SECONDS)

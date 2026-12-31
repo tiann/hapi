@@ -1,7 +1,7 @@
 import {
     getAgentConfigDescriptor,
+    getLaunchablePermissionModesForFlavor,
     getPermissionModeLabel,
-    getPermissionModesForFlavor,
     resolveHapiYoloPermissionMode,
     usesNativePermissionSelect,
     type PermissionMode
@@ -17,6 +17,7 @@ export type PermissionFieldProps = {
     nativeValue: PermissionMode
     yoloMode: boolean
     isDisabled: boolean
+    /** Grok's machine probe result; false disables its Auto row. Other flavors pass null. */
     autoPermissionModeSupported?: boolean | null
     onNativeChange: (value: PermissionMode) => void
     onYoloToggle: (value: boolean) => void
@@ -61,7 +62,14 @@ export function PermissionField(props: PermissionFieldProps) {
     }
 
     if (field.kind === 'select' && usesNativePermissionSelect(props.agent)) {
-        const options = getPermissionModesForFlavor(props.agent)
+        // Create offers the flavor's launch catalog: agy only advertises Auto
+        // after ACP session/new, so it is never selectable here (the chat sheet
+        // offers it once the session advertises it). Grok's Auto stays listed
+        // and is disabled by the machine probe below.
+        const options = getLaunchablePermissionModesForFlavor(props.agent)
+        const autoUnavailable = props.autoPermissionModeSupported === false
+        const unavailableLabelKey = 'newSession.grokAutoUnavailable'
+        const unavailableDescKey = 'newSession.grokAutoUnavailableDesc'
         return (
             <div className="flex flex-col gap-1.5 px-3 py-3">
                 <label className="text-xs font-medium text-[var(--app-hint)]">
@@ -74,18 +82,17 @@ export function PermissionField(props: PermissionFieldProps) {
                     className="py-2 pl-3 text-sm rounded-lg border border-[var(--app-divider)] bg-[var(--app-bg)] text-[var(--app-text)] focus:outline-none focus:ring-2 focus:ring-[var(--app-link)] disabled:opacity-50"
                 >
                     {options.map((mode) => {
-                        const unavailable = mode === 'auto'
-                            && props.autoPermissionModeSupported === false
+                        const unavailable = mode === 'auto' && autoUnavailable
                         return (
                             <option key={mode} value={mode} disabled={unavailable}>
-                                {getPermissionModeLabel(mode)}{unavailable ? ` (${t('newSession.grokAutoUnavailable')})` : ''}
+                                {getPermissionModeLabel(mode)}{unavailable ? ` (${t(unavailableLabelKey)})` : ''}
                             </option>
                         )
                     })}
                 </SelectControl>
-                {props.autoPermissionModeSupported === false ? (
+                {autoUnavailable ? (
                     <span className="text-xs text-[var(--app-hint)]">
-                        {t('newSession.grokAutoUnavailableDesc')}
+                        {t(unavailableDescKey)}
                     </span>
                 ) : null}
             </div>

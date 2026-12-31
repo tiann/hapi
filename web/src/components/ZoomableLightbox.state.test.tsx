@@ -34,6 +34,12 @@ beforeEach(() => { vi.useFakeTimers() })
 afterEach(() => { cleanup(); vi.useRealTimers(); vi.restoreAllMocks() })
 
 describe('ZoomableLightbox view state', () => {
+    it('starts the content area below the toolbar', () => {
+        vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 400, 49))
+        render(viewer())
+        settleFit()
+        expect(content().parentElement!.style.top).toBe('49px')
+    })
     it.each([true, false])('preserves pan and zoom for equal dimensions on repeated parent renders (fitOnOpen=%s)', fitOnOpen => {
         const view = render(viewer({ fitOnOpen }))
         settleFit()
