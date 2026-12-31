@@ -3,8 +3,14 @@ import { isHeicImage } from '@hapi/protocol'
 
 type ImageErrorHandler = (event: SyntheticEvent<HTMLImageElement>) => void
 
+/** Matches the CLI limit for media shown in chat. */
+const MAX_HEIC_BYTES = 25 * 1024 * 1024
+
 async function decodeHeic(src: string): Promise<Blob | null> {
-    const bytes = await (await fetch(src)).arrayBuffer()
+    const response = await fetch(src)
+    // `blob:` responses report the size up front, so a huge file is never read into memory.
+    if (Number(response.headers.get('content-length')) > MAX_HEIC_BYTES) return null
+    const bytes = await response.arrayBuffer()
     if (!isHeicImage(new Uint8Array(bytes))) return null
     // The decoder is about 3 MB, so load it only when a HEIC image needs it.
     const { heicTo } = await import('heic-to/csp')
