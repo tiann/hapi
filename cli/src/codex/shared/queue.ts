@@ -10,7 +10,9 @@ export const SubmissionSchema = z.object({ id: z.string(), input: InputSchema, c
 const StateSchema = z.enum(['unknown', 'queued', 'consumed', 'canceled', 'rejected', 'released']);
 const EntrySchema = z.object({
     input: InputSchema, state: StateSchema, nativeId: z.string().optional(), batchId: z.string().optional(),
-    detachedSteer: z.boolean().optional()
+    detachedSteer: z.boolean().optional(),
+    /** Went into a turn another prompt started; kept so an acknowledgement sent again says so too. */
+    steered: z.boolean().optional()
 });
 const MemberSchema = z.object({ id: z.string(), input: InputSchema });
 const RemovalSchema = z.object({
@@ -102,6 +104,11 @@ export class SharedCodexQueue {
         this.entries = LedgerSchema.parse(raw); this.batches = {};
     }
 
+    private acknowledge(ids: string[], steered?: boolean): void {
+        if (steered) this.consumed(ids, true);
+        else this.consumed(ids);
+    }
+
     private save(): Promise<void> {
         const snapshot = JSON.stringify({ version: 2, entries: this.entries, batches: this.batches });
         this.writes = this.writes.catch(() => {}).then(async () => {
@@ -185,7 +192,7 @@ export class SharedCodexQueue {
     command(id: string, work: () => Promise<string | null>): Promise<string | null> {
         return this.serial(async () => {
             const existing = this.entries[id];
-            if (existing?.state === 'consumed') { this.consumed([id]); return null; }
+            if (existing?.state === 'consumed') { this.acknowledge([id], existing.steered); return null; }
             if (existing && !['rejected', 'canceled'].includes(existing.state)) {
                 this.uncertain([id]); throw new Error('Previous command outcome is unknown; not replaying');
             }
@@ -201,15 +208,17 @@ export class SharedCodexQueue {
 
     /** History may prove acceptance after execution replacement, before hub
      * redelivery. For a batch synthetic client ID, only an exact accepted
-     * content match may acknowledge that version's original members. */
+     * content match may acknowledge that version's original members.
+     * `turnPrompt` is the message that started the native turn this one is in. */
     async committed(id: string): Promise<void>;
-    async committed(id: string, actualContent: unknown): Promise<Array<{ id: string; input: QueueInput }> | undefined>;
-    async committed(id: string, actualContent?: unknown): Promise<Array<{ id: string; input: QueueInput }> | undefined | void> {
+    async committed(id: string, actualContent: unknown, turnPrompt?: string): Promise<Array<{ id: string; input: QueueInput }> | undefined>;
+    async committed(id: string, actualContent?: unknown, turnPrompt?: string): Promise<Array<{ id: string; input: QueueInput }> | undefined | void> {
         const batch = this.batches[id];
         if (!batch) {
             const entry = this.entries[id] ??= { state: 'consumed', input: [] };
             entry.state = 'consumed';
-            await this.save(); this.consumed([id]);
+            if (turnPrompt !== undefined && turnPrompt !== id) entry.steered = true;
+            await this.save(); this.acknowledge([id], entry.steered);
             return undefined;
         }
         const version = this.matchAccepted(batch, normalizeContent(actualContent));
@@ -222,6 +231,7 @@ export class SharedCodexQueue {
             if (affected.length) this.uncertain(affected);
             return [];
         }
+        const steered = turnPrompt !== undefined && !version.members.some(member => member.id === turnPrompt);
         for (const member of version.members) {
             const entry = this.entries[member.id];
             if (entry) {
@@ -231,6 +241,7 @@ export class SharedCodexQueue {
                     entry.input = member.input; this.mirror?.(member.id, member.input);
                 }
                 entry.state = 'consumed';
+                if (steered) entry.steered = true;
             }
         }
         this.withdrawRemovals(batch, version);
@@ -238,7 +249,7 @@ export class SharedCodexQueue {
         if (batch.versions[batch.current] === version && batch.state !== 'canceled') batch.state = 'consumed';
         await this.save();
         const ids = version.members.map(member => member.id);
-        if (ids.length) this.consumed(ids);
+        if (ids.length) this.acknowledge(ids, steered);
         return version.members.map(member => ({ id: member.id, input: member.input }));
     }
 
@@ -496,7 +507,7 @@ export class SharedCodexQueue {
     private async enqueueLegacy(id: string, input: QueueInput, resumeInterrupted: boolean): Promise<void> {
         const existing = this.entries[id];
         if (existing && !['rejected', 'canceled', 'released'].includes(existing.state)) {
-            if (existing.state === 'consumed') this.consumed([id]);
+            if (existing.state === 'consumed') this.acknowledge([id], existing.steered);
             else await this.reconcileLocked();
             return;
         }
@@ -526,7 +537,7 @@ export class SharedCodexQueue {
     private async enqueueBatched(id: string, input: QueueInput, resumeInterrupted: boolean, batchKey: string): Promise<void> {
         const existing = this.entries[id];
         if (existing && !['rejected', 'canceled', 'released'].includes(existing.state)) {
-            if (existing.state === 'consumed') this.consumed([id]);
+            if (existing.state === 'consumed') this.acknowledge([id], existing.steered);
             else await this.reconcileLocked();
             return;
         }
@@ -709,7 +720,7 @@ export class SharedCodexQueue {
             } else return { steered: false, error: 'Message not queued' };
             try {
                 await this.client.request('turn/steer', { threadId: this.threadId, expectedTurnId, input: entry.input, clientUserMessageId: id });
-                entry.state = 'consumed'; await this.save(); this.consumed([id], true); return { steered: true };
+                entry.state = 'consumed'; entry.steered = true; await this.save(); this.acknowledge([id], true); return { steered: true };
             } catch (error) {
                 if (this.state(id) === 'consumed') return { steered: true };
                 if (isIndeterminateError(error)) { this.uncertain([id]); return { steered: false, indeterminate: true }; }
@@ -775,7 +786,7 @@ export class SharedCodexQueue {
         entry.detachedSteer = true; await this.save();
         try {
             await this.client.request('turn/steer', { threadId: this.threadId, expectedTurnId, input, clientUserMessageId: id });
-            entry.state = 'consumed'; await this.save(); this.consumed([id], true); return { steered: true };
+            entry.state = 'consumed'; entry.steered = true; await this.save(); this.acknowledge([id], true); return { steered: true };
         } catch (error) {
             if (this.state(id) === 'consumed') return { steered: true };
             if (isIndeterminateError(error)) { batch.state = 'unknown'; this.uncertain([id]); await this.save(); return { steered: false, indeterminate: true }; }

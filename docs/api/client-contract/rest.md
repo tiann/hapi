@@ -76,7 +76,7 @@ Source: `hub/src/web/routes/sessions.ts`; request schemas in `shared/src/apiType
 
 | Method & path | Request | Response |
 |---|---|---|
-| `POST /api/sessions/:id/resume` | `{permissionMode?}` (`ResumeSessionRequestSchema`) | `{type: 'success', sessionId}` |
+| `POST /api/sessions/:id/resume` | `{permissionMode?}` (`ResumeSessionRequestSchema`) | `{type: 'success', sessionId}`. The body mode must be valid for the session (agy `auto` only when `metadata.agyAvailableModes` advertises it or it echoes the session's stored mode, else 400) and is resolved onto a launchable mode before the agent is launched (agy `auto` → `request-review`). |
 | `POST /api/sessions/:id/reopen` | `{}` | `{ok: true, sessionId, resumed: boolean, cursorSessionProtocol?}` (`ReopenSessionResponseSchema`); `422 {error, missing[]}` if metadata is incomplete |
 | `POST /api/sessions/:id/abort` | `{}` | `{ok: true}` (active sessions only) |
 | `POST /api/sessions/:id/archive` | `{}` | `{ok: true}` or `{ok: true, alreadyArchived: true}`; 409 for a plain inactive session; unconfirmed Runner cleanup returns 409 `archive-cleanup-unconfirmed` or 503 `archive-cleanup-unavailable` / `archive-cleanup-timeout` |
@@ -104,7 +104,7 @@ Source: `hub/src/web/routes/sessionReceipts.ts`; schemas `RegisterSessionReceipt
 |---|---|---|
 | `POST /api/sessions/:id/receipts` | `{parentSessionId, taskLocalId, kind: 'turn_end'}` — `:id` is the session that was messaged, `parentSessionId` the one its reply is posted into, `taskLocalId` the message the receipt answers | `201 {receipt}` (`{id, childSessionId, parentSessionId, taskLocalId, kind, state, createdAt, deliveredAt}`); 404 `task_not_found` when the message is not in the session's transcript; 404 `parent_not_found` when the parent is not a session of the caller's namespace; 429 `too_many_pending_receipts` |
 
-Idempotent per (session, parent, message): a second registration returns the first receipt. Both sessions have to belong to the caller's namespace. When the session's turn ends, the hub posts its latest reply into the parent as a message whose `localId` is `hapi-receipt:<receipt id>`.
+Idempotent per (session, parent, message): a second registration returns the first receipt. Both sessions have to belong to the caller's namespace. When the session's turn ends, the hub posts its reply into the parent as a message whose `localId` starts with `hapi-receipt:`. Receipts between the same two sessions that can be answered at the same time share one message.
 
 ### Portable conversation branches
 
@@ -113,7 +113,7 @@ Source: `hub/src/web/routes/sessions.ts`; schema `BranchConversationRequestSchem
 `POST /api/sessions/:id/branch` accepts `{requestId, messageLocalId? | messageId?, boundary?: 'before'|'after', agent: 'claude'|'codex', model?, workspace?: 'current'|'worktree', worktreeName?, instruction}`. Invalid options return `400`; a rejected launch returns `409 {error}`.
 
 - `requestId` is a UUID. Reusing it with identical options returns the same child, including after a hub restart; different options are rejected. Keep it when retrying a lost response.
-- The source may be active or inactive, but must be idle, have no queued input, and belong to the authenticated namespace. Its machine must be online for a new launch. Initial sources and targets are Claude Code and Codex.
+- The source may be active or inactive, but must be idle, have no queued input, and belong to the authenticated namespace. Its machine must be online for a new launch. Sources are Claude Code, Codex and Pi; targets remain Claude Code and Codex. An imported Pi source with an image inside the chosen prefix must branch from an earlier boundary.
 - `messageLocalId` (client local id) or `messageId` (hub message id; specify at most one) identifies an invoked user message. `before` excludes it; `after` includes it and subsequent output up to the next invoked user message. Omitting the id selects the idle tail.
 - A fresh target receives one queued user prompt containing allowlisted visible prose/tool observations and the required new `instruction`. Native session ids, reasoning, private system events and pending input are not copied. Attachments and references larger than 256 KiB are rejected rather than silently omitted/truncated.
 - Files are not rewound. `current` shares the source directory; `worktree` uses the existing runner worktree behavior at current Git HEAD and does not copy uncommitted changes.
@@ -147,12 +147,14 @@ candidate. `canceled` can instead mean withdrawal after a transport disconnect.
 
 | Method & path | Request | Response |
 |---|---|---|
-| `POST /api/sessions/:id/permissions/:requestId/approve` | `{mode?, allowTools?: string[], decision?, answers?}` | `{ok: true}` |
-| `POST /api/sessions/:id/permissions/:requestId/deny` | `{decision?}` | `{ok: true}` |
+| `POST /api/sessions/:id/permissions/:requestId/approve` | `{mode?, allowTools?: string[], decision?, answers?, instanceId?}` | `{ok: true, acknowledgement?}` |
+| `POST /api/sessions/:id/permissions/:requestId/deny` | `{decision?, instanceId?}` | `{ok: true, acknowledgement?}` |
 
 - `decision`: `'approved' | 'approved_for_session' | 'denied' | 'abort'`.
-- `mode`: optionally switch permission mode while approving; validated against the session flavor.
+- `mode`: optionally switch permission mode while approving; validated against the session flavor. agy `auto` is rejected here; switch to it with `permission-mode` below.
 - `answers` has **two formats**, matching the requesting tool: flat `Record<string, string[]>` (AskUserQuestion) or nested `Record<string, {answers: string[]}>` (request_user_input). Both routes 404 with `Request not found` if the id is not currently pending, and 409 `session_inactive` when the session is inactive.
+- `instanceId` is optional. For a Codex async question, send the issuance id from `session.agentState.requests[requestId].instanceId`. The response carries `acknowledgement: {requestId, instanceId}` only when the runner confirms that same issuance; without an acknowledgement, the answer was submitted but not confirmed as consumed.
+- A Codex async question also returns 404 when the runner reports the question no longer pending (runner reason `Permission request not found or already resolved`; older runners answer `Request already resolved or submitted`, which the hub maps to the same 404, surfaced as `Permission request is no longer active: <requestId>`), and 409 `{error, code: 'codex_question_reissued'}` when the issuance id is stale. A rejected reply returns 422: `Question already submitted or unavailable` for a duplicate submission still in flight or a closed question manager, `An answer is required` when the runner received no answer, and `The agent rejected the answer` for any other runner rejection. A successful HTTP response alone does not settle the question; wait for the transcript result.
 
 ### Session config — mode / model / effort (per flavor)
 
@@ -160,7 +162,7 @@ Source: `hub/src/web/routes/sessions.ts`; flavor gates in `shared/src/modes.ts` 
 
 | Method & path | Request | Applies to |
 |---|---|---|
-| `POST /api/sessions/:id/permission-mode` | `{mode: PermissionMode}` | All flavors except `dsh` (per-flavor allowed sets in `modes.ts`). For `pi`, `yolo` only skips the HAPI peer-tool confirmation. |
+| `POST /api/sessions/:id/permission-mode` | `{mode: PermissionMode}` | All flavors except `dsh` (per-flavor allowed sets in `modes.ts`). agy `auto` additionally requires an active session whose advertised modes (`metadata.agyAvailableModes`) include `auto`; otherwise 400 `Invalid permission mode for session flavor`. For `pi`, `yolo` only skips the HAPI peer-tool confirmation. |
 | `POST /api/sessions/:id/model` | `{model: string \| {provider, modelId} \| null, effort?: string \| null}` | Flavors with `supportsModelChange` (not `dsh`); remote-only for claude, codex, copilot, cursor, grok, kimi and opencode. Only claude and agy accept `effort` with a model change. |
 | `POST /api/sessions/:id/effort` | `{effort: string \| null}` | agy, claude, copilot, grok, kimi, pi (`supportsEffort`); remote-only for claude, copilot, grok and kimi |
 | `POST /api/sessions/:id/model-reasoning-effort` | `{modelReasoningEffort: string \| null}` | codex, opencode (remote-only) |

@@ -523,7 +523,7 @@ function createHapiMcpServer(
             flavorSupported: supportsPeerReply(task.flavor),
             // The MCP server outlives the tool call, so the watch runs detached.
             forward: async ({ peerSessionId, taskLocalId, callerSessionId }) => {
-                forwardPeerReply({ peerSessionId, taskLocalId, callerSessionId })
+                client.trackPeerReplyWait(forwardPeerReply({ peerSessionId, taskLocalId, callerSessionId }))
                     .catch((error) => logger.debug('[hapiMCP] peer reply forwarding failed:', error));
             },
             registerReceipt: registerSessionReceipt

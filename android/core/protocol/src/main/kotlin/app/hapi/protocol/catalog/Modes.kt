@@ -48,7 +48,7 @@ object PermissionModes {
     /** `AGY_PERMISSION_MODES`. */
     val AGY = listOf(
         PermissionMode.RequestReview, PermissionMode.AcceptEdits,
-        PermissionMode.Plan, PermissionMode.AlwaysProceed,
+        PermissionMode.Auto, PermissionMode.Plan, PermissionMode.AlwaysProceed,
     )
 
     /** `CLAUDE_PERMISSION_MODES`. */
@@ -106,6 +106,23 @@ object PermissionModes {
     /** `isPermissionModeAllowedForFlavor`. */
     fun isAllowedForFlavor(mode: PermissionMode, flavor: String?): Boolean =
         mode in forFlavor(flavor)
+
+    /**
+     * `isPermissionModeAvailableForSession` (`shared/src/modes.ts`): flavor
+     * catalogs are necessary but not sufficient for agy's `auto`, which some
+     * agy ACP builds/platforms do not advertise.
+     */
+    fun isAllowedForSession(mode: PermissionMode, flavor: String?, agyAvailableModes: List<String>?): Boolean {
+        if (!isAllowedForFlavor(mode, flavor)) return false
+        if (flavor == "agy" && mode == PermissionMode.Auto) {
+            return agyAvailableModes?.contains("auto") == true
+        }
+        return true
+    }
+
+    /** `getPermissionModesForSession` (`shared/src/modes.ts`). */
+    fun forSession(flavor: String?, agyAvailableModes: List<String>?): List<PermissionMode> =
+        forFlavor(flavor).filter { isAllowedForSession(it, flavor, agyAvailableModes) }
 }
 
 /** `CODEX_COLLABORATION_MODES` + labels. */

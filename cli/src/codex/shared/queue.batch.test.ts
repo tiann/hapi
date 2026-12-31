@@ -171,6 +171,16 @@ it('withdraws a canceled member once the surviving input is proven accepted', as
     expect(queue.state('original-B')).toBe('consumed');
 });
 
+it('acknowledges a batch as steered only when another message started its turn', async () => {
+    for (const [turnPrompt, args] of [['original-A', []], ['earlier', [true]]] as const) {
+        const { queue, native, consumed } = await fixture();
+        await queue.enqueue('original-A', text('MARKER-A'), false, 'same-mode');
+        await queue.enqueue('original-B', text('MARKER-B'), false, 'same-mode');
+        await queue.committed(native[0].clientUserMessageId, combined('MARKER-A', 'MARKER-B'), turnPrompt);
+        expect(consumed.mock.calls).toEqual([[['original-A', 'original-B'], ...args]]);
+    }
+});
+
 it('steers one member with its original id, leaves the sibling queued and pins the turn', async () => {
     const { queue, native, calls } = await fixture();
     await queue.enqueue('original-A', text('MARKER-A'), false, 'same-mode');

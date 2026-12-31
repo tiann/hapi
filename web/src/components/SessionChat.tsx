@@ -29,6 +29,8 @@ import { reconcileChatBlocks } from '@/chat/reconcile'
 import { buildConversationOutline } from '@/chat/outline'
 import { buildVisibleChatBlocks, isToolGroupBlock, type ToolGroupBlock, type VisibleChatBlock, visibleBlockRole } from '@/chat/toolGroups'
 import { filterConciseChatBlocks } from '@/chat/conciseView'
+import { getWorkingLabel } from '@/chat/workingLabel'
+import { useWorkingTurn } from '@/hooks/useWorkingTurn'
 import { getAssistantResponseGroups, hasUnambiguousResponseOwner, responseBlockKey, responseBlockIdentity, responseGroupIdentity } from '@/chat/responseGroups'
 import { useUnseenBlockCount } from '@/hooks/useUnseenBlockCount'
 import { useCodexExplorationCollapse } from '@/hooks/useCodexExplorationCollapse'
@@ -51,6 +53,7 @@ import type { PendingSchedule } from '@/components/AssistantChat/ScheduleTimePic
 import { resolvePendingSchedule } from '@/components/AssistantChat/ScheduleTimePicker'
 import { HappyThread } from '@/components/AssistantChat/HappyThread'
 import { QueuedMessagesBar } from '@/components/AssistantChat/QueuedMessagesBar'
+import { getCodexQuestionSubmission, isHiddenCodexQuestionSubmission, useCodexQuestionSubmission, type CodexQuestionSubmission } from '@/components/ToolCard/CodexQuestionSubmission'
 import { AsyncQuestionsPanel } from '@/components/AssistantChat/AsyncQuestionsPanel'
 import { isAsyncRequestUserInput } from '@/components/ToolCard/requestUserInput'
 import { getPendingRequestNavigationTarget } from '@/lib/pendingRequests'
@@ -668,13 +671,17 @@ type PendingRequestNavigation = {
     requestId: string
     version: number
     fromRoute: boolean
+    focusAnswer?: boolean
 }
 
 type PendingRequestTarget = {
     messageId: string
     version: number
     fromRoute: boolean
+    questionFocusId?: string
 }
+
+const emptyPendingRequestIds: ReadonlySet<string> = new Set()
 
 type SessionChatProps = {
     checkingSession?: boolean
@@ -740,8 +747,9 @@ type SessionChatProps = {
     initialTargetMessageQuery?: string
     searchRequestId?: number
     initialPendingRequestId?: string
+    focusInitialQuestion?: boolean
     onInitialPendingRequestConsumed?: () => void
-    onLoadMessageContext?: (messageId: string) => Promise<boolean>
+    onLoadMessageContext?: (messageId: string, options?: { isCurrent?: () => boolean }) => Promise<boolean>
     onInitialTargetConsumed?: () => void
     onSearchTargetDismissed?: () => void
     // Called when an `abort-restore` event arrives and the composer is not empty,
@@ -770,6 +778,15 @@ export function SessionChat(props: SessionChatProps) {
 }
 
 function SessionChatInner(props: SessionChatProps) {
+    const { submissions } = useCodexQuestionSubmission(props.session.id)
+    const pendingRequestReceipts = useMemo(() => {
+        const receipts = new Map<string, CodexQuestionSubmission['status']>()
+        for (const [id, request] of Object.entries(props.session.agentState?.requests ?? {})) {
+            const submission = getCodexQuestionSubmission(submissions, id, request.instanceId)
+            if (submission) receipts.set(id, submission.status)
+        }
+        return receipts
+    }, [props.session.agentState?.requests, submissions])
     const { haptic } = usePlatform()
     const { t } = useTranslation()
     const { codexExplorationCollapsed } = useCodexExplorationCollapse()
@@ -849,10 +866,14 @@ function SessionChatInner(props: SessionChatProps) {
     const pendingRequestSequenceRef = useRef(0)
     const [pendingRequestNavigation, setPendingRequestNavigation] = useState<PendingRequestNavigation | null>(() =>
         props.initialPendingRequestId
-            ? { requestId: props.initialPendingRequestId, version: 1, fromRoute: true }
+            ? { requestId: props.initialPendingRequestId, version: 1, fromRoute: true, focusAnswer: props.focusInitialQuestion }
             : null
     )
-    const [livePendingRequestId, setLivePendingRequestId] = useState<string | null>(props.initialPendingRequestId ?? null)
+    const [visitedInlineRequests, setVisitedInlineRequests] = useState(() => ({
+        sessionId: props.session.id, ids: emptyPendingRequestIds,
+    }))
+    const livePendingRequestIds = visitedInlineRequests.sessionId === props.session.id
+        ? visitedInlineRequests.ids : emptyPendingRequestIds
     const [pendingMessageTarget, setPendingMessageTarget] = useState<PendingRequestTarget | null>(null)
     const [pendingAsyncTarget, setPendingAsyncTarget] = useState<PendingRequestNavigation | null>(null)
     useEffect(() => {
@@ -865,14 +886,14 @@ function SessionChatInner(props: SessionChatProps) {
 
     useEffect(() => {
         if (!props.initialPendingRequestId) return
-        setLivePendingRequestId(props.initialPendingRequestId)
         pendingRequestSequenceRef.current += 1
         setPendingRequestNavigation({
             requestId: props.initialPendingRequestId,
             version: pendingRequestSequenceRef.current,
             fromRoute: true,
+            focusAnswer: props.focusInitialQuestion,
         })
-    }, [props.initialPendingRequestId])
+    }, [props.focusInitialQuestion, props.initialPendingRequestId])
 
     const consumePendingRequestNavigation = useCallback((fromRoute: boolean) => {
         setPendingRequestNavigation(null)
@@ -882,7 +903,6 @@ function SessionChatInner(props: SessionChatProps) {
     }, [props.onInitialPendingRequestConsumed])
 
     const locatePendingRequest = useCallback((requestId: string) => {
-        setLivePendingRequestId(requestId)
         pendingRequestSequenceRef.current += 1
         setPendingRequestNavigation({
             requestId,
@@ -919,10 +939,14 @@ function SessionChatInner(props: SessionChatProps) {
     useEffect(() => {
         if (!pendingRequestNavigation) return
         const request = props.session.agentState?.requests?.[pendingRequestNavigation.requestId]
-        if (!request) {
-            setLivePendingRequestId(null)
+        if (!request || isHiddenCodexQuestionSubmission(pendingRequestReceipts.get(pendingRequestNavigation.requestId))) {
+            if (!request && pendingRequestNavigation.focusAnswer && props.checkingSession) return
             consumePendingRequestNavigation(pendingRequestNavigation.fromRoute)
             return
+        }
+        if (pendingRequestNavigation.focusAnswer) {
+            setTerminalVisible(false)
+            setOutlineOpen(false)
         }
         const target = getPendingRequestNavigationTarget(
             pendingRequestNavigation.requestId,
@@ -935,17 +959,29 @@ function SessionChatInner(props: SessionChatProps) {
             return
         }
         setPendingAsyncTarget(null)
+        const requestId = pendingRequestNavigation.requestId
+        setVisitedInlineRequests(previous => {
+            const ids = previous.sessionId === props.session.id ? previous.ids : emptyPendingRequestIds
+            return ids.has(requestId) ? previous : { sessionId: props.session.id, ids: new Set([...ids, requestId]) }
+        })
         setPendingMessageTarget({
             messageId: target.messageId,
             version: pendingRequestNavigation.version,
             fromRoute: pendingRequestNavigation.fromRoute,
+            questionFocusId: pendingRequestNavigation.focusAnswer ? pendingRequestNavigation.requestId : undefined,
         })
-    }, [consumePendingRequestNavigation, pendingRequestNavigation, props.session.agentState?.requests])
+    }, [consumePendingRequestNavigation, pendingRequestReceipts, pendingRequestNavigation, props.checkingSession, props.session.agentState?.requests, props.session.id])
     useEffect(() => {
-        if (livePendingRequestId && !props.session.agentState?.requests?.[livePendingRequestId]) {
-            setLivePendingRequestId(null)
-        }
-    }, [livePendingRequestId, props.session.agentState?.requests])
+        if (props.checkingSession) return
+        const requests = props.session.agentState?.requests
+        setVisitedInlineRequests(previous => {
+            if (previous.sessionId !== props.session.id) return previous
+            const pending = [...previous.ids].filter(requestId =>
+                requests?.[requestId] && !isHiddenCodexQuestionSubmission(pendingRequestReceipts.get(requestId))
+            )
+            return pending.length === previous.ids.size ? previous : { ...previous, ids: new Set(pending) }
+        })
+    }, [pendingRequestReceipts, props.checkingSession, props.session.agentState?.requests, props.session.id])
     const [cursorSelectedBase, setCursorSelectedBase] = useState('auto')
     // Serialize Cursor setModel RPCs so drill-down default apply cannot finish
     // after a later explicit variant click and overwrite it.
@@ -1561,6 +1597,8 @@ function SessionChatInner(props: SessionChatProps) {
             ? resolveSessionCursorVariantSelectValue(props.session.model, cursorModelEffortOptions)
             : null
     ), [agentFlavor, cursorModelEffortOptions, props.session.model])
+    // Advertised by the running agy process; the next one starts without Auto.
+    const agyAvailableModes = props.session.active ? props.session.metadata?.agyAvailableModes : undefined
     const {
         abortSession,
         isAborting,
@@ -1576,7 +1614,8 @@ function SessionChatInner(props: SessionChatProps) {
         props.api,
         props.session.id,
         agentFlavor,
-        codexCollaborationModeSupported
+        codexCollaborationModeSupported,
+        agyAvailableModes
     )
 
     const handleAcknowledgeModelError = useCallback(async () => {
@@ -1820,13 +1859,41 @@ function SessionChatInner(props: SessionChatProps) {
     const reduced = useMemo(
         () => reduceChatBlocks(normalizedMessages, props.session.agentState, {
             goalStateMessages: normalizedGoalStateMessages,
-            pendingRequestTargetId: livePendingRequestId ?? undefined
+            pendingRequestTargetIds: livePendingRequestIds
         }),
-        [normalizedMessages, normalizedGoalStateMessages, props.session.agentState, livePendingRequestId]
+        [normalizedMessages, normalizedGoalStateMessages, props.session.agentState, livePendingRequestIds]
     )
     const reconciled = useMemo(
         () => reconcileChatBlocks(reduced.blocks, blocksByIdRef.current),
         [reduced.blocks]
+    )
+    const hubTurnStartedAt = props.session.activeTurnStartedAt ?? null
+    const workingTurn = useWorkingTurn(props.session.thinking, hubTurnStartedAt)
+    // A history window can end inside an older turn; only the hub's start tells it from this one.
+    const showsWorkingTurn = props.viewMode === 'tail' || hubTurnStartedAt !== null
+    // From the full list: the concise view hides the tool that is running.
+    const workingLabel = useMemo(
+        () => props.session.thinking
+            ? getWorkingLabel({
+                flavor: agentFlavor,
+                model: props.session.model ?? null,
+                blocks: showsWorkingTurn ? reconciled.blocks : [],
+                metadata: props.session.metadata,
+                hubStartedAt: hubTurnStartedAt,
+                startedAt: workingTurn.startedAt,
+                wordSeed: workingTurn.wordSeed
+            })
+            : null,
+        [
+            props.session.thinking,
+            props.session.model,
+            props.session.metadata,
+            hubTurnStartedAt,
+            showsWorkingTurn,
+            workingTurn,
+            agentFlavor,
+            reconciled.blocks
+        ]
     )
     const sessionStatus = useMemo(
         () => buildSessionStatusData({
@@ -1933,7 +2000,7 @@ function SessionChatInner(props: SessionChatProps) {
     }, [])
     const canBranchConversation = Boolean(props.session.metadata?.machineId)
         && (!props.session.active || !controlledByUser)
-        && ['claude', 'codex'].includes(props.session.metadata?.flavor ?? 'claude')
+        && ['claude', 'codex', 'pi'].includes(props.session.metadata?.flavor ?? 'claude')
     const isLatestCompletedBoundary = useCallback((messageId: string) => {
         return latestCompletedBoundaryId === messageId
     }, [latestCompletedBoundaryId])
@@ -1962,8 +2029,14 @@ function SessionChatInner(props: SessionChatProps) {
         } catch (e) {
             haptic.notification('error')
             console.error('Failed to set permission mode:', e)
+            addToast?.({
+                title: t('dialog.error.default'),
+                body: apiErrorMessage(e, t('dialog.error.default')),
+                sessionId: props.session.id,
+                url: `/sessions/${props.session.id}`
+            })
         }
-    }, [setPermissionMode, props.onRefresh, haptic])
+    }, [setPermissionMode, props.onRefresh, haptic, addToast, t, props.session.id])
 
     const handleCollaborationModeChange = useCallback(async (mode: CodexCollaborationMode) => {
         try {
@@ -2539,6 +2612,7 @@ function SessionChatInner(props: SessionChatProps) {
                         initialTargetMessageId={pendingMessageTarget?.messageId ?? props.initialTargetMessageId}
                         initialTargetMessageQuery={pendingMessageTarget ? undefined : props.initialTargetMessageQuery}
                         targetHighlightKind={pendingMessageTarget ? 'pending-request' : 'search'}
+                        targetQuestionFocusId={pendingMessageTarget?.questionFocusId}
                         searchRequestId={(props.searchRequestId ?? 0) + (pendingMessageTarget?.version ?? 0)}
                         onLoadMessageContext={props.onLoadMessageContext}
                         onInitialTargetConsumed={pendingMessageTarget
@@ -2582,6 +2656,7 @@ function SessionChatInner(props: SessionChatProps) {
                                 onRefresh={props.onRefresh}
                                 targetRequestId={pendingAsyncTarget?.requestId}
                                 targetVersion={pendingAsyncTarget?.version}
+                                focusAnswer={pendingAsyncTarget?.focusAnswer}
                                 onTargetConsumed={consumeAsyncPendingRequestTarget}
                             />
                             {/*
@@ -2639,6 +2714,7 @@ function SessionChatInner(props: SessionChatProps) {
                         onSchedule={updatePendingSchedule}
                         onClearSchedule={() => updatePendingSchedule(null)}
                         permissionMode={props.session.permissionMode}
+                        agyAvailableModes={agyAvailableModes}
                         collaborationMode={codexCollaborationModeSupported ? props.session.collaborationMode : undefined}
                         copilotAgentMode={agentFlavor === 'copilot' ? props.session.copilotAgentMode : undefined}
                         model={agentFlavor === 'agy' ? agyCurrentModel : props.session.model}
@@ -2713,7 +2789,10 @@ function SessionChatInner(props: SessionChatProps) {
                         onVoiceSessionResolved={props.onVoiceSessionResolved}
                         onResumeStoredDraft={() => handleSend('', undefined, null)}
                         thinking={props.session.thinking}
+                        workingLabel={workingLabel}
+                        activeTurnStartedAt={workingTurn.startedAt}
                         agentState={props.session.agentState}
+                        pendingRequestReceipts={pendingRequestReceipts}
                         onPendingRequestClick={locatePendingRequest}
                         backgroundTaskCount={props.session.backgroundTaskCount}
                         contextSize={reduced.latestUsage?.contextSize}

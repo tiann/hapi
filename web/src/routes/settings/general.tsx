@@ -2,14 +2,15 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useState } from 'react'
 import {
     CREATABLE_AGENT_FLAVORS,
-    getPermissionModesForFlavor,
+    getLaunchablePermissionModesForFlavor,
     getPermissionModeLabel,
     type AgentFlavor,
     type PermissionMode
 } from '@hapi/protocol'
 import type { UpdateHubSettingsRequest } from '@hapi/protocol/apiTypes'
 import type { PeerSpawnDefaults } from '@hapi/protocol/peerSpawnDefaults'
-import { useTranslation, type Locale } from '@/lib/use-translation'
+import { useTranslation } from '@/lib/use-translation'
+import { localeOptions } from '@/lib/locale-options'
 import { useAppContext } from '@/lib/app-context'
 import { CompanionPairing } from '@/components/settings/CompanionPairing'
 import { PasskeySettings } from '@/components/settings/PasskeySettings'
@@ -18,13 +19,6 @@ import { PushNotificationsControl } from '@/components/settings/PushNotification
 import { SettingsChoiceGroup, SettingsPageContent, SettingsSection, SettingsSwitch } from '@/components/settings/SettingsPrimitives'
 import { useFeatures, usePatchFeatures } from '@/hooks/queries/useFeatures'
 import { queryKeys } from '@/lib/query-keys'
-
-const locales: ReadonlyArray<{ value: Locale; label: string }> = [
-    { value: 'en', label: 'English' },
-    { value: 'zh-CN', label: '简体中文' },
-    { value: 'ru', label: 'Русский' },
-    { value: 'ja', label: '日本語' },
-]
 
 function getNamespace(token: string | null): string | null {
     if (!token) return null
@@ -75,8 +69,10 @@ export default function SettingsGeneralPage() {
 
     const peerDefaults = hubSettingsQuery.data?.peerSpawnDefaults
     const agentOptions = CREATABLE_AGENT_FLAVORS.map((value) => ({ value, label: value }))
+    // A saved default is a launch default: offer the launch catalog only, so
+    // session-only modes (agy auto) are not selectable here.
     // Pi never takes the hub default: its yolo is chosen per session.
-    const permissionModes = peerDefaults?.agent === 'pi' ? [] : getPermissionModesForFlavor(peerDefaults?.agent)
+    const permissionModes = peerDefaults?.agent === 'pi' ? [] : getLaunchablePermissionModesForFlavor(peerDefaults?.agent)
     const permissionOptions = permissionModes.map((mode) => ({
         value: mode,
         label: getPermissionModeLabel(mode)
@@ -90,7 +86,7 @@ export default function SettingsGeneralPage() {
     return (
         <SettingsPageContent description={t('settings.general.description')}>
             <SettingsSection title={t('settings.language.label')}>
-                <SettingsChoiceGroup hideLabel label={t('settings.language.label')} value={locale} options={locales} onChange={setLocale} />
+                <SettingsChoiceGroup hideLabel label={t('settings.language.label')} value={locale} options={localeOptions} onChange={setLocale} />
             </SettingsSection>
             <SettingsSection title={t('settings.notifications.title')}>
                 <PushNotificationsControl />

@@ -632,6 +632,39 @@ describe('MessageService message pagination', () => {
         expect(response.page.epoch).toBe(1)
         expect(response.messages.map((message) => message.id)).toEqual([first.id])
     })
+
+    it('names the epoch since which rows were only added', () => {
+        const store = makeStore()
+        const session = makeSession(store, 'page-late-rows')
+        const service = makeService(store)
+        const add = (text: string, at: number) => store.messages.addMessage(session.id, text, undefined, null, at)
+        add('first', 1_000)
+        const second = add('second', 2_000)
+        add('fourth', 4_000)
+        const getPages = () => [
+            service.getMessagesPage(session.id, { limit: 10 }),
+            service.getMessagesPage(session.id, { limit: 10, before: { at: 2_000, seq: second.seq } }),
+            service.getMessagesPage(session.id, { limit: 10, after: { at: 2_000, seq: second.seq } }),
+            service.getMessagesPage(session.id, { limit: 10, after: { at: 5_000, seq: 5 } })
+        ].map(({ page }) => [page.direction, page.epoch, page.rewriteEpoch])
+
+        expect(getPages()).toEqual([
+            ['latest', 0, undefined], ['before', 0, undefined], ['after', 0, undefined], ['after', 0, undefined]
+        ])
+
+        add('third', 3_000)
+        add('third again', 3_000)
+        expect(getPages()).toEqual([['latest', 2, 0], ['before', 2, 0], ['after', 2, 0], ['after', 2, 0]])
+
+        const queued = store.messages.addMessage(session.id, 'queued', 'local-queued')
+        store.messages.cancelQueuedMessage(session.id, queued.id)
+        expect(getPages()).toEqual([
+            ['latest', 3, undefined], ['before', 3, undefined], ['after', 3, undefined], ['after', 3, undefined]
+        ])
+
+        add('third once more', 3_000)
+        expect(getPages()).toEqual([['latest', 4, 3], ['before', 4, 3], ['after', 4, 3], ['after', 4, 3]])
+    })
 })
 
 describe('MessageService.getQueuedState', () => {
@@ -719,6 +752,49 @@ describe('MessageService.cancelQueuedMessage race scenarios', () => {
     })
 
     describe('Race-A: CLI ack removed:true → DELETE + status=cancelled', () => {
+        it('does not report cancellation if consumption was recorded while waiting for the CLI', async () => {
+            const store = makeStore()
+            const session = makeSession(store, 'consumed-during-cancel')
+            const msg = store.messages.addMessage(session.id, {
+                role: 'user', content: { type: 'text', text: 'synthetic' }
+            }, 'local-consumed', Date.now() - 1000)
+            const publisher = makePublisher()
+            const invokedAt = Date.now()
+            const io = makeIo(callback => {
+                store.messages.markMessagesInvoked(session.id, ['local-consumed'], invokedAt)
+                callback(null, [{ removed: true }])
+            })
+            const service = new MessageService(store, io, publisher as any)
+            service.releaseMatureScheduledMessages(invokedAt)
+            expect(publisher.events).toContainEqual({ type: 'scheduled-matured', sessionId: session.id })
+            const result = await service.cancelQueuedMessage(session.id, msg.id)
+            expect(result).toMatchObject({ status: 'invoked', message: { id: msg.id, invokedAt } })
+            expect(publisher.events.some(event => event.type === 'message-cancelled')).toBe(false)
+
+            // Local IDs are scoped to a session; the previous maturity marker must be cleared.
+            const other = makeSession(store, 'reuse-consumed-id')
+            store.messages.addMessage(other.id, {
+                role: 'user', content: { type: 'text', text: 'next' }
+            }, 'local-consumed', invokedAt - 1000)
+            service.releaseMatureScheduledMessages(invokedAt)
+            expect(publisher.events).toContainEqual({ type: 'scheduled-matured', sessionId: other.id })
+        })
+        it('does not mistake a different local ID for the removed server row', async () => {
+            const store = makeStore()
+            const session = makeSession(store, 'cancel-missing-row')
+            const content = { role: 'user', content: { type: 'text', text: 'synthetic' } }
+            const msg = store.messages.addMessage(session.id, content, 'local-first')
+            const publisher = makePublisher()
+            const io = makeIo(callback => {
+                store.messages.deleteQueuedMessageById(session.id, msg.id)
+                store.messages.addMessage(session.id, content, msg.id)
+                store.messages.markMessagesInvoked(session.id, [msg.id], Date.now())
+                callback(null, [{ removed: true }])
+            })
+            const service = new MessageService(store, io, publisher as any)
+            expect(await service.cancelQueuedMessage(session.id, 'local-first')).toEqual({ status: 'cancelled', localId: null })
+            expect(publisher.events.some(event => event.type === 'message-cancelled')).toBe(false)
+        })
         it('returns cancelled and emits message-cancelled SSE after CLI confirms removal', async () => {
             const store = makeStore()
             const session = makeSession(store, 'race-a')

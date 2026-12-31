@@ -5,6 +5,7 @@ import { MessageQueue2 } from '@/utils/MessageQueue2';
 import { hashObject } from '@/utils/deterministicJson';
 import { registerKillSessionHandler } from '@/claude/registerKillSessionHandler';
 import type { AgentState } from '@/api/types';
+import { AGY_AUTO_NOT_OFFERED_MESSAGE } from './session';
 import type { AgyMode, PermissionMode } from './types';
 import { bootstrapExistingSession, bootstrapSession } from '@/agent/sessionFactory';
 import { registerLocalHandoffHandler } from '@/agent/localHandoff';
@@ -148,6 +149,9 @@ export async function runAgy(opts: {
                     selection = normalizeAgyModelSelection(model, effort, models.availableModels ?? []);
                 }
                 if (config.permissionMode !== undefined) {
+                    if (config.permissionMode === 'auto' && !sessionWrapperRef.current?.getAdvertisedAgyModes()?.includes('auto')) {
+                        throw new Error(AGY_AUTO_NOT_OFFERED_MESSAGE);
+                    }
                     currentPermissionMode = config.permissionMode;
                 }
                 if (selection) {
@@ -172,6 +176,12 @@ export async function runAgy(opts: {
                 ...agyImageAttachmentsFor(message.content.attachments)
             };
             if (parseAgySwarmBoardCommand(formattedText)) {
+                messageQueue.pushIsolated(formattedText, mode, localId);
+                return;
+            }
+            // agy compacts only when `/compact` is the whole prompt. Joined with
+            // other queued messages it is plain text.
+            if (formattedText.trim() === '/compact' && (message.content.attachments?.length ?? 0) === 0) {
                 messageQueue.pushIsolated(formattedText, mode, localId);
                 return;
             }

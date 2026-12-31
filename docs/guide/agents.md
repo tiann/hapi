@@ -24,9 +24,11 @@ agent's integration; their supported syntax varies by agent.
 | Kimi | `hapi kimi` | ACP (`kimi acp`) | ✓ | ✓ | `default` `read-only` `safe-yolo` `yolo` | ✓ |
 | OpenCode | `hapi opencode` | ACP (`opencode acp`) | ✓ | ✓ | `default` `plan` `yolo` | ✓ |
 | DeepSeek Harness | `hapi dsh` | ACP (`dsh --profile acp` or configured server) | — | ✓ | Managed by DSH ACP composition | ✓* |
-| Antigravity (agy) | `hapi agy` | ACP (`agy acp`, agy 1.5.0+); persistent stream-json for older agy | — | ✓ | `request-review` `acceptEdits` `plan` `always-proceed` | ✓ |
+| Antigravity (agy) | `hapi agy` | ACP (`agy acp`, agy 1.5.0+); persistent stream-json for older agy | — | ✓ | `request-review` `acceptEdits` `auto`* `plan` `always-proceed` | ✓ |
 | Pi | `hapi pi` | `pi --mode rpc` (JSON-line RPC over stdio) | — | ✓ | `default` `yolo` (core tools always run; `yolo` skips the HAPI peer-tool confirmation) | ✓ |
 | Gemini CLI | — | **Removed** — Google sunset the consumer Gemini CLI (2026-06-18) | — | — | — | — |
+
+\* agy advertises `auto` per session over ACP (agy 1.5.4+, some platforms), so HAPI offers it only for sessions whose advertised modes include it; it is never a launch mode — create forms don't offer it and `--permission-mode auto` / spawn bodies reject it.
 
 Gemini is no longer launchable: `hapi gemini` is kept as a tombstone command that prints a clear error, and existing Gemini sessions remain viewable in the web UI but cannot be resumed.
 
@@ -45,10 +47,10 @@ Steer, effort and history controls apply to sessions under remote control. The w
 | OpenCode | ✓ | ✓ (reasoning effort) | Probed (OpenCode v2) | — | ✓ |
 | DeepSeek Harness | — | — | — | — | — |
 | Antigravity | ✓ (ACP sessions) | ✓ | — | — | — |
-| Pi | ✓ | ✓ | Probed | — | ✓ |
+| Pi | ✓ | ✓ | Probed | ✓ | ✓ |
 
 - **Steer** delivers a queued message into the running turn instead of waiting for it to end. See [Composer](./composer.md).
-- **Fork / rewind** use the agent's native history; **Branch** starts a new Claude Code or Codex session from a Claude Code or Codex conversation's visible history, optionally switching agents. See [Conversation history](./conversation-history.md).
+- **Fork / rewind** use the agent's native history; **Branch** starts a new Claude Code or Codex session from a Claude Code, Codex or Pi conversation's visible history, optionally switching agents. See [Conversation history](./conversation-history.md).
 - **Import local history** brings sessions started outside HAPI into the session list. See [Import local sessions](./import-local-sessions.md).
 
 Source: `STEERING_SUPPORTED_FLAVORS` in `shared/src/modes.ts`, `shared/src/flavors.ts`, and the per-agent history capabilities in `shared/src/conversationHistory.ts`.
@@ -269,6 +271,8 @@ Tracking issue: [tiann/hapi#784](https://github.com/tiann/hapi/issues/784).
 
 HAPI can run the official Grok Build CLI locally and control the same coding session remotely from the Web/PWA.
 
+New sessions prefer unified Grok Build 2.x. If it replaced Cursor in place and is only reachable as `agent` or `cursor-agent`, HAPI uses that command and reopens the session with it. Existing sessions, including `hapi grok --resume <id>`, keep using `grok`.
+
 ### Install
 
 Install Grok Build using the official installer:
@@ -421,7 +425,7 @@ the prompt is loaded by DSH through its own `skill` tool and catalog.
 
 ## Other agents
 
-- **Claude Code** (`hapi claude`) — local sessions wrap the native TUI; remote sessions run the `claude` CLI with stream-json input/output. In remote sessions you can **Steer** a queued message into the running turn (Claude folds it in at the next tool boundary) and change the effort level without restarting Claude. [Claude Code docs](https://docs.anthropic.com/en/docs/claude-code)
+- **Claude Code** (`hapi claude`) — local sessions wrap the native TUI; remote sessions run the `claude` CLI with stream-json input/output. In remote sessions you can **Steer** a queued message into the running turn (Claude folds it in at the next tool boundary) and change the effort level without restarting Claude. A status line set by a Claude Code plugin is shown above the message box, where web addresses and `[label](https://…)` in it open as links. [Claude Code docs](https://docs.anthropic.com/en/docs/claude-code)
 - **Codex** (`hapi codex`) — OpenAI's Codex CLI, with terminal/Web control and a dedicated `plan` mode. See [Codex shared sessions](./codex-shared-sessions.md) for resume, terminal-exit behavior, and launch options. [openai/codex](https://github.com/openai/codex)
 
   The composer remembers and toggles **fast mode** (Codex's fast service tier) for remote sessions. Remote sessions also load the MCP servers configured in your Codex config alongside HAPI's own tools. To use a custom model catalog, set `HAPI_CODEX_MODEL_CATALOG_JSON` to an absolute path (or `~/…`); HAPI passes it to Codex as `model_catalog_json` unless you already pass that setting with `-c`.
@@ -464,7 +468,14 @@ the prompt is loaded by DSH through its own `skill` tool and catalog.
   agy's `plan` mode, which writes a plan instead of running commands or
   edits. `always-proceed` approves every request automatically, including
   one a PreToolUse hook marks `force_ask` (agy does not tell HAPI a request
-  came from a hook). On ACP, mode changes apply to the next message without
+  came from a hook). `auto` is agy's `auto` mode; agy 1.5.4+ advertises it
+  over ACP only on some platforms, so HAPI offers it for a session only when
+  that session's ACP `availableModes` include `auto` (the CLI publishes them
+  in the session metadata), and the legacy stream-json driver rejects it
+  instead of downgrading it to `--dangerously-skip-permissions`. HAPI turns
+  Auto on for each prompt and off as soon as agy has answered it, so work agy
+  starts by itself after that runs in Request Review. On ACP, mode
+  changes apply to the next message without
   restarting agy. Conversation titles come from agy when available; otherwise
   HAPI uses a cleaned first-prompt preview. On ACP each response's
   details show the turn's token usage.

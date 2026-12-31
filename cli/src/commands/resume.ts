@@ -269,6 +269,16 @@ async function dispatchLocalResume(target: LocalResumeTarget): Promise<void> {
     await RESUME_FLAVORS[target.flavor].launch(target, target.permissionMode)
 }
 
+function showHelp(): void {
+    console.log(`
+${chalk.bold('hapi resume')} - Choose or resume an existing HAPI session
+
+${chalk.bold('Usage:')}
+  hapi resume                Choose from this machine's sessions
+  hapi resume <session-id>   Resume a specific session
+`)
+}
+
 async function resolveSessionId(api: ApiClient, machineId: string, args: string[]): Promise<string> {
     const explicit = args[0]
     if (explicit) {
@@ -328,7 +338,16 @@ export const resumeCommand: CommandDefinition = {
     name: 'resume',
     requiresRuntimeAssets: true,
     run: async ({ commandArgs }) => {
+        if (commandArgs.includes('--help') || commandArgs.includes('-h')) {
+            showHelp()
+            return
+        }
         try {
+            // A flag is never a session id; sending it to the hub only yields a 404.
+            const flag = commandArgs.find((arg) => arg.startsWith('-'))
+            if (flag) {
+                throw new Error(`Unexpected flag: ${flag}. Run: hapi resume --help`)
+            }
             await initializeToken()
             await maybeAutoStartServer()
             const { machineId } = await authAndSetupMachineIfNeeded()

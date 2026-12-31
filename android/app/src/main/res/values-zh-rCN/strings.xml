@@ -842,6 +842,17 @@
     <string name="chat_translated_label">已翻译</string>
     <string name="chat_translated_show_sent">查看发送给 Agent 的英文</string>
     <string name="chat_translated_show_original">查看原文</string>
+    <string name="chat_receipt_label">%1$s 的回复</string>
+    <plurals name="chat_receipt_covers">
+        <item quantity="other">回复了 %1$d 条消息</item>
+    </plurals>
+    <string name="chat_receipt_earlier">更早的回复（%1$d）</string>
+    <string name="chat_receipt_no_reply">有一条消息没有收到回复。</string>
+    <string name="chat_receipt_canceled">有一条消息在执行前被取消。</string>
+    <string name="chat_receipt_died">会话未完成就结束了（%1$s）。</string>
+    <string name="chat_receipt_truncated">回复过长，其余部分未引用。</string>
+    <string name="chat_receipt_show_more">展开</string>
+    <string name="chat_receipt_show_less">收起</string>
     <string name="chat_full_message">完整消息</string>
     <string name="chat_previous_part">上一段</string>
     <string name="chat_next_part">下一段</string>

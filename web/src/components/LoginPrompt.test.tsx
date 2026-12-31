@@ -111,6 +111,17 @@ describe('LoginPrompt redirected hub requests', () => {
         fireEvent.click(screen.getByRole('button', { name: label }))
     }
 
+    it('offers Ukrainian before sign-in and updates the form language', () => {
+        renderPrompt({ error: AUTH_PROXY_REDIRECT_MESSAGE })
+
+        fireEvent.click(screen.getByRole('button', { name: 'Language' }))
+        fireEvent.click(screen.getByRole('option', { name: 'Українська' }))
+
+        expect(window.localStorage.setItem).toHaveBeenCalledWith('hapi-lang', 'uk')
+        expect(screen.getByRole('button', { name: 'Увійти' })).toBeInTheDocument()
+        expect(screen.getByRole('button', { name: `Відкрити ${window.location.host}` })).toBeInTheDocument()
+    })
+
     it('shows the redirect notice and an open-hub button instead of "Failed to fetch"', async () => {
         mockRedirectedFetch()
         renderPrompt()

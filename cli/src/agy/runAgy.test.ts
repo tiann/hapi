@@ -44,7 +44,7 @@ const catalog = [
 
 function getConfigHandler() {
     return mocks.registerHandler.mock.calls.find(([method]) => method === RPC_METHODS.SetSessionConfig)![1] as
-        (config: { model?: string | null; effort?: string | null }) => Promise<unknown>
+        (config: { model?: string | null; effort?: string | null; permissionMode?: string }) => Promise<unknown>
 }
 
 describe('runAgy model and effort config', () => {
@@ -168,6 +168,70 @@ describe('runAgy model and effort config', () => {
         expect(mocks.loop).toHaveBeenCalledWith(expect.objectContaining({ permissionMode: 'plan' }))
     })
 
+    it('refuses selecting auto without a live advertising backend', async () => {
+        const instance = {
+            setPermissionMode: vi.fn(), setModel: vi.fn(), setEffort: vi.fn(), pushKeepAlive: vi.fn(),
+            getAdvertisedAgyModes: vi.fn(() => null),
+        }
+        mocks.loop.mockImplementation(async ({ messageQueue, onSessionReady }: {
+            messageQueue: MessageQueue2<AgyMode>
+            onSessionReady: (session: typeof instance) => void
+        }) => {
+            onSessionReady(instance)
+            await expect(getConfigHandler()({ permissionMode: 'auto' })).rejects.toThrow(
+                'Auto mode is not available in this Antigravity session. Choose another permission mode.'
+            )
+            expect(instance.setPermissionMode).not.toHaveBeenCalledWith('auto')
+            mocks.onUserMessage.mock.calls[0]![0]({ content: { text: 'go' } }, 'first')
+            expect((await messageQueue.waitForMessagesAndGetAsString())?.mode)
+                .toMatchObject({ permissionMode: 'request-review' })
+        })
+        await runAgy({ workingDirectory: '/tmp' })
+    })
+
+    it('accepts auto only when the running agy session advertises it', async () => {
+        const instance = {
+            setPermissionMode: vi.fn(), setModel: vi.fn(), setEffort: vi.fn(), pushKeepAlive: vi.fn(),
+            getAdvertisedAgyModes: vi.fn(() => ['default', 'auto']),
+        }
+        mocks.loop.mockImplementation(async ({ messageQueue, onSessionReady }: {
+            messageQueue: MessageQueue2<AgyMode>
+            onSessionReady: (session: typeof instance) => void
+        }) => {
+            onSessionReady(instance)
+            await expect(getConfigHandler()({ permissionMode: 'auto' })).resolves.toEqual({
+                applied: { permissionMode: 'auto' },
+            })
+            expect(instance.setPermissionMode).toHaveBeenCalledWith('auto')
+            mocks.onUserMessage.mock.calls[0]![0]({ content: { text: 'go' } }, 'first')
+            expect((await messageQueue.waitForMessagesAndGetAsString())?.mode)
+                .toMatchObject({ permissionMode: 'auto' })
+        })
+        await runAgy({ workingDirectory: '/tmp' })
+    })
+
+    it('stores a non-auto mode selection without writing to agy and uses it for the next prompt', async () => {
+        const instance = {
+            setPermissionMode: vi.fn(), setModel: vi.fn(), setEffort: vi.fn(), pushKeepAlive: vi.fn(),
+            getAdvertisedAgyModes: vi.fn(() => ['default', 'auto']),
+        }
+        mocks.loop.mockImplementation(async ({ messageQueue, onSessionReady }: {
+            messageQueue: MessageQueue2<AgyMode>
+            onSessionReady: (session: typeof instance) => void
+        }) => {
+            onSessionReady(instance)
+            await expect(getConfigHandler()({ permissionMode: 'acceptEdits' })).resolves.toEqual({
+                applied: { permissionMode: 'acceptEdits' },
+            })
+            expect(instance.setPermissionMode).toHaveBeenCalledWith('acceptEdits')
+            expect((instance as Record<string, unknown>).applyPermissionMode).toBeUndefined()
+            mocks.onUserMessage.mock.calls[0]![0]({ content: { text: 'go' } }, 'first')
+            expect((await messageQueue.waitForMessagesAndGetAsString())?.mode)
+                .toMatchObject({ permissionMode: 'acceptEdits' })
+        })
+        await runAgy({ workingDirectory: '/tmp' })
+    })
+
     it('cleans up a bootstrapped session if catalog initialization rejects', async () => {
         mocks.listModels.mockRejectedValueOnce(new Error('catalog unavailable'))
         await runAgy({ model: 'gemini-4-argon-medium', workingDirectory: '/tmp' })
@@ -234,6 +298,64 @@ describe('runAgy model and effort config', () => {
             const swarmTaskBatch = await messageQueue.waitForMessagesAndGetAsString()
             expect(swarmTaskBatch?.message).toBe('/swarm refactor parser')
             expect(swarmTaskBatch?.isolate).toBe(false)
+        })
+        await runAgy({ model: 'gemini-4-argon-medium', workingDirectory: '/tmp' })
+    })
+
+    it('delivers a bare /compact as its own isolated prompt between queued messages', async () => {
+        mocks.loop.mockImplementation(async ({ messageQueue }: { messageQueue: MessageQueue2<AgyMode> }) => {
+            const send = mocks.onUserMessage.mock.calls[0]![0]
+            send({ content: { text: 'first prompt' } }, 'm1')
+            send({ content: { text: '/compact' } }, 'm2')
+            send({ content: { text: 'later prompt' } }, 'm3')
+            send({ content: { text: '  /compact  ' } }, 'm4')
+
+            const first = await messageQueue.waitForMessagesAndGetAsString()
+            expect(first?.message).toBe('first prompt')
+            expect(first?.isolate).toBe(false)
+
+            const compact = await messageQueue.waitForMessagesAndGetAsString()
+            expect(compact?.message).toBe('/compact')
+            expect(compact?.isolate).toBe(true)
+
+            const later = await messageQueue.waitForMessagesAndGetAsString()
+            expect(later?.message).toBe('later prompt')
+            expect(later?.isolate).toBe(false)
+
+            const trimmed = await messageQueue.waitForMessagesAndGetAsString()
+            expect(trimmed?.message).toBe('  /compact  ')
+            expect(trimmed?.isolate).toBe(true)
+        })
+        await runAgy({ model: 'gemini-4-argon-medium', workingDirectory: '/tmp' })
+    })
+
+    it('keeps /compact with arguments, prose, or attachments an ordinary message', async () => {
+        mocks.loop.mockImplementation(async ({ messageQueue }: { messageQueue: MessageQueue2<AgyMode> }) => {
+            const send = mocks.onUserMessage.mock.calls[0]![0]
+            send({ content: { text: '/compact the notes' } }, 'm1')
+            expect(await messageQueue.waitForMessagesAndGetAsString()).toMatchObject({
+                message: '/compact the notes',
+                isolate: false,
+            })
+
+            send({ content: { text: 'explain /compact' } }, 'm2')
+            expect(await messageQueue.waitForMessagesAndGetAsString()).toMatchObject({
+                message: 'explain /compact',
+                isolate: false,
+            })
+
+            send({
+                content: {
+                    text: '/compact',
+                    attachments: [
+                        { id: '1', filename: 'notes.txt', mimeType: 'text/plain', size: 8, path: '/uploads/notes.txt' }
+                    ]
+                }
+            }, 'm3')
+            expect(await messageQueue.waitForMessagesAndGetAsString()).toMatchObject({
+                message: '@/uploads/notes.txt\n\n/compact',
+                isolate: false,
+            })
         })
         await runAgy({ model: 'gemini-4-argon-medium', workingDirectory: '/tmp' })
     })

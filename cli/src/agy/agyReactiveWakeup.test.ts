@@ -21,6 +21,7 @@ import {
     extractAgyBackgroundCommandRecords,
     extractKilledBackgroundTasks,
     inspectAgyReactiveSteps,
+    isAgyTurnDoneInTranscript,
     inspectSyntheticBackgroundCommandMatch,
     matchAgyBackgroundTaskId,
     matchesBackgroundTaskId,
@@ -132,6 +133,11 @@ class WakeupTestBackend {
     getSessionModelsMetadata() {
         return { availableModels: [], currentModelId: this.currentModelId };
     }
+    /** Empty: the launcher refuses an Auto turn unless the test advertises it. */
+    availableModes: string[] = [];
+    getSessionModesMetadata() {
+        return { availableModes: this.availableModes };
+    }
     async setMode(_sessionId: string, modeId: string): Promise<void> {
         this.setModeCalls.push(modeId);
     }
@@ -145,11 +151,17 @@ class WakeupTestBackend {
         _sessionId: string,
         content: PromptContent[],
         onUpdate: (message: AgentMessage) => void,
-        timing?: { onSent?: () => void; onAnswered?: () => void }
-    ): Promise<void> {
+        options?: {
+            shouldSend?: () => boolean
+            beforeHandlerSwap?: () => Promise<void>
+            timing?: { onSent?: () => void; onAnswered?: () => void }
+        }
+    ): Promise<boolean> {
+        await options?.beforeHandlerSwap?.();
+        if (options?.shouldSend && !options.shouldSend()) return false;
         this.prompts.push(content);
         this.promptInFlight = true;
-        timing?.onSent?.();
+        options?.timing?.onSent?.();
         try {
             const script = this.promptScripts.shift();
             if (script) {
@@ -160,8 +172,9 @@ class WakeupTestBackend {
             }
         } finally {
             this.promptInFlight = false;
-            timing?.onAnswered?.();
+            options?.timing?.onAnswered?.();
         }
+        return true;
     }
     async cancelPrompt(sessionId: string): Promise<void> {
         this.cancelCalls.push(sessionId);
@@ -250,6 +263,56 @@ describe('agyReactiveWakeup pure helpers', () => {
             Overwrite: false,
             Plain: 'raw-string'
         });
+    });
+
+    it('treats a turn as finished only when its DONE reply leaves agy nothing to wait for', () => {
+        const user: AgyTranscriptStep = { step_index: 1, source: 'USER_EXPLICIT', type: 'USER_INPUT', status: 'DONE' };
+        const reply: AgyTranscriptStep = { step_index: 4, source: 'MODEL', type: 'PLANNER_RESPONSE', status: 'DONE' };
+        const toolStep = (status: string): AgyTranscriptStep => ({ step_index: 3, source: 'MODEL', type: 'RUN_COMMAND', status });
+        const plannerCalling = (name: string): AgyTranscriptStep => ({
+            step_index: 2, source: 'MODEL', type: 'PLANNER_RESPONSE', status: 'DONE', tool_calls: [{ name, args: {} }]
+        });
+
+        expect(isAgyTurnDoneInTranscript([user, plannerCalling('view_file'), toolStep('DONE'), reply], 0)).toBe(true);
+        expect(isAgyTurnDoneInTranscript([], 0)).toBe(false);
+        expect(isAgyTurnDoneInTranscript([user, { ...reply, status: 'GENERATING' }], 0)).toBe(false);
+        expect(isAgyTurnDoneInTranscript([user, plannerCalling('view_file')], 0)).toBe(false);
+        // A background command keeps running after the reply.
+        expect(isAgyTurnDoneInTranscript([user, plannerCalling('run_command'), toolStep('RUNNING'), reply], 0)).toBe(false);
+        // agy keeps the prompt open while subagents, swarms or schedules work.
+        for (const name of ['invoke_subagent', 'manage_task', 'run_workflow', 'schedule', 'swarm', 'swarm_wait']) {
+            expect(isAgyTurnDoneInTranscript([user, plannerCalling(name), toolStep('DONE'), reply], 0)).toBe(false);
+        }
+        // A wakeup's reply before agy recorded the new prompt is not this turn's end.
+        const wakeup: AgyTranscriptStep = { step_index: 1, source: 'SYSTEM', type: 'SYSTEM_MESSAGE', status: 'DONE' };
+        expect(isAgyTurnDoneInTranscript([wakeup, reply], 0)).toBe(false);
+        // Work an earlier turn left running in agy still counts.
+        const nextUser: AgyTranscriptStep = { ...user, step_index: 5 };
+        const nextReply: AgyTranscriptStep = { ...reply, step_index: 6 };
+        expect(isAgyTurnDoneInTranscript([user, plannerCalling('invoke_subagent'), toolStep('DONE'), reply, nextUser, nextReply], 4)).toBe(false);
+        expect(isAgyTurnDoneInTranscript([user, plannerCalling('run_command'), toolStep('RUNNING'), reply, nextUser, nextReply], 4)).toBe(false);
+        expect(isAgyTurnDoneInTranscript([user, plannerCalling('view_file'), toolStep('DONE'), reply, nextUser, nextReply], 4)).toBe(true);
+        // agy keeps the command's row RUNNING; only the end of the same task counts.
+        const background = { ...toolStep('RUNNING'), content: 'Tool is running as a background task with task id: conv/task-2' };
+        const ended = (task: string): AgyTranscriptStep => ({
+            step_index: 4, source: 'SYSTEM', type: 'SYSTEM_MESSAGE', status: 'DONE',
+            content: `<SYSTEM_MESSAGE>\n[Message] sender=system content=Task id "conv/${task}" finished with result:\nok\n</SYSTEM_MESSAGE>`
+        });
+        for (const [task, done] of [['task-2', true], ['task-9', false]] as const) {
+            expect(isAgyTurnDoneInTranscript([user, plannerCalling('run_command'), background, ended(task), nextUser, nextReply], 4)).toBe(done);
+        }
+        // agy also records a command as a GENERIC row, RUNNING or DONE.
+        for (const status of ['RUNNING', 'DONE']) {
+            const generic: AgyTranscriptStep = { ...background, type: 'GENERIC', status };
+            expect(isAgyTurnDoneInTranscript([user, plannerCalling('run_command'), generic, reply], 0)).toBe(false);
+            expect(isAgyTurnDoneInTranscript([user, plannerCalling('run_command'), generic, ended('task-2'), nextUser, nextReply], 4)).toBe(true);
+        }
+        // A pasted log is not a command of this conversation.
+        const pasted: AgyTranscriptStep = { ...user, content: 'Tool is running as a background task with task id: other/task-2' };
+        expect(isAgyTurnDoneInTranscript([pasted, reply], 0)).toBe(true);
+        // Unexpected rows are no evidence that agy is done.
+        const malformed = { ...plannerCalling('view_file'), tool_calls: 'view_file' } as unknown as AgyTranscriptStep;
+        expect(isAgyTurnDoneInTranscript([user, malformed, toolStep('DONE'), reply], 0)).toBe(false);
     });
 
     it('ignores incomplete trailing JSONL lines and upgrades truncated steps from transcript_full.jsonl', () => {
@@ -1157,6 +1220,65 @@ describe('AgyAcpRemoteLauncher reactive wakeup integration', () => {
 
         queue.close();
         await runPromise;
+    });
+
+    it.each([
+        // Queued before the user selected another mode: its work keeps the mode it ran in.
+        { selected: 'always-proceed', queued: 'request-review', later: null, sent: ['default', 'default'] },
+        { selected: 'acceptEdits', queued: 'request-review', later: null, sent: ['default', 'default'] },
+        // Selected after the prompt started.
+        { selected: 'request-review', queued: 'request-review', later: 'acceptEdits', sent: ['default', 'accept-edits'] },
+        // Auto ends with the turn; the wakeup asks again.
+        { selected: 'auto', queued: 'auto', later: null, sent: ['auto', 'default', 'default'] },
+        { selected: 'request-review', queued: 'auto', later: null, sent: ['auto', 'default', 'default'] },
+        { selected: 'request-review', queued: 'request-review', later: 'auto', sent: ['default', 'default'] }
+    ] as const)('continues a parked wakeup in the mode of its prompt or a later selection, never in Auto ($queued, $selected, $later)', async ({ selected, queued, later, sent }) => {
+        const backend = new WakeupTestBackend();
+        backend.availableModes = ['default', 'auto'];
+        const { session, queue, client } = makeHarness(selected);
+        backend.promptScripts.push(async (onUpdate) => {
+            onUpdate({ type: 'text', text: 'Waiting...' });
+            onUpdate({ type: 'turn_complete', stopReason: 'end_turn' });
+            writeTranscript(tempBrainDir, backend.sessionIdToCreate, [
+                { step_index: 0, source: 'USER_EXPLICIT', type: 'USER_INPUT', content: 'audit' },
+                { step_index: 1, source: 'MODEL', type: 'PLANNER_RESPONSE', status: 'DONE', content: 'Waiting...' }
+            ]);
+        });
+        backend.promptScripts.push(async (onUpdate) => {
+            backend.permissionHandler!({
+                id: 'perm-1',
+                sessionId: backend.sessionIdToCreate,
+                toolCallId: 'call-parked-1',
+                title: 'ls',
+                options: [{ optionId: 'allow_once', name: 'Allow once', kind: 'allow_once' }]
+            });
+            await new Promise((resolve) => setTimeout(resolve, 20));
+            onUpdate({ type: 'turn_complete', stopReason: 'end_turn' });
+        });
+        const launcher = new AgyAcpRemoteLauncher(session, {
+            createBackend: () => backend as unknown as AcpSdkBackend,
+            brainDir: tempBrainDir,
+            reactivePollMs: 15,
+            reactiveSettleMs: 25,
+            reactiveToolParkMs: 40
+        });
+        const runPromise = launcher.launch();
+        queue.push('audit', { permissionMode: queued }, 'msg-1');
+        await vi.waitFor(() => expect(client.sendSessionEvent).toHaveBeenCalledWith({ type: 'ready' }));
+
+        if (later) session.setPermissionMode(later);
+
+        const { compactPath } = agyTranscriptPaths(tempBrainDir, backend.sessionIdToCreate)!;
+        appendFileSync(compactPath, [
+            { step_index: 2, source: 'SYSTEM', type: 'SYSTEM_MESSAGE', status: 'DONE', content: '<SYSTEM_MESSAGE>Report ready</SYSTEM_MESSAGE>' },
+            { step_index: 3, source: 'MODEL', type: 'PLANNER_RESPONSE', status: 'DONE', tool_calls: [{ name: 'run_command', args: { CommandLine: '"ls"' } }] }
+        ].map((row) => JSON.stringify(row)).join('\n') + '\n', 'utf8');
+        await vi.waitFor(() => expect(backend.prompts).toHaveLength(2));
+        queue.close();
+        await runPromise;
+
+        expect(backend.setModeCalls).toEqual(sent);
+        expect(backend.permissionResponses).not.toContainEqual({ outcome: 'selected', optionId: 'allow_once' });
     });
 
     it('yields immediately to a real user message queued while reactive wakeup is settling', async () => {
