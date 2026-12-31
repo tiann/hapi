@@ -121,10 +121,15 @@ function formatPiFileNotice(path: string): string {
     return `Attached file: ${JSON.stringify(path)}`;
 }
 
+/** Providers reject HEIC as an inline image, which would fail the whole prompt. */
+function isPiInlineImage(attachment: AttachmentMetadata): boolean {
+    return /^image\/(?!hei[cf])/i.test(attachment.mimeType);
+}
+
 function formatPiTextAttachments(attachments: AttachmentMetadata[] | undefined): string {
     if (!attachments) return '';
     return attachments
-        .filter((attachment) => !attachment.mimeType.toLowerCase().startsWith('image/'))
+        .filter((attachment) => !isPiInlineImage(attachment))
         .map((attachment) => formatPiFileNotice(attachment.path))
         .join('\n');
 }
@@ -161,7 +166,7 @@ export async function preparePiUserMessage(
     let totalImageBytes = 0;
 
     for (const attachment of attachments ?? []) {
-        if (!attachment.mimeType.toLowerCase().startsWith('image/')) continue;
+        if (!isPiInlineImage(attachment)) continue;
         try {
             const uploadPath = attachment.path;
             if (!options.authorizeImagePath(uploadPath)) {

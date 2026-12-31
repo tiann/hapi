@@ -138,6 +138,7 @@ export function AttachmentItem(props: {
     const isParking = useComposerParking()
     const t = useAttachmentTranslation()
     const [isRetrying, setIsRetrying] = useState(false)
+    const [failedPreviewUrl, setFailedPreviewUrl] = useState<string | null>(null)
     const filenameRef = useRef<HTMLSpanElement>(null)
     const [isFilenameTruncated, setIsFilenameTruncated] = useState(false)
     const isUploading = status.type === 'running'
@@ -218,7 +219,7 @@ export function AttachmentItem(props: {
         }
     }, [aui, composer, file, id, isParking, isRetryPending, props.attachmentOrderRef, props.onRetry, props.retryingAttachmentIdsRef])
 
-    if (previewUrl && !isError) {
+    if (previewUrl && previewUrl !== failedPreviewUrl && !isError) {
         return (
             <AttachmentPrimitive.Root
                 className="group relative h-16 w-24 overflow-hidden rounded-lg bg-[var(--app-subtle-bg)]"
@@ -233,6 +234,7 @@ export function AttachmentItem(props: {
                     galleryId="composer-attachments"
                     buttonClassName={`group h-full w-full cursor-zoom-in overflow-hidden rounded-lg text-left ${props.dragHandleProps ? 'touch-none' : ''}`}
                     imageClassName="h-full w-full object-cover"
+                    onThumbnailError={() => setFailedPreviewUrl(previewUrl)}
                     onTriggerPointerDown={props.dragHandleProps?.onSurfacePointerDown}
                     onTriggerContextMenu={props.dragHandleProps?.onSurfaceContextMenu}
                     onTriggerClick={props.dragHandleProps?.onSurfaceClick}
