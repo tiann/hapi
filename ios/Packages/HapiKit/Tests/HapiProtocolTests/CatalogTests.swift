@@ -94,7 +94,7 @@ struct CatalogTests {
     @Test func remainingFlavorsMatchTheirDeclaredSets() {
         #expect(permissionModes(forFlavor: "grok") == [.default, .auto, .plan, .bypassPermissions])
         #expect(permissionModes(forFlavor: "opencode") == [.default, .plan, .yolo])
-        #expect(permissionModes(forFlavor: "agy") == [.requestReview, .acceptEdits, .plan, .alwaysProceed])
+        #expect(permissionModes(forFlavor: "agy") == [.requestReview, .acceptEdits, .auto, .plan, .alwaysProceed])
         #expect(permissionModes(forFlavor: "cursor") == [.default, .plan, .ask, .debug, .autoReview, .yolo])
         // Pi has no runtime permission switching (always auto-approve).
         #expect(permissionModes(forFlavor: "pi") == [])
@@ -105,6 +105,18 @@ struct CatalogTests {
         #expect(!isPermissionModeAllowed(.acceptEdits, forFlavor: "codex"))
         #expect(isPermissionModeAllowed(.yolo, forFlavor: "opencode"))
         #expect(!isPermissionModeAllowed(.yolo, forFlavor: "claude"))
+    }
+
+    // MARK: - Session-aware gating (modes.ts isPermissionModeAvailableForSession)
+
+    @Test func agyAutoIsGatedOnTheSessionAdvertisedModes() {
+        #expect(!isPermissionModeAvailable(.auto, forFlavor: "agy", agyAvailableModes: nil))
+        #expect(!isPermissionModeAvailable(.auto, forFlavor: "agy", agyAvailableModes: ["default", "plan"]))
+        #expect(isPermissionModeAvailable(.auto, forFlavor: "agy", agyAvailableModes: ["default", "auto"]))
+        #expect(isPermissionModeAvailable(.plan, forFlavor: "agy", agyAvailableModes: nil))
+        #expect(isPermissionModeAvailable(.auto, forFlavor: "claude", agyAvailableModes: nil))
+        #expect(permissionModes(forFlavor: "agy", agyAvailableModes: nil) == [.requestReview, .acceptEdits, .plan, .alwaysProceed])
+        #expect(permissionModes(forFlavor: "agy", agyAvailableModes: ["auto"]).contains(.auto))
     }
 
     // MARK: - Labels, tones, raw values (modes.ts data tables)

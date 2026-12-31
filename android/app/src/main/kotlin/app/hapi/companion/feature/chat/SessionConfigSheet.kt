@@ -118,6 +118,14 @@ internal fun SessionConfigSheetContent(
         val permissionSwitchWithheld = config.flavor == "copilot" && config.controlledByUser
         if (config.permissionModes.isNotEmpty() && !permissionSwitchWithheld) {
             SectionTitle(stringResource(R.string.chat_config_permission_mode))
+            // Still in effect though not selectable now: agy Auto while agy itself is stopped.
+            val unlisted = PermissionMode.fromWireId(config.permissionMode)?.takeIf {
+                config.active && it !in config.permissionModes &&
+                    PermissionModes.isAllowedForFlavor(it, config.flavor)
+            }
+            if (unlisted != null) {
+                OptionRow(label = unlisted.label, selected = true, tone = unlisted.tone, onClick = {})
+            }
             config.permissionModes.forEach { mode ->
                 OptionRow(
                     label = mode.label,

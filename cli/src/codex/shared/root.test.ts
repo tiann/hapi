@@ -812,8 +812,8 @@ describe('/compact while Codex is busy', () => {
         await f.root.activate();
         const request = vi.spyOn(f.root.client, 'request');
         f.submit('/compact', 'compact-idle');
-        await vi.waitFor(() => expect(request.mock.calls.some(([method]) => method === 'thread/compact/start')).toBe(true));
-        expect(f.consumed).toHaveBeenCalledWith(['compact-idle'], { steered: undefined });
+        await vi.waitFor(() => expect(f.consumed).toHaveBeenCalledWith(['compact-idle'], { steered: undefined }));
+        expect(request.mock.calls.some(([method]) => method === 'thread/compact/start')).toBe(true);
         expect(refusedNotices(f)).toEqual([]);
     });
 
