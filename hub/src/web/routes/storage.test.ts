@@ -128,6 +128,28 @@ describe('storage usage and clean-up', () => {
         expect(byTitle.get('recent')).toMatchObject({ agent: 'claude', deletable: true })
     })
 
+    it('keeps a session when a merge moves recent receipts behind the scan cursor', async () => {
+        using hub = await setUp()
+        const target = hub.addSession('target', 100)
+        const incoming = hub.addSession('late', 110)
+        hub.db.prepare('UPDATE messages SET received_at = ? WHERE session_id = ?').run(Date.now(), incoming)
+        const messages = hub.store.messages
+        const read = messages.getReceivedAtPage.bind(messages)
+        messages.getReceivedAtPage = (...args) => {
+            const page = read(...args)
+            if (page) {
+                messages.getReceivedAtPage = read
+                messages.mergeSessionMessages(incoming, target)
+            }
+            return page
+        }
+
+        await hub.cleanUp({ sessionIds: [target], olderThanDays: 90 })
+        const { cleanup } = await hub.poll((usage) => !usage.cleanup!.running)
+        expect(cleanup).toMatchObject({ deleted: 0, failed: [] })
+        expect(messages.getAllMessages(target)).toHaveLength(2)
+    })
+
     it('deletes only old, archived, idle sessions and reports the ones that fail', async () => {
         using hub = await setUp()
         const old = hub.addSession('old', 100)

@@ -70,7 +70,11 @@ export class StorageUsageService {
             await yieldToEventLoop()
             let title = id
             try {
+                // A merge can renumber recent receipts behind the scan cursor.
+                // Skip any changed transcript rather than deleting on a stale scan.
+                const epoch = this.store.messages.getMessageEpoch(id)
                 if (await this.receivedSince(id, lastUsedBefore)) continue
+                if (this.store.messages.getMessageEpoch(id) !== epoch) continue
                 const session = engine.getSession(id)
                 // It may have been used, pinned or deleted since the user confirmed.
                 if (
