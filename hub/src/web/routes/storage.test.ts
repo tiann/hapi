@@ -134,6 +134,7 @@ describe('storage usage and clean-up', () => {
         const old = Date.now() - 100 * DAY
         const overdue = hub.addSession('overdue', 100)
         const future = hub.addSession('future', 100)
+        const unresolved = hub.addSession('unresolved cancellation', 100)
         const changed = hub.addSession('changed after preview', 100)
         const delivered = hub.addSession('delivered', 100)
         const schedule = (id: string, at: number) => {
@@ -144,6 +145,8 @@ describe('storage usage and clean-up', () => {
         }
         schedule(overdue, old + DAY)
         schedule(future, Date.now() + DAY)
+        schedule(unresolved, old + DAY)
+        hub.db.prepare("UPDATE messages SET delivery_state = 'indeterminate' WHERE session_id = ?").run(unresolved)
         schedule(delivered, old + DAY)
         hub.db.prepare('UPDATE messages SET invoked_at = ? WHERE session_id = ?').run(old + DAY, delivered)
 
@@ -152,11 +155,11 @@ describe('storage usage and clean-up', () => {
         expect(new Set(eligible)).toEqual(new Set([changed, delivered]))
 
         schedule(changed, old + DAY)
-        await hub.cleanUp({ sessionIds: [overdue, future, ...eligible], olderThanDays: 90 })
+        await hub.cleanUp({ sessionIds: [overdue, future, unresolved, ...eligible], olderThanDays: 90 })
         const { cleanup } = await hub.poll((usage) => !usage.cleanup!.running && usage.scan === 'done')
         expect(cleanup).toMatchObject({ deleted: 1, failed: [] })
         expect(hub.store.sessions.getSession(delivered)).toBeNull()
-        for (const id of [overdue, future, changed]) expect(hub.store.sessions.getSession(id)).not.toBeNull()
+        for (const id of [overdue, future, unresolved, changed]) expect(hub.store.sessions.getSession(id)).not.toBeNull()
     })
 
     it('keeps a session when a merge moves recent receipts behind the scan cursor', async () => {
