@@ -1477,7 +1477,18 @@ describe('startHappyServer display_links', () => {
 
         const serverFile = mcpServerFilePath(TEST_SESSION_ID)
         expect(JSON.parse(readFileSync(serverFile, 'utf8'))).toEqual({ url: server.url, token: server.token })
-        if (process.platform !== 'win32') expect(statSync(serverFile).mode & 0o777).toBe(0o600)
+        if (process.platform === 'win32') {
+            const { execFileSync } = await import('node:child_process')
+            const result = execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', `
+                $acl = Get-Acl -LiteralPath $env:HAPI_TEST_FILE
+                $rules = $acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])
+                $acl.AreAccessRulesProtected -and $rules.Count -eq 1 -and
+                    $rules[0].IdentityReference -eq [Security.Principal.WindowsIdentity]::GetCurrent().User
+            `], { env: { ...process.env, HAPI_TEST_FILE: serverFile }, encoding: 'utf8' })
+            expect(result.trim()).toBe('True')
+        } else {
+            expect(statSync(serverFile).mode & 0o777).toBe(0o600)
+        }
 
         const Authorization = `Bearer ${server.token}`
         const accepted = await request({ Authorization })

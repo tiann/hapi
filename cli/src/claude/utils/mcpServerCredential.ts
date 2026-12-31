@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
 import { mkdirSync, mkdtempSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -30,11 +31,46 @@ export function publishMcpServer(sessionId: string, server: { url: string; token
     }
 }
 
+// Windows ignores POSIX mode bits. Supply a protected DACL at creation, before
+// writing any bytes, even when the session or temporary directory is shared.
+const createPrivateFile = `
+$ErrorActionPreference = 'Stop'
+$sid = [Security.Principal.WindowsIdentity]::GetCurrent().User
+$acl = [Security.AccessControl.FileSecurity]::new()
+$acl.SetAccessRuleProtection($true, $false)
+$acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($sid, 'FullControl', 'Allow'))
+$file = [IO.FileStream]::new($env:HAPI_PRIVATE_FILE, [IO.FileMode]::CreateNew,
+    [Security.AccessControl.FileSystemRights]::FullControl, [IO.FileShare]::None,
+    4096, [IO.FileOptions]::None, $acl)
+try {
+    if (!$file.GetAccessControl().AreAccessRulesProtected) { throw 'Unsupported file permissions' }
+    [Console]::OpenStandardInput().CopyTo($file)
+} finally {
+    $file.Dispose()
+}
+`
+
 function writeServerFile(path: string, server: { url: string; token: string }): string {
     mkdirSync(dirname(path), { recursive: true, mode: 0o700 })
     const tmp = `${path}.${process.pid}-${randomBytes(6).toString('hex')}.tmp`
-    writeFileSync(tmp, JSON.stringify(server), { mode: 0o600 })
-    renameSync(tmp, path)
+    const data = JSON.stringify(server)
+    try {
+        if (process.platform === 'win32') {
+            const powershell = join(process.env.SystemRoot!, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
+            execFileSync(powershell, ['-NoProfile', '-NonInteractive', '-Command', createPrivateFile], {
+                env: { ...process.env, HAPI_PRIVATE_FILE: tmp },
+                input: data,
+                windowsHide: true,
+                stdio: ['pipe', 'ignore', 'ignore'],
+            })
+        } else {
+            writeFileSync(tmp, data, { mode: 0o600, flag: 'wx' })
+        }
+        renameSync(tmp, path)
+    } catch (error) {
+        try { unlinkSync(tmp) } catch { /* Not created. */ }
+        throw error
+    }
     return path
 }
 

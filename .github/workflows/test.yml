@@ -130,3 +130,4 @@ jobs:
             - uses: oven-sh/setup-bun@v2
             - run: bun install --frozen-lockfile
             - run: bun run --cwd cli test -- src/codex/shared/launch.test.ts
+            - run: bun run --cwd cli test -- src/claude/utils/startHappyServer.test.ts -t "rejects MCP requests without the session credential"
