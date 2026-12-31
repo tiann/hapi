@@ -175,6 +175,33 @@ describe('NotificationHub', () => {
         hub.stop()
     })
 
+    it('sends one ready push for a Codex session after its queued prompts ran', async () => {
+        const engine = new FakeSyncEngine()
+        const channel = new StubChannel()
+        const hub = new NotificationHub(engine as unknown as SyncEngine, [channel], { readyCooldownMs: 0 })
+        const endTurn = async (flavor: string, queuedPrompt: boolean) => {
+            engine.setSession(createSession({ metadata: { path: '/p', host: 'h', flavor } }))
+            engine.queuedPrompt = queuedPrompt
+            engine.emit({
+                type: 'message-received',
+                sessionId: 'session-1',
+                message: {
+                    id: 'm', seq: 1, localId: null, createdAt: 0,
+                    content: { role: 'agent', content: { id: 'e', type: 'event', data: { type: 'ready' } } }
+                }
+            } as unknown as SyncEvent)
+            await sleep(5)
+            return channel.readySessions.length
+        }
+
+        expect(await endTurn('codex', true)).toBe(0)
+        expect(await endTurn('codex', false)).toBe(1)
+        // The others post the row only once their own queue is empty.
+        expect(await endTurn('claude', true)).toBe(2)
+
+        hub.stop()
+    })
+
     it('sends the ready push for a Pi session when it stops thinking', async () => {
         const engine = new FakeSyncEngine()
         const channel = new StubChannel()

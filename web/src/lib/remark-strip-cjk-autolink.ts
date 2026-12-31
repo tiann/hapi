@@ -32,7 +32,8 @@ function emphasisType(delimiter: string | undefined): 'strong' | 'emphasis' | 'd
     return undefined
 }
 
-function punctuationBoundary(url: string, isClosingEmphasis: (closing: string, end: number) => boolean): number {
+/** Where CJK punctuation ends a bare URL and the text around it goes on, or -1. */
+export function punctuationBoundary(url: string, isClosingEmphasis: (closing: string, end: number) => boolean = () => false): number {
     function hasQueryContinuation(start: number): boolean {
         const rest = url.slice(start)
         const flag = /^[^#]*&[\p{L}\p{N}._~%-]+\**(?=$|[、。，．；：！？　…｡､])/u.exec(rest)
