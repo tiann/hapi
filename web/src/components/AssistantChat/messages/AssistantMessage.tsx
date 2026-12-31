@@ -44,6 +44,14 @@ export function HappyAssistantMessage() {
         if (custom?.kind !== 'cli-output') return ''
         return s.message.content.find((part): part is TextMessagePart => part.type === 'text')?.text ?? ''
     })
+    const reviewSourceMessageId = useAuiState((s) => {
+        const custom = s.message.metadata.custom as Partial<HappyChatMessageMetadata> | undefined
+        if (custom?.kind !== 'codex-review') return undefined
+        const part = s.message.content.find((item) => item.type === 'text') as
+            | { sourceMessageId?: string }
+            | undefined
+        return part?.sourceMessageId
+    })
     const toolOnly = useAuiState((s) => {
         if (s.message.role !== 'assistant') return false
         const parts = s.message.content
@@ -96,7 +104,16 @@ export function HappyAssistantMessage() {
             {isCliOutput
                 ? <CliOutputBlock text={cliText} />
                 : codexReview
-                    ? <CodexReviewCard review={codexReview} />
+                    ? (
+                        // The review card replaces the text part that carries the
+                        // source marker, so keep the part's source message id on a
+                        // wrapper the way tool cards carry theirs: window paging
+                        // renames the joined row and the restore looks the part up
+                        // through this marker.
+                        <div data-hapi-source-message-id={reviewSourceMessageId}>
+                            <CodexReviewCard review={codexReview} />
+                        </div>
+                    )
                     : <MessagePrimitive.Content components={MESSAGE_PART_COMPONENTS} />}
             <MessageActions
                 align="start"

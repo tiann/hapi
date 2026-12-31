@@ -12,9 +12,9 @@ import app.hapi.data.auth.AuthEvents
 import app.hapi.data.auth.CredentialStore
 import app.hapi.data.auth.HubUrls
 import app.hapi.data.auth.JwtPeek
-import app.hapi.data.net.EndpointRewriteInterceptor
 import app.hapi.data.net.HubEndpointRouter
 import app.hapi.data.net.Ipv4PreferredDns
+import app.hapi.data.net.routeThrough
 import app.hapi.data.sse.AndroidNetworkMonitor
 import app.hapi.data.sse.GlobalSsePipe
 import app.hapi.data.sse.NetworkRoute
@@ -129,7 +129,7 @@ class HubGraph(
     val terminalHttpClient: OkHttpClient = OkHttpClient.Builder()
         .dns(Ipv4PreferredDns.INSTANCE)
         .followSslRedirects(false)
-        .addInterceptor(EndpointRewriteInterceptor(session.hubUrl.toHttpUrl(), endpointRouter))
+        .routeThrough(endpointRouter, session.hubUrl.toHttpUrl())
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(0, TimeUnit.MILLISECONDS)
         .writeTimeout(0, TimeUnit.MILLISECONDS)

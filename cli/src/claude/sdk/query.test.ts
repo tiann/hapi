@@ -132,6 +132,38 @@ describe('Query', () => {
         ))
     })
 
+    it('keeps reading while a permission request waits for an answer', async () => {
+        const { Query } = await import('./query')
+        const stdin = new PassThrough()
+        const stdout = new PassThrough()
+        const signals = new Map<string, AbortSignal>()
+        const query = new Query(stdin, stdout, Promise.resolve(), (toolName, _input, { signal }) => {
+            signals.set(toolName, signal)
+            return new Promise((_resolve, reject) => signal.addEventListener('abort', () => reject(new Error('aborted'))))
+        })
+        const send = (message: unknown) => stdout.write(JSON.stringify(message) + '\n')
+        const ask = (requestId: string, toolName: string) => send({
+            type: 'control_request', request_id: requestId, request: { subtype: 'can_use_tool', tool_name: toolName, input: {} }
+        })
+
+        ask('request-1', 'Bash')
+        ask('request-2', 'WebFetch')
+        await vi.waitFor(() => expect([...signals.keys()]).toEqual(['Bash', 'WebFetch']))
+
+        const interrupted = query.interrupt()
+        const { request_id } = JSON.parse(stdin.read().toString())
+        send({ type: 'control_response', response: { subtype: 'success', request_id } })
+        await expect(interrupted).resolves.toBeUndefined()
+
+        send({ type: 'control_cancel_request', request_id: 'request-1' })
+        await vi.waitFor(() => expect(signals.get('Bash')?.aborted).toBe(true))
+        expect(signals.get('WebFetch')?.aborted).toBe(false)
+
+        // Claude exiting withdraws whatever is still waiting.
+        stdout.end()
+        await vi.waitFor(() => expect(signals.get('WebFetch')?.aborted).toBe(true))
+    })
+
     it('preserves externally set errors even if the process exits cleanly', async () => {
         const { Query } = await import('./query')
         const stdout = new PassThrough()
