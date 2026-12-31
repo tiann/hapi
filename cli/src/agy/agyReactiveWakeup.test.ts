@@ -1223,11 +1223,16 @@ describe('AgyAcpRemoteLauncher reactive wakeup integration', () => {
     });
 
     it.each([
-        // Queued before the user went back to Request Review.
-        { selected: 'request-review', queued: 'acceptEdits', sent: ['accept-edits', 'default'] },
+        // Queued before the user selected another mode: its work keeps the mode it ran in.
+        { selected: 'always-proceed', queued: 'request-review', later: null, sent: ['default', 'default'] },
+        { selected: 'acceptEdits', queued: 'request-review', later: null, sent: ['default', 'default'] },
+        // Selected after the prompt started.
+        { selected: 'request-review', queued: 'request-review', later: 'acceptEdits', sent: ['default', 'accept-edits'] },
         // Auto ends with the turn; the wakeup asks again.
-        { selected: 'auto', queued: 'auto', sent: ['auto', 'default', 'default'] }
-    ] as const)('continues a parked wakeup in the selected mode, but never in Auto ($selected)', async ({ selected, queued, sent }) => {
+        { selected: 'auto', queued: 'auto', later: null, sent: ['auto', 'default', 'default'] },
+        { selected: 'request-review', queued: 'auto', later: null, sent: ['auto', 'default', 'default'] },
+        { selected: 'request-review', queued: 'request-review', later: 'auto', sent: ['default', 'default'] }
+    ] as const)('continues a parked wakeup in the mode of its prompt or a later selection, never in Auto ($queued, $selected, $later)', async ({ selected, queued, later, sent }) => {
         const backend = new WakeupTestBackend();
         backend.availableModes = ['default', 'auto'];
         const { session, queue, client } = makeHarness(selected);
@@ -1240,6 +1245,14 @@ describe('AgyAcpRemoteLauncher reactive wakeup integration', () => {
             ]);
         });
         backend.promptScripts.push(async (onUpdate) => {
+            backend.permissionHandler!({
+                id: 'perm-1',
+                sessionId: backend.sessionIdToCreate,
+                toolCallId: 'call-parked-1',
+                title: 'ls',
+                options: [{ optionId: 'allow_once', name: 'Allow once', kind: 'allow_once' }]
+            });
+            await new Promise((resolve) => setTimeout(resolve, 20));
             onUpdate({ type: 'turn_complete', stopReason: 'end_turn' });
         });
         const launcher = new AgyAcpRemoteLauncher(session, {
@@ -1253,6 +1266,8 @@ describe('AgyAcpRemoteLauncher reactive wakeup integration', () => {
         queue.push('audit', { permissionMode: queued }, 'msg-1');
         await vi.waitFor(() => expect(client.sendSessionEvent).toHaveBeenCalledWith({ type: 'ready' }));
 
+        if (later) session.setPermissionMode(later);
+
         const { compactPath } = agyTranscriptPaths(tempBrainDir, backend.sessionIdToCreate)!;
         appendFileSync(compactPath, [
             { step_index: 2, source: 'SYSTEM', type: 'SYSTEM_MESSAGE', status: 'DONE', content: '<SYSTEM_MESSAGE>Report ready</SYSTEM_MESSAGE>' },
@@ -1263,6 +1278,7 @@ describe('AgyAcpRemoteLauncher reactive wakeup integration', () => {
         await runPromise;
 
         expect(backend.setModeCalls).toEqual(sent);
+        expect(backend.permissionResponses).not.toContainEqual({ outcome: 'selected', optionId: 'allow_once' });
     });
 
     it('yields immediately to a real user message queued while reactive wakeup is settling', async () => {

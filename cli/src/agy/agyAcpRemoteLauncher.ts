@@ -703,6 +703,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
     private reactiveWakeupAbort: AbortController | null = null;
     private lastTurnMode: AgyMode | null = null;
     private lastSessionModeSnapshot: {
+        permissionMode: PermissionMode | undefined;
         model: SessionModel | undefined;
         effort: SessionEffort | undefined;
     } | null = null;
@@ -1241,6 +1242,9 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
         const sessionModel = this.session.getModel();
         const sessionEffort = this.session.getEffort();
         const snap = this.lastSessionModeSnapshot;
+        const permissionMode = snap && sessionPerm !== snap.permissionMode
+            ? sessionPerm
+            : (this.lastTurnMode?.permissionMode ?? sessionPerm);
         const model = snap && sessionModel !== snap.model
             ? sessionModel
             : (this.lastTurnMode?.model ?? sessionModel);
@@ -1248,9 +1252,8 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
             ? sessionEffort
             : (this.lastTurnMode?.effort ?? sessionEffort);
         const mode: AgyMode = {
-            // The selection, not the finished prompt's mode. Auto covers only
-            // turns the user asked for, so agy's own work goes back to asking.
-            permissionMode: !sessionPerm || sessionPerm === 'auto' ? 'request-review' : sessionPerm
+            // Auto covers only turns the user asked for, so agy's own work goes back to asking.
+            permissionMode: !permissionMode || permissionMode === 'auto' ? 'request-review' : permissionMode
         };
         if (model !== undefined) mode.model = model;
         if (effort !== undefined) mode.effort = effort;
@@ -1935,6 +1938,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
             }
             this.lastTurnMode = mode;
             this.lastSessionModeSnapshot = {
+                permissionMode: session.getPermissionMode() as PermissionMode | undefined,
                 model: session.getModel(),
                 effort: session.getEffort()
             };
