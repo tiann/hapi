@@ -270,7 +270,7 @@ export function useSSE(options: {
     subscription?: SSESubscription
     scope?: SSEScope
     hubClock?: import('@/lib/hubClock').HubClock
-    /** Holds reconnects back until it is false again. An open stream stays open. */
+    /** Opens no new stream until it is false again. An open one stays open. */
     paused?: boolean
     onEvent: (event: SyncEvent) => void
     /**
@@ -373,6 +373,8 @@ export function useSSE(options: {
         }
 
         setSubscriptionId(null)
+        reconnectDeferredRef.current = pausedRef.current
+        if (pausedRef.current) return
         const resumeCursor = lastEventCursorRef.current?.key === subscriptionKey
             ? lastEventCursorRef.current.id
             : null
@@ -1187,7 +1189,7 @@ export function useSSE(options: {
             reconnectDeferredRef.current = true
             return
         }
-        if (!reconnectDeferredRef.current || getVisibilityState() === 'hidden') return
+        if (!reconnectDeferredRef.current) return
         reconnectDeferredRef.current = false
         reconnectAttemptRef.current = 0
         setReconnectNonce((value) => value + 1)

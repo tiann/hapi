@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test'
+import { expect, test, type Page } from '@playwright/test'
 import { createServer, request, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
 
 // A sign-in gateway in front of the hub, as Envoy Gateway's OIDC filter does it: every request
@@ -14,6 +14,9 @@ let origin: string
 let providerOrigin: string
 let signedIn = true
 let redirects: string[] = []
+let tokenLifetime = 14_400
+// The page's clock runs ahead of this process.
+let clockOffset = 0
 const streams = new Set<ServerResponse>()
 const now = Date.now()
 const session = {
@@ -24,6 +27,16 @@ const session = {
     metadataVersion: 1, agentState: null, agentStateVersion: 1,
     pendingRequests: [], pendingRequestKinds: [], pendingRequestsCount: 0, todoProgress: null,
 }
+const otherSession = { ...session, id: 'other-chat', metadata: { ...session.metadata, name: 'Other fixture' } }
+
+async function advance(page: Page, seconds: number) {
+    for (let passed = 0; passed < seconds; passed += 5) {
+        clockOffset += 5_000
+        await page.clock.runFor(5_000)
+    }
+}
+
+const banner = (page: Page) => page.getByRole('button', { name: `Open ${new URL(origin).host}` })
 
 function hub(req: IncomingMessage, res: ServerResponse, path: string) {
     const json = (body: unknown, status = 200) => {
@@ -32,7 +45,7 @@ function hub(req: IncomingMessage, res: ServerResponse, path: string) {
     }
     if (path === '/health') return json({ status: 'ok' })
     if (path === '/api/auth') {
-        const payload = Buffer.from(JSON.stringify({ exp: Math.floor(Date.now() / 1000) + 14_400 })).toString('base64url')
+        const payload = Buffer.from(JSON.stringify({ exp: Math.floor((Date.now() + clockOffset) / 1000) + tokenLifetime })).toString('base64url')
         return json({ token: `fixture.${payload}.signature`, user: { id: 'fixture' } })
     }
     if (path === '/api/events') {
@@ -43,10 +56,11 @@ function hub(req: IncomingMessage, res: ServerResponse, path: string) {
         res.on('close', () => { clearInterval(timer); streams.delete(res) })
         return
     }
-    if (path === '/api/sessions') return json({ sessions: [session] })
+    if (path === '/api/sessions') return json({ sessions: [session, otherSession] })
     if (path === '/api/features') return json({ githubPrAwareness: { enabled: false, source: 'default' } })
     if (path === '/api/machines') return json({ machines: [] })
     if (path === `/api/sessions/${session.id}`) return json({ session })
+    if (path === `/api/sessions/${otherSession.id}`) return json({ session: otherSession })
     if (path.endsWith('/messages')) {
         return json({ messages: [{ id: 'message', seq: 1, createdAt: now, invokedAt: now,
             content: { role: 'user', content: { type: 'text', text: 'Message behind the gateway' } } }], page: {
@@ -104,42 +118,80 @@ test.afterAll(async () => {
 test.beforeEach(async ({ page }) => {
     signedIn = true
     redirects = []
+    tokenLifetime = 14_400
+    clockOffset = 0
     await page.addInitScript(server => {
         localStorage.setItem('hapi_access_token::' + server, 'fixture-credential')
     }, origin)
     await page.clock.install()
+})
+
+async function openChat(page: Page) {
     await page.goto(`${origin}/sessions/${session.id}`)
     // The first load compiles the whole app.
     await expect(page.getByText('Message behind the gateway').last()).toBeVisible({ timeout: 20_000 })
-})
+}
 
 for (const stream of ['open', 'lost']) {
     test(`an expired gateway sign-in stays recoverable with the stream ${stream}`, async ({ page }) => {
-        await page.clock.runFor(60_000)
+        await openChat(page)
+        await advance(page, 60)
         signedIn = false
         if (stream === 'lost') for (const open of streams) open.end()
 
         // The cookies of one login are valid for ten minutes.
-        for (let second = 0; second < 600; second += 5) await page.clock.runFor(5_000)
+        await advance(page, 600)
         // One probe a minute, sent twice, and what was under way before the redirect was noticed
         expect(redirects.length).toBeLessThan(35)
         await expect(page.getByText('Message behind the gateway').last()).toBeVisible()
 
-        await page.getByRole('button', { name: `Open ${new URL(origin).host}` }).click()
+        await banner(page).click()
         await page.getByRole('link', { name: 'Sign in at the provider' }).click()
         await expect(page.getByText('Gateway fixture').first()).toBeVisible()
     })
 }
 
-test('requests and the stream resume after signing in from another tab', async ({ page }) => {
+test('switching chats opens no stream while requests are redirected', async ({ page }) => {
+    await openChat(page)
+    signedIn = false
+    await advance(page, 60)
+    await expect(banner(page)).toBeVisible()
+
+    redirects = []
+    for (const name of ['Other fixture', 'Gateway fixture', 'Other fixture']) {
+        await page.getByText(name).first().click()
+        await page.waitForURL(`**/sessions/${name === 'Other fixture' ? otherSession.id : session.id}`)
+    }
+    await advance(page, 10)
+    expect(redirects.filter(request => request.endsWith('/api/events'))).toEqual([])
+})
+
+test('the chat resumes after signing in from another tab, also with an expired token', async ({ page }) => {
+    tokenLifetime = 300
+    await openChat(page)
     signedIn = false
     for (const open of streams) open.end()
-    await page.clock.runFor(30_000)
-    const banner = page.getByRole('button', { name: `Open ${new URL(origin).host}` })
-    await expect(banner).toBeVisible()
+    await advance(page, 600)
+    await expect(banner(page)).toBeVisible()
 
     signedIn = true
     await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')))
-    await expect(banner).toBeHidden()
+    await expect(banner(page)).toBeHidden()
     await expect.poll(() => streams.size).toBeGreaterThan(0)
+    await expect(page).toHaveURL(`${origin}/sessions/${session.id}`)
+    await expect(page.getByText('Message behind the gateway').last()).toBeVisible()
+})
+
+test('a page without requests of its own notices that the sign-in is back', async ({ page }) => {
+    await openChat(page)
+    await page.goto(`${origin}/settings/chat`)
+    await expect(page.getByRole('heading').first()).toBeVisible()
+    signedIn = false
+    for (const open of streams) open.end()
+    await advance(page, 60)
+    await expect(banner(page)).toBeVisible()
+
+    signedIn = true
+    await advance(page, 65)
+    await expect(banner(page)).toBeHidden()
 })

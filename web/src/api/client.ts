@@ -86,7 +86,7 @@ import type {
     UsageSummaryResponse,
     UploadFileResponse
 } from '@hapi/protocol/apiTypes'
-import { AuthProxyGate, fetchCredentialThroughAuthProxy, isCleartextOrigin } from '@/api/authProxy'
+import { fetchCredentialThroughAuthProxy, fetchThroughAuthProxy, isCleartextOrigin, type AuthProxyGate } from '@/api/authProxy'
 import { FOLLOW_SESSION_REDIRECTS_HEADER } from '@hapi/protocol'
 import type { SessionReadState, SessionReadStateRequest, AgentFlavor, MessageDeliveryMode } from '@hapi/protocol'
 import type { PasskeyListResponse, PasskeyBrowserStartRequest, PasskeyBrowserStartResponse, PasskeyBrowserExchangeResponse } from '@hapi/protocol'
@@ -247,7 +247,7 @@ type ApiClientOptions = {
     baseUrl?: string
     getToken?: () => string | null
     onUnauthorized?: () => Promise<string | null>
-    /** Shares another client's gate; by default a client has its own. */
+    /** Holds requests back while they are redirected. Its owner has to probe. */
     redirectGate?: AuthProxyGate
 }
 
@@ -330,7 +330,8 @@ export class ApiError extends Error {
 
 export class ApiClient {
     readonly hubClock = new HubClock()
-    readonly redirectGate: AuthProxyGate
+    readonly redirectGate: AuthProxyGate | undefined
+    private readonly fetch: typeof fetchThroughAuthProxy
     private token: string
     private readonly baseUrl: string | null
     private readonly getToken: (() => string | null) | null
@@ -342,7 +343,8 @@ export class ApiClient {
         this.baseUrl = options?.baseUrl ?? null
         this.getToken = options?.getToken ?? null
         this.onUnauthorized = options?.onUnauthorized ?? null
-        this.redirectGate = options?.redirectGate ?? new AuthProxyGate()
+        this.redirectGate = options?.redirectGate
+        this.fetch = options?.redirectGate?.fetch ?? fetchThroughAuthProxy
     }
 
     private buildUrl(path: string): string {
@@ -376,7 +378,7 @@ export class ApiClient {
             headers.set('content-type', 'application/json')
         }
 
-        const res = await this.redirectGate.fetch(this.buildUrl(path), {
+        const res = await this.fetch(this.buildUrl(path), {
             ...init,
             headers
         })
@@ -488,7 +490,7 @@ export class ApiClient {
         auth: { initData: string } | { accessToken: string } | { passkeySession: string } | { cloudflareAccess: true },
         options?: { signal?: AbortSignal }
     ): Promise<AuthResponse> {
-        const res = await this.redirectGate.fetch(this.buildUrl('/api/auth'), {
+        const res = await this.fetch(this.buildUrl('/api/auth'), {
             method: 'POST',
             headers: { 'content-type': 'application/json' },
             body: JSON.stringify(auth),
@@ -517,7 +519,7 @@ export class ApiClient {
 
     /** Unauthenticated JSON POST used by the passkey login ceremony. */
     private async postPublic<T>(path: string, body: unknown, label: string): Promise<T> {
-        const res = await this.redirectGate.fetch(this.buildUrl(path), {
+        const res = await this.fetch(this.buildUrl(path), {
             method: 'POST',
             headers: { 'content-type': 'application/json' },
             body: JSON.stringify(body)
@@ -552,7 +554,7 @@ export class ApiClient {
     }
 
     async bind(auth: { initData: string; accessToken: string }): Promise<AuthResponse> {
-        const res = await this.redirectGate.fetch(this.buildUrl('/api/bind'), {
+        const res = await this.fetch(this.buildUrl('/api/bind'), {
             method: 'POST',
             headers: { 'content-type': 'application/json' },
             body: JSON.stringify(auth)
@@ -899,11 +901,11 @@ export class ApiClient {
             headers.set('authorization', `Bearer ${authToken}`)
         }
         const url = this.buildUrl(`/api/sessions/${encodeURIComponent(sessionId)}/generated-images/${encodeURIComponent(imageId)}`)
-        let res = await this.redirectGate.fetch(url, { headers })
+        let res = await this.fetch(url, { headers })
         // Hub returns ETag + immutable Cache-Control (#927). Default fetch cache stores 200
         // responses so remounts avoid RPC; on 304 the body is empty — read from cache.
         if (res.status === 304) {
-            res = await this.redirectGate.fetch(url, { headers, cache: 'force-cache' })
+            res = await this.fetch(url, { headers, cache: 'force-cache' })
         }
         if (res.status === 401 && attempt === 0 && this.onUnauthorized) {
             const refreshed = await this.onUnauthorized()
@@ -1161,7 +1163,7 @@ export class ApiClient {
             if (authToken) {
                 headers.set('authorization', `Bearer ${authToken}`)
             }
-            return this.redirectGate.fetch(this.buildUrl(path), {
+            return this.fetch(this.buildUrl(path), {
                 method: 'POST',
                 headers,
                 body: JSON.stringify({ eventId })
@@ -1253,7 +1255,7 @@ export class ApiClient {
             if (authToken) {
                 headers.set('authorization', `Bearer ${authToken}`)
             }
-            return this.redirectGate.fetch(this.buildUrl(path), { method: 'POST', headers, body: JSON.stringify(body) })
+            return this.fetch(this.buildUrl(path), { method: 'POST', headers, body: JSON.stringify(body) })
         }
 
         let res = await tryOnce(null)
@@ -1830,7 +1832,7 @@ export class ApiClient {
         if (authToken) {
             headers.set('authorization', `Bearer ${authToken}`)
         }
-        const response = await this.redirectGate.fetch(
+        const response = await this.fetch(
             this.buildUrl(
                 `/api/sessions/${encodeURIComponent(sessionId)}/scratchlist/attachments/${encodeURIComponent(attachmentId)}`
             ),

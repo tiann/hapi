@@ -324,6 +324,22 @@ describe('useSSE connection liveness (mobile suspend/resume)', () => {
         unmount()
     })
 
+    it('opens the stream of another chat only once unpaused', () => {
+        const { rerender, initialProps, unmount } = renderUseSSE({ subscription: { sessionId: 'a' }, paused: true })
+        expect(FakeEventSource.instances).toHaveLength(0)
+
+        rerender({ ...initialProps, subscription: { sessionId: 'b' } })
+        rerender({ ...initialProps, subscription: { sessionId: 'c' } })
+        expect(FakeEventSource.instances).toHaveLength(0)
+
+        // The token was refreshed in the same step
+        rerender({ ...initialProps, subscription: { sessionId: 'c' }, token: 'new-token', paused: false })
+        expect(FakeEventSource.instances).toHaveLength(1)
+        expect(FakeEventSource.instances[0]!.url).toContain('sessionId=c')
+
+        unmount()
+    })
+
     it('abandons a connection attempt that does not open in time', () => {
         const onDisconnect = vi.fn()
         const { unmount } = renderUseSSE({ onDisconnect })

@@ -19,6 +19,8 @@ export function isCleartextOrigin(url: URL): boolean {
     return url.protocol !== 'https:' && !isLoopback
 }
 
+const PROBE_TIMEOUT_MS = 15_000
+
 /** Message of AuthProxyRedirectError; the login screen keys its redirect notice on it. */
 export const AUTH_PROXY_REDIRECT_MESSAGE = 'Request was redirected'
 
@@ -58,8 +60,8 @@ export async function fetchThroughAuthProxy(input: string, init?: RequestInit): 
     }
 }
 
-/** While requests are redirected, one per interval still goes out, to notice when that ends. */
-export const REDIRECT_PROBE_INTERVAL_MS = 60_000
+/** Thrown instead of sending a request while {@link AuthProxyGate} holds requests back. */
+export class RequestHeldError extends AuthProxyRedirectError {}
 
 /**
  * Stops a signed-in client from repeating requests that get redirected. A sign-in gateway starts a
@@ -67,11 +69,19 @@ export const REDIRECT_PROBE_INTERVAL_MS = 60_000
  * refuses the user's own login for having too many headers.
  */
 export class AuthProxyGate {
-    private redirect: AuthProxyRedirectError | null = null
-    private nextProbeAt = 0
+    private held: RequestHeldError | null = null
+    private resumes = 0
+    private probing: Promise<void> | null = null
     private readonly listeners = new Set<() => void>()
 
-    readonly isRedirected = (): boolean => this.redirect !== null
+    constructor(private readonly options: {
+        /** Must not be a URL that the service worker answers from its cache. */
+        probeUrl: string
+        /** Runs after a successful probe, while requests are still held back. */
+        beforeResume?: () => Promise<unknown>
+    }) {}
+
+    readonly isRedirected = (): boolean => this.held !== null
 
     readonly subscribe = (listener: () => void): (() => void) => {
         this.listeners.add(listener)
@@ -79,32 +89,42 @@ export class AuthProxyGate {
     }
 
     readonly fetch: typeof fetchThroughAuthProxy = async (input, init) => {
-        const redirect = this.redirect
-        if (redirect) {
-            if (Date.now() < this.nextProbeAt) throw redirect
-            this.nextProbeAt = Date.now() + REDIRECT_PROBE_INTERVAL_MS
-        }
+        if (this.held) throw this.held
+        const resumes = this.resumes
         try {
-            const response = await fetchThroughAuthProxy(input, init)
-            // A request sent before the redirect was noticed says nothing about the time after it.
-            if (redirect && this.redirect === redirect) this.setRedirect(null)
-            return response
+            return await fetchThroughAuthProxy(input, init)
         } catch (error) {
-            if (error instanceof AuthProxyRedirectError && !this.redirect) {
-                this.nextProbeAt = Date.now() + REDIRECT_PROBE_INTERVAL_MS
-                this.setRedirect(error)
+            // A request from before the last sign-in says nothing about the time after it.
+            if (error instanceof AuthProxyRedirectError && !this.held && resumes === this.resumes) {
+                this.setHeld(new RequestHeldError(error.hubOrigin))
             }
             throw error
         }
     }
 
-    /** Lets the next request through without waiting for the interval. */
-    allowProbe(): void {
-        this.nextProbeAt = 0
+    /** Checks whether requests still are redirected, and resumes them if not. */
+    probe(): Promise<void> {
+        this.probing ??= this.runProbe().finally(() => { this.probing = null })
+        return this.probing
     }
 
-    private setRedirect(redirect: AuthProxyRedirectError | null): void {
-        this.redirect = redirect
+    private async runProbe(): Promise<void> {
+        if (!this.held) return
+        try {
+            await fetchThroughAuthProxy(this.options.probeUrl, {
+                cache: 'no-store',
+                signal: AbortSignal.timeout(PROBE_TIMEOUT_MS)
+            })
+        } catch {
+            return
+        }
+        await this.options.beforeResume?.()
+        this.resumes += 1
+        this.setHeld(null)
+    }
+
+    private setHeld(held: RequestHeldError | null): void {
+        this.held = held
         for (const listener of [...this.listeners]) listener()
     }
 }

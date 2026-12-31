@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { AuthProxyGate, AuthProxyRedirectError, buildAuthProxyReauthUrl, fetchCredentialThroughAuthProxy, fetchThroughAuthProxy, isCleartextOrigin, openAuthProxySignIn, REDIRECT_PROBE_INTERVAL_MS } from './authProxy'
+import { AuthProxyGate, AuthProxyRedirectError, buildAuthProxyReauthUrl, fetchCredentialThroughAuthProxy, fetchThroughAuthProxy, isCleartextOrigin, openAuthProxySignIn, RequestHeldError } from './authProxy'
 
 function opaqueRedirect(): Response {
     return { type: 'opaqueredirect', status: 0, ok: false } as Response
@@ -127,84 +127,104 @@ describe('fetchThroughAuthProxy', () => {
 })
 
 describe('AuthProxyGate', () => {
+    const PROBE_URL = 'https://hub.example/api/features'
     let fetchMock: ReturnType<typeof vi.fn>
     const redirected = async (_input: unknown, init?: RequestInit) => {
         if (init?.redirect === 'manual') return opaqueRedirect()
         throw new TypeError('Failed to fetch')
     }
+    const forwarded = async () => new Response('{}', { status: 401 })
+    const hold = async (gate: AuthProxyGate) => {
+        await expect(gate.fetch('/api/a')).rejects.toBeInstanceOf(AuthProxyRedirectError)
+        expect(gate.isRedirected()).toBe(true)
+        fetchMock.mockClear()
+    }
 
     beforeEach(() => {
-        vi.useFakeTimers()
         fetchMock = vi.fn(redirected)
         vi.stubGlobal('fetch', fetchMock)
     })
 
     afterEach(() => {
-        vi.useRealTimers()
         vi.unstubAllGlobals()
     })
 
-    it('sends one request per interval while requests are redirected and all of them afterwards', async () => {
-        const gate = new AuthProxyGate()
+    it('holds requests back until a probe is no longer redirected', async () => {
+        const gate = new AuthProxyGate({ probeUrl: PROBE_URL })
         const listener = vi.fn()
         gate.subscribe(listener)
-
-        await expect(gate.fetch('/api/a')).rejects.toBeInstanceOf(AuthProxyRedirectError)
-        expect(gate.isRedirected()).toBe(true)
+        await hold(gate)
         expect(listener).toHaveBeenCalledTimes(1)
-        expect(fetchMock).toHaveBeenCalledTimes(2)
 
-        await expect(gate.fetch('/api/b')).rejects.toBeInstanceOf(AuthProxyRedirectError)
-        expect(fetchMock).toHaveBeenCalledTimes(2)
+        await expect(gate.fetch('/api/b')).rejects.toBeInstanceOf(RequestHeldError)
+        expect(fetchMock).not.toHaveBeenCalled()
 
-        vi.advanceTimersByTime(REDIRECT_PROBE_INTERVAL_MS)
-        const probes = [gate.fetch('/api/c'), gate.fetch('/api/d')]
-        for (const probe of probes) await expect(probe).rejects.toBeInstanceOf(AuthProxyRedirectError)
-        expect(fetchMock.mock.calls.slice(2).map(([url]) => url)).toEqual(['/api/c', '/api/c'])
+        await gate.probe()
+        expect(gate.isRedirected()).toBe(true)
+        expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([PROBE_URL, PROBE_URL])
+        expect(fetchMock.mock.calls[0]![1]).toMatchObject({ cache: 'no-store' })
 
-        fetchMock.mockImplementation(async () => new Response('{}'))
-        vi.advanceTimersByTime(REDIRECT_PROBE_INTERVAL_MS)
-        await gate.fetch('/api/e')
+        fetchMock.mockRejectedValueOnce(new TypeError('Failed to fetch'))
+        await gate.probe()
+        expect(gate.isRedirected()).toBe(true)
+
+        fetchMock.mockImplementation(forwarded)
+        await gate.probe()
         expect(gate.isRedirected()).toBe(false)
         expect(listener).toHaveBeenCalledTimes(2)
-        await gate.fetch('/api/f')
-        expect(fetchMock).toHaveBeenCalledTimes(6)
+        await expect(gate.fetch('/api/c')).resolves.toBeInstanceOf(Response)
     })
 
-    it('can be asked to let the next request through early', async () => {
-        const gate = new AuthProxyGate()
-        await expect(gate.fetch('/api/a')).rejects.toBeInstanceOf(AuthProxyRedirectError)
-        fetchMock.mockImplementation(async () => new Response('{}'))
-        await expect(gate.fetch('/api/b')).rejects.toBeInstanceOf(AuthProxyRedirectError)
+    it('sends one probe at a time, and none unless requests are redirected', async () => {
+        const gate = new AuthProxyGate({ probeUrl: PROBE_URL })
+        await gate.probe()
+        expect(fetchMock).not.toHaveBeenCalled()
 
-        gate.allowProbe()
-        await gate.fetch('/api/c')
+        await hold(gate)
+        await Promise.all([gate.probe(), gate.probe()])
+        expect(fetchMock).toHaveBeenCalledTimes(2)
+    })
+
+    it('holds requests back until the work before resuming is done', async () => {
+        let finish!: () => void
+        const beforeResume = vi.fn(() => new Promise<void>(resolve => { finish = resolve }))
+        const gate = new AuthProxyGate({ probeUrl: PROBE_URL, beforeResume })
+        await hold(gate)
+
+        await gate.probe()
+        expect(beforeResume).not.toHaveBeenCalled()
+
+        fetchMock.mockImplementation(forwarded)
+        const probe = gate.probe()
+        await vi.waitFor(() => expect(beforeResume).toHaveBeenCalledTimes(1))
+        expect(gate.isRedirected()).toBe(true)
+        finish()
+        await probe
         expect(gate.isRedirected()).toBe(false)
     })
 
-    it('does not take the answer to an earlier request for the end of the redirects', async () => {
-        const gate = new AuthProxyGate()
-        let answer!: (response: Response) => void
-        fetchMock.mockImplementationOnce(() => new Promise<Response>(resolve => { answer = resolve }))
+    it('ignores the redirect of a request from before the last sign-in', async () => {
+        const gate = new AuthProxyGate({ probeUrl: PROBE_URL })
+        let fail!: (error: Error) => void
+        fetchMock
+            .mockResolvedValueOnce(opaqueRedirect())
+            .mockImplementationOnce(() => new Promise((_resolve, reject) => { fail = reject }))
         const earlier = gate.fetch('/api/slow')
-        await expect(gate.fetch('/api/a')).rejects.toBeInstanceOf(AuthProxyRedirectError)
+        await vi.waitFor(() => expect(fail).toBeDefined())
+        await hold(gate)
+        fetchMock.mockImplementation(forwarded)
+        await gate.probe()
 
-        answer(new Response('{}'))
-        await earlier
-        expect(gate.isRedirected()).toBe(true)
+        fail(new TypeError('Failed to fetch'))
+        await expect(earlier).rejects.toBeInstanceOf(AuthProxyRedirectError)
+        expect(gate.isRedirected()).toBe(false)
     })
 
-    it('neither starts nor ends on an ordinary network error', async () => {
-        const gate = new AuthProxyGate()
+    it('does not hold requests back after an ordinary network error', async () => {
+        const gate = new AuthProxyGate({ probeUrl: PROBE_URL })
         fetchMock.mockRejectedValueOnce(new TypeError('Failed to fetch'))
         await expect(gate.fetch('/api/a')).rejects.toBeInstanceOf(TypeError)
         expect(gate.isRedirected()).toBe(false)
-
-        await expect(gate.fetch('/api/b')).rejects.toBeInstanceOf(AuthProxyRedirectError)
-        vi.advanceTimersByTime(REDIRECT_PROBE_INTERVAL_MS)
-        fetchMock.mockRejectedValueOnce(new TypeError('Failed to fetch'))
-        await expect(gate.fetch('/api/c')).rejects.toBeInstanceOf(TypeError)
-        expect(gate.isRedirected()).toBe(true)
     })
 })
 

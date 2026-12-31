@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { AuthProxyRedirectError } from './authProxy'
+import { AuthProxyGate, AuthProxyRedirectError, RequestHeldError } from './authProxy'
 import { ApiClient, ApiError, apiErrorMessage, errorBodyForMessage } from './client'
 
 describe('ApiClient error mapping', () => {
@@ -758,9 +758,10 @@ describe('ApiClient auth proxy redirect', () => {
             .mockResolvedValueOnce(opaqueRedirect())
             .mockRejectedValueOnce(new TypeError('Failed to fetch'))
 
-        const api = new ApiClient('test-token', { baseUrl: 'https://hub.example' })
+        const redirectGate = new AuthProxyGate({ probeUrl: 'https://hub.example/api/features' })
+        const api = new ApiClient('test-token', { baseUrl: 'https://hub.example', redirectGate })
         await expect(api.getMachines()).rejects.toBeInstanceOf(AuthProxyRedirectError)
-        await expect(run(api)).rejects.toBeInstanceOf(AuthProxyRedirectError)
+        await expect(run(api)).rejects.toBeInstanceOf(RequestHeldError)
         expect(fetchMock).toHaveBeenCalledTimes(2)
     })
 
