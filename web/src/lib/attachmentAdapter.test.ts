@@ -184,6 +184,12 @@ describe('attachmentAdapter image previews', () => {
         expect(emitted.at(-1)?.previewUrl).toBeDefined()
     })
 
+    it('keeps an unknown extension generic even when it names an object property', async () => {
+        const { uploadFile } = await collectAdditions(new File(['text'], 'notes.constructor'))
+
+        expect(uploadFile).toHaveBeenCalledWith('session-1', 'notes.constructor', expect.any(String), 'application/octet-stream')
+    })
+
     it('does not generate previews for non-image attachments', async () => {
         const file = new File(['notes'], 'notes.txt', { type: 'text/plain' })
         const { emitted } = await collectAdditions(file)

@@ -351,4 +351,33 @@ describe('ImagePreview HEIC fallback', () => {
         createObjectURL.mockRestore()
         revokeObjectURL.mockRestore()
     })
+
+    it('shows a converted image again after navigating away and back', async () => {
+        let created = 0
+        const createObjectURL = vi.spyOn(URL, 'createObjectURL').mockImplementation(() => `blob:converted-${created++}`)
+        const revokeObjectURL = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {})
+        heicTo.mockReset().mockResolvedValue(new Blob(['jpeg'], { type: 'image/jpeg' }))
+        const src = heicSource('return')
+        render(
+            <>
+                <ImagePreview src={src} fileName="return.heic" label="Return" />
+                <ImagePreview src="/other.png" fileName="other.png" label="Other" />
+            </>
+        )
+
+        fireEvent.click(screen.getByRole('button', { name: /return/i }))
+        const dialog = within(screen.getByRole('dialog'))
+        const shown = () => dialog.getByRole('img', { name: 'Return' })
+        fireEvent.error(shown())
+        await waitFor(() => expect(shown()).toHaveAttribute('src', 'blob:converted-0'))
+
+        fireEvent.click(screen.getByRole('button', { name: 'Next image' }))
+        fireEvent.click(screen.getByRole('button', { name: 'Previous image' }))
+        expect(shown()).toHaveAttribute('src', src)
+        fireEvent.error(shown())
+        await waitFor(() => expect(shown()).toHaveAttribute('src', 'blob:converted-1'))
+        expect(heicTo).toHaveBeenCalledTimes(1)
+        createObjectURL.mockRestore()
+        revokeObjectURL.mockRestore()
+    })
 })

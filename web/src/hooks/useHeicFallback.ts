@@ -67,7 +67,10 @@ export function useHeicFallback(src: string, onError?: ImageErrorHandler) {
         if (!converted) return
         const url = URL.createObjectURL(converted.blob)
         setObjectUrl({ src: converted.src, url })
-        return () => URL.revokeObjectURL(url)
+        return () => {
+            URL.revokeObjectURL(url)
+            setObjectUrl(null)
+        }
     }, [converted])
 
     const url = objectUrl?.src === src ? objectUrl.url : null
