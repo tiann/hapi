@@ -408,10 +408,15 @@ export class Store {
 
     /** The file only gets smaller when the WAL is written back to it. */
     checkpoint(): boolean {
-        const result = this.db.query('PRAGMA wal_checkpoint(PASSIVE)').get() as {
-            busy: number; log: number; checkpointed: number
+        // Do not wait for readers on the hub thread. A busy checkpoint is
+        // retried on the next maintenance tick, even with an empty freelist.
+        this.db.exec('PRAGMA busy_timeout = 0')
+        try {
+            const result = this.db.query('PRAGMA wal_checkpoint(TRUNCATE)').get() as { busy: number }
+            return result.busy === 0
+        } finally {
+            this.db.exec('PRAGMA busy_timeout = 5000')
         }
-        return !result.busy && result.log === result.checkpointed
     }
 
     close(): void {

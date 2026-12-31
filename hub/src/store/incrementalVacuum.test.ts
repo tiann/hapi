@@ -1,4 +1,5 @@
-import { afterEach, beforeEach, describe, expect, it, spyOn } from 'bun:test'
+import { afterEach, beforeEach, describe, expect, it } from 'bun:test'
+import { Database } from 'bun:sqlite'
 import * as fs from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -30,15 +31,19 @@ describe('incremental vacuum', () => {
         const before = fs.statSync(path).size
 
         // A reader can prevent the first checkpoint from truncating the file.
-        const checkpoint = spyOn(store, 'checkpoint').mockReturnValueOnce(false)
+        const reader = new Database(path, { readonly: true })
+        reader.exec('BEGIN; SELECT COUNT(*) FROM messages')
+        try {
+            await engine.releaseFreePages()
+            expect(fs.statSync(`${path}-wal`).size).toBeGreaterThan(0)
+        } finally {
+            reader.close(true)
+        }
         await engine.releaseFreePages()
-        expect(checkpoint).toHaveBeenCalledTimes(1)
-        await engine.releaseFreePages()
-        expect(checkpoint).toHaveBeenCalledTimes(2)
         engine.stop()
 
         expect(before).toBeGreaterThan(10_000_000)
-        expect(fs.statSync(path).size).toBeLessThan(before / 5)
+        expect(fs.statSync(path).size + fs.statSync(`${path}-wal`).size).toBeLessThan(before / 5)
         store.close()
     })
 })
