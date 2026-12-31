@@ -81,6 +81,7 @@ export class StorageUsageService {
                     !session
                     || !isDeletable(session, Boolean(engine.getPrimaryAttachedJob(id)))
                     || lastUsedAt(session, this.newestMessageAt(id)) >= lastUsedBefore
+                    || (this.store.sessions.getSession(id)?.updatedAt ?? Infinity) >= lastUsedBefore
                 ) continue
                 title = getSessionTitle(session)
                 await engine.deleteSession(id)

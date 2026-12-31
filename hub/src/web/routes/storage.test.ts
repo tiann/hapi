@@ -1,3 +1,4 @@
+import { AGENT_MESSAGE_PAYLOAD_TYPE } from '@hapi/protocol'
 import type { Database } from 'bun:sqlite'
 import { afterEach, describe, expect, it } from 'bun:test'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
@@ -148,6 +149,25 @@ describe('storage usage and clean-up', () => {
         const { cleanup } = await hub.poll((usage) => !usage.cleanup!.running)
         expect(cleanup).toMatchObject({ deleted: 0, failed: [] })
         expect(messages.getAllMessages(target)).toHaveLength(2)
+    })
+
+    it('keeps old sessions with newly merged tool output even when the session cache is stale', async () => {
+        using hub = await setUp()
+        const id = hub.addSession('late tool output', 100)
+        const tick = (status: string) => hub.store.messages.upsertToolCallMessage(id, {
+            role: 'agent',
+            content: { type: AGENT_MESSAGE_PAYLOAD_TYPE, data: { type: 'tool-call', callId: 'c', name: 'Read', status } }
+        }, 'c')
+        tick('in_progress')
+        const old = Date.now() - 100 * DAY
+        hub.db.prepare('UPDATE messages SET created_at = ?, invoked_at = ?, received_at = ? WHERE session_id = ?').run(old, old, old, id)
+        hub.db.prepare('UPDATE sessions SET updated_at = ? WHERE id = ?').run(old, id)
+        expect(tick('completed').updated).toBe(true)
+
+        await hub.cleanUp({ sessionIds: [id], olderThanDays: 90 })
+        const { cleanup } = await hub.poll((usage) => !usage.cleanup!.running)
+        expect(cleanup).toMatchObject({ deleted: 0, failed: [] })
+        expect(hub.store.sessions.getSession(id)).not.toBeNull()
     })
 
     it('deletes only old, archived, idle sessions and reports the ones that fail', async () => {

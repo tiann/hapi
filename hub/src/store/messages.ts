@@ -750,6 +750,10 @@ function mergeIntoToolCallRow(db: Database, existing: DbMessageRow, content: unk
     // Same in-place content swap as the queued-message edit path
     // (syncNativeQueuedMessage): no new seq, no content_revision bump.
     prepareCached(db, 'UPDATE messages SET content = ? WHERE id = ?').run(encoded, existing.id)
+    // Preserve the original receipt and ordering, but record this new activity
+    // durably so retention cannot remove a session with fresh tool output.
+    prepareCached(db, 'UPDATE sessions SET updated_at = MAX(updated_at, ?) WHERE id = ?')
+        .run(Date.now(), existing.session_id)
     const row = prepareCached(db, 'SELECT * FROM messages WHERE id = ?').get(existing.id) as DbMessageRow | undefined
     if (!row) throw new Error('Failed to update tool-call message')
     return { message: toStoredMessage(row), updated: true }
@@ -776,20 +780,7 @@ export function upsertToolCallMessage(
         if (!existing) {
             return { message: addMessage(db, sessionId, content, localId, undefined, createdAt), updated: false }
         }
-        const storedContent = decodeMessageContent(existing.content)
-        const mergedContent = truncateOversizedMessageContent(mergeToolCallContent(storedContent, content))
-        // A re-emitted tick that changes nothing must not rewrite the row:
-        // only observable content changes touch the database.
-        if (isDeepStrictEqual(mergedContent, storedContent)) {
-            return { message: toStoredMessage(existing), updated: true }
-        }
-        const encoded = encodeMessageContent(mergedContent)
-        // Same in-place content swap as the queued-message edit path
-        // (syncNativeQueuedMessage): no new seq, no content_revision bump.
-        prepareCached(db, 'UPDATE messages SET content = ? WHERE id = ?').run(encoded, existing.id)
-        const row = prepareCached(db, 'SELECT * FROM messages WHERE id = ?').get(existing.id) as DbMessageRow | undefined
-        if (!row) throw new Error('Failed to update tool-call message')
-        return { message: toStoredMessage(row), updated: true }
+        return mergeIntoToolCallRow(db, existing, content)
     })()
 }
 
