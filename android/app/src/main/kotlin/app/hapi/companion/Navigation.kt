@@ -625,6 +625,10 @@ fun HapiNavigation() {
                         // session detail is in scope.
                         sessionFileImageLoader = hubGraph.sessionFileImageLoader,
                         sessionId = sessionId,
+                        peerWorkspacePath = { peerId ->
+                            val sessions by hubGraph.sessionStore.sessions.collectAsState()
+                            sessions.firstOrNull { it.id == peerId }?.metadata?.path
+                        },
                     )
                 },
                 onBack = closeChat,
@@ -641,6 +645,9 @@ fun HapiNavigation() {
                     // Chat citations open full mode; the cited line renders as
                     // a hint chip (no per-line highlight — B-M4c trade-off).
                     navController.navigate(Routes.fileViewer(sessionId, path, mode = "file", line = line))
+                },
+                onOpenSessionFile = { targetId, path, line ->
+                    navController.navigate(Routes.fileViewer(targetId, path, mode = "file", line = line))
                 },
                 onOpenSession = { targetId -> navController.navigateToCitedSession(targetId) },
                 onOpenScratchlist = { navController.navigate(Routes.scratchlist(sessionId)) },

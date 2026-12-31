@@ -7,7 +7,7 @@ import { exportSettings, importSettings, SETTINGS_STORAGE_KEYS } from './setting
 /**
  * `hapi*` literals in storage code that are NOT settings: data, drafts, history,
  * per-session/per-path UI state, last-used values, dismissals, device-bound
- * state, credentials, trust grants, and event names.
+ * state, credentials, and trust grants.
  */
 const NOT_SETTINGS_KEYS = new Set([
     // Credentials, hub, device-bound state
@@ -57,31 +57,15 @@ const NOT_SETTINGS_KEYS = new Set([
     'hapi-voice-context-notice',
     'hapi.scratchlist.v2.banner-dismissed.',
     'hapi.scratchlist.v2.migrated.',
-    // Not storage keys: CSS class names
-    'hapi-share-export-root',
-    'hapi-share-hidden-content-spacer',
-    'hapi-share-preview-root',
-    'hapi-share-preview-scroll',
-    // Not storage keys: event names and the export file format tag
-    'hapi-web-settings',
-    'hapi-chat-shortcuts-change',
-    'hapi-color-theme-change',
-    'hapi-composer-toolbar-layout-change',
-    'hapi-session-preview-limit-changed',
-    'hapi-tool-card-display-mode-change',
-    'hapi-transcription-providers-refresh',
-    'hapi-voice-backends-refresh',
-    'hapi-voice-input-change',
-    'hapi.push.subscriptionChanged',
-    'hapi.sessionReadState.changed',
-    'hapi:codex-imported-sessions-updated',
-    // Share preview DOM classes, not storage keys.
-    'hapi-share-preview-fullscreen',
-    'hapi-share-hidden-content-spacer',
-    'hapi-share-export-root',
-    'hapi-share-preview-scroll',
-    'hapi-share-preview-root',
 ])
+
+/**
+ * A `hapi*` literal assigned to a `*KEY*`/`*PREFIX*`/`*STORAGE*` constant, returned
+ * from a function, or passed to a storage call. Class names and event names in the
+ * same files do not match.
+ */
+const STORAGE_KEY_LITERAL =
+    /(?:\b\w*(?:KEY|PREFIX|STORAGE)\w*\s*=\s*|\breturn\s+|Storage\.(?:get|set|remove)Item\(\s*)['"`](hapi[-._:][\w.:-]*)/g
 
 function sourceFiles(dir: string): string[] {
     return readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
@@ -95,13 +79,15 @@ describe('SETTINGS_STORAGE_KEYS', () => {
     it('classifies every hapi storage key as setting or not', () => {
         const roots = [resolve(__dirname, '..'), resolve(__dirname, '../../../shared/src')]
         const found = new Set<string>()
+        const declared = new Set<string>()
         for (const file of roots.flatMap(sourceFiles)) {
             const source = readFileSync(file, 'utf8')
             if (!/localStorage|STORAGE_KEY/.test(source)) continue
             for (const match of source.matchAll(/['"`](hapi[-._:][\w.:-]*)/g)) found.add(match[1])
+            for (const match of source.matchAll(STORAGE_KEY_LITERAL)) declared.add(match[1])
         }
         const settings = new Set(SETTINGS_STORAGE_KEYS)
-        const unclassified = [...found].filter((key) => !settings.has(key) && !NOT_SETTINGS_KEYS.has(key))
+        const unclassified = [...declared].filter((key) => !settings.has(key) && !NOT_SETTINGS_KEYS.has(key))
         expect(unclassified, 'Add new keys to SETTINGS_STORAGE_KEYS (settingsTransfer.ts) or NOT_SETTINGS_KEYS (this file)').toEqual([])
         expect(SETTINGS_STORAGE_KEYS.filter((key) => NOT_SETTINGS_KEYS.has(key))).toEqual([])
         expect(SETTINGS_STORAGE_KEYS.filter((key) => !found.has(key)), 'Stale settings keys').toEqual([])

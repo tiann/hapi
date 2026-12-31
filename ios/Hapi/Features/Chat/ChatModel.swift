@@ -789,6 +789,7 @@ final class ChatModel {
                     guard !streamingIds.contains(block.stableId),
                           case .block(let value) = block else { return [] }
                     switch value {
+                    case .userText(let text): return text.sessionReceipt?.replies.map(\.text) ?? []
                     case .agentText(let text): return [text.text]
                     case .agentReasoning(let text): return [text.text]
                     case .toolCall(let block): return planProposalMarkdown(block.tool).map { [$0] } ?? []

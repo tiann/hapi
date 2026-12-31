@@ -847,7 +847,7 @@ describe('search target loading', () => {
             await Promise.resolve()
         })
 
-        expect(onLoadMessageContext).toHaveBeenCalledWith('target-message')
+        expect(onLoadMessageContext).toHaveBeenCalledWith('target-message', expect.objectContaining({ isCurrent: expect.any(Function) }))
         expect(onInitialTargetConsumed).not.toHaveBeenCalled()
 
         await act(async () => {

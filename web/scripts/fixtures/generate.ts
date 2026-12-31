@@ -7,6 +7,8 @@ import { buildModesCatalog } from './modesCatalog'
 import { buildPaginationFixtureDocument } from './pagination/build'
 import { paginationFixtureCases } from './pagination/cases'
 import { runFixturePipeline } from './pipeline'
+import { buildReceiptFixtureDocument } from './receipts/build'
+import { receiptFixtureCases } from './receipts/cases'
 import { toCanonicalJson } from './serialize'
 import { buildSseFixtureDocument } from './sse/build'
 import { sseFixtureCases } from './sse/cases'
@@ -79,6 +81,12 @@ export async function generateAllFixtures(): Promise<void> {
     }
     pruneSuite(pagination)
 
+    const receipts = openSuite('receipts')
+    for (const fixtureCase of receiptFixtureCases) {
+        writeSuiteDocument(receipts, fixtureCase.name, buildReceiptFixtureDocument(fixtureCase))
+    }
+    pruneSuite(receipts)
+
     // Catalogs: reference tables generated from shared/src modules (not from
     // the chat pipeline). Same canonical serialization and drift gate.
     const catalogsDir = join(FIXTURES_DIR, 'catalogs')
@@ -87,7 +95,7 @@ export async function generateAllFixtures(): Promise<void> {
 
     writeFileSync(join(FIXTURES_DIR, 'VERSION'), `${FIXTURE_VERSION}\n`)
     console.log(
-        `Wrote ${chat.names.size} chat + ${sse.names.size} sse + ${pagination.names.size} pagination fixtures `
+        `Wrote ${chat.names.size} chat + ${sse.names.size} sse + ${pagination.names.size} pagination + ${receipts.names.size} receipt fixtures `
         + `+ catalogs/modes.json (fixtureVersion ${FIXTURE_VERSION}) to ${FIXTURES_DIR}`
     )
 }
