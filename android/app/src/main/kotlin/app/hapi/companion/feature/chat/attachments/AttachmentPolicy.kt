@@ -77,8 +77,10 @@ object AttachmentPolicy {
      * Recompressible images over the threshold are compressed even when the
      * original exceeds 50 MB — downscaling brings any camera photo far under
      * the cap (the post-compression size is re-checked by the preparer).
+     * HEIC is always converted, because agents cannot read it.
      */
     fun planFor(mimeType: String, sizeBytes: Long): Plan = when {
+        isHeicMime(mimeType) -> Plan.CompressImage
         isRecompressibleImageMime(mimeType) && sizeBytes > IMAGE_COMPRESS_THRESHOLD_BYTES ->
             Plan.CompressImage
         sizeBytes > MAX_UPLOAD_BYTES -> Plan.Reject
@@ -93,6 +95,9 @@ object AttachmentPolicy {
 
     fun isRecompressibleImageMime(mimeType: String): Boolean =
         mimeType.lowercase() in RECOMPRESSIBLE_IMAGE_MIMES
+
+    private fun isHeicMime(mimeType: String): Boolean =
+        mimeType.lowercase() in setOf("image/heic", "image/heif")
 
     /**
      * Power-of-two `BitmapFactory.Options.inSampleSize` so the decoded bitmap

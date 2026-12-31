@@ -1,10 +1,8 @@
 import { useCallback, useEffect, useRef, useState, type SyntheticEvent } from 'react'
 import { isHeicImage } from '@hapi/protocol'
+import { heicToJpeg, MAX_HEIC_BYTES } from '@/lib/heic'
 
 type ImageErrorHandler = (event: SyntheticEvent<HTMLImageElement>) => void
-
-/** Matches the CLI limit for media shown in chat. */
-const MAX_HEIC_BYTES = 25 * 1024 * 1024
 
 async function decodeHeic(src: string): Promise<Blob | null> {
     const response = await fetch(src)
@@ -12,9 +10,7 @@ async function decodeHeic(src: string): Promise<Blob | null> {
     if (Number(response.headers.get('content-length')) > MAX_HEIC_BYTES) return null
     const bytes = await response.arrayBuffer()
     if (!isHeicImage(new Uint8Array(bytes))) return null
-    // The decoder is about 3 MB, so load it only when a HEIC image needs it.
-    const { heicTo } = await import('heic-to/csp')
-    return await heicTo({ blob: new Blob([bytes]), type: 'image/jpeg', quality: 0.92 })
+    return await heicToJpeg(new Blob([bytes]))
 }
 
 const MAX_CACHED_CONVERSIONS = 8

@@ -1,4 +1,8 @@
+import type { PendingAttachment } from '@assistant-ui/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+
+const heicTo = vi.hoisted(() => vi.fn())
+vi.mock('heic-to/csp', () => ({ heicTo }))
 
 async function collectAdditions(
     file: File,
@@ -177,11 +181,43 @@ describe('attachmentAdapter image previews', () => {
         expect(readSpy).toHaveBeenCalledTimes(1)
     })
 
-    it.each(['', 'application/octet-stream'])('previews a HEIC file reported with type "%s"', async (type) => {
-        const { emitted, uploadFile } = await collectAdditions(new File(['image'], 'IMG_0001.HEIC', { type }))
+    it.each(['image/heic', '', 'application/octet-stream'])('uploads a HEIC file reported with type "%s" as JPEG', async (type) => {
+        heicTo.mockResolvedValueOnce(new Blob(['jpeg'], { type: 'image/jpeg' }))
+        const original = new File(['image'], 'IMG_0001.HEIC', { type })
+        const { emitted, uploadFile } = await collectAdditions(original)
+
+        expect(emitted[0]).toMatchObject({ file: original, status: { type: 'running' } })
+        expect(uploadFile).toHaveBeenCalledWith('session-1', 'IMG_0001.jpg', btoa('jpeg'), 'image/jpeg')
+        expect(emitted.at(-1)).toMatchObject({
+            id: emitted[0].id,
+            name: 'IMG_0001.jpg',
+            contentType: 'image/jpeg',
+            previewUrl: `data:image/jpeg;base64,${btoa('jpeg')}`,
+            status: { type: 'requires-action' },
+        })
+    })
+
+    it('uploads the original HEIC file when it cannot be converted', async () => {
+        heicTo.mockRejectedValueOnce(new Error('decode failed'))
+        const { emitted, uploadFile } = await collectAdditions(new File(['image'], 'IMG_0001.HEIC'))
 
         expect(uploadFile).toHaveBeenCalledWith('session-1', 'IMG_0001.HEIC', expect.any(String), 'image/heic')
         expect(emitted.at(-1)?.previewUrl).toBeDefined()
+    })
+
+    it('does not upload a HEIC file removed while it is being converted', async () => {
+        const { createAttachmentAdapter } = await import('./attachmentAdapter')
+        const uploadFile = vi.fn()
+        const adapter = createAttachmentAdapter({ uploadFile } as never, 'session-1')
+        const additions = adapter.add({ file: new File(['image'], 'IMG_0001.HEIC') }) as AsyncGenerator<PendingAttachment>
+        const { value: chip } = await additions.next()
+        heicTo.mockImplementationOnce(async () => {
+            await adapter.remove(chip)
+            return new Blob(['jpeg'])
+        })
+
+        expect((await additions.next()).done).toBe(true)
+        expect(uploadFile).not.toHaveBeenCalled()
     })
 
     it('keeps the generic type of other image formats', async () => {

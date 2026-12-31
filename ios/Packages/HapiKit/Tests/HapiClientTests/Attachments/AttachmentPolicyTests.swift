@@ -29,6 +29,11 @@ struct AttachmentPolicyTests {
         #expect(AttachmentPolicy.plan(forMimeType: "image/jpeg", sizeBytes: 4 * mb) == .keepOriginal)
     }
 
+    @Test func heicIsConvertedAtAnySize() {
+        #expect(AttachmentPolicy.plan(forMimeType: "image/heic", sizeBytes: 1 * mb) == .compressImage)
+        #expect(AttachmentPolicy.plan(forMimeType: "image/HEIF", sizeBytes: 1 * mb) == .compressImage)
+    }
+
     @Test func oversizedRecompressibleImagesAreStillCompressedNotRejected() {
         // Downscaling brings any camera photo far under the cap; the preparer
         // re-checks the compressed size against the 50 MB contract.

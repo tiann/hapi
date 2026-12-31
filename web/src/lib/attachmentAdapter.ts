@@ -8,6 +8,7 @@ import {
 import { ApiError, type ApiClient } from '@/api/client'
 import type { AttachmentMetadata } from '@/types/api'
 import { getFileMimeType, isImageMimeType } from '@/lib/fileAttachments'
+import { heicFileToJpeg } from '@/lib/heic'
 import { randomId } from '@/lib/randomId'
 import { getRestoredUploadMetadata } from '@/lib/composer-attachment-drafts'
 import type { AttachmentDraftHandoff } from '@/lib/composer-draft-transfer'
@@ -86,7 +87,8 @@ export function createAttachmentAdapter(
         // this adapter's add() method can run.
         accept: '*',
 
-        async *add({ file }): AsyncGenerator<PendingAttachment> {
+        async *add({ file: pickedFile }): AsyncGenerator<PendingAttachment> {
+            let file = pickedFile
             // Upload paths are scoped to the session that created them. An
             // inactive composer may resume into a different session id, so its
             // persisted file must follow the normal resolve/transfer flow and
@@ -110,7 +112,7 @@ export function createAttachmentAdapter(
             }
 
             const id = restored?.id ?? randomId()
-            const contentType = getFileMimeType(file)
+            let contentType = getFileMimeType(file)
             const makeIncomplete = (retryable: boolean): PendingUploadAttachment => ({
                 id,
                 type: 'file',
@@ -126,6 +128,23 @@ export function createAttachmentAdapter(
             let finalized = false
 
             try {
+                if (/^image\/hei[cf]$/i.test(contentType)) {
+                    // Show the chip right away: converting a large photo takes seconds.
+                    yield {
+                        id,
+                        type: 'file',
+                        name: file.name,
+                        contentType,
+                        file,
+                        status: { type: 'running', reason: 'uploading', progress: 0 },
+                    } as PendingUploadAttachment
+                    file = await heicFileToJpeg(file) ?? file
+                    contentType = getFileMimeType(file)
+                    if (cancelledAttachmentIds.has(id)) {
+                        return
+                    }
+                }
+
                 if (isImageMimeType(contentType) && file.size <= MAX_PREVIEW_BYTES) {
                     try {
                         previewUrl = await fileToDataUrl(file)

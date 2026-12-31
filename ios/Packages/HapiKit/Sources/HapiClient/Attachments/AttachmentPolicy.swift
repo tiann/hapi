@@ -68,7 +68,11 @@ public enum AttachmentPolicy {
     /// Recompressible images over the threshold are compressed even when the
     /// original exceeds 50 MB — downscaling brings any camera photo far under
     /// the cap (the post-compression size is re-checked by the preparer).
+    /// HEIC is always converted, because agents cannot read it.
     public static func plan(forMimeType mimeType: String, sizeBytes: Int) -> Plan {
+        if isHeicMime(mimeType) {
+            return .compressImage
+        }
         if isRecompressibleImageMime(mimeType), sizeBytes > imageCompressThresholdBytes {
             return .compressImage
         }
@@ -89,6 +93,10 @@ public enum AttachmentPolicy {
 
     public static func isRecompressibleImageMime(_ mimeType: String) -> Bool {
         recompressibleImageMimes.contains(mimeType.lowercased())
+    }
+
+    private static func isHeicMime(_ mimeType: String) -> Bool {
+        ["image/heic", "image/heif"].contains(mimeType.lowercased())
     }
 
     // The Android policy also carries `sampleSizeFor` (a BitmapFactory

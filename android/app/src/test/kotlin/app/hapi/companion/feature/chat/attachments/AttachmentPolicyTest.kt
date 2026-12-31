@@ -35,6 +35,12 @@ class AttachmentPolicyTest {
     }
 
     @Test
+    fun `heic is converted at any size`() {
+        assertEquals(Plan.CompressImage, AttachmentPolicy.planFor("image/heic", 1 * MB))
+        assertEquals(Plan.CompressImage, AttachmentPolicy.planFor("image/HEIF", 1 * MB))
+    }
+
+    @Test
     fun `oversized recompressible images are still compressed, not rejected`() {
         // Downscaling brings any camera photo far under the cap; the preparer
         // re-checks the compressed size against the 50 MB contract.
