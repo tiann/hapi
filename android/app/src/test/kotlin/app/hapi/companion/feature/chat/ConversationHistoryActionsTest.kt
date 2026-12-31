@@ -30,11 +30,12 @@ class ConversationHistoryActionsTest {
     // ---------------------------------------------------------------- user --
 
     @Test
-    fun `latest boundary user row with a native point offers fork current and rewind`() {
+    fun `latest boundary user row with a native point offers both forks and rewind`() {
         // Web showRewind = rewindToMessage && hasNativePoint — no boundary
         // exclusion: rewinding to the last point lands on this same message.
         val actions = messageHistoryActions("user", "lm-2", "user-text:u2", fullGate)
         assertEquals(HistoryActionKind.ForkCurrent, actions.fork)
+        assertTrue(actions.forkBefore)
         assertTrue(actions.rewind)
     }
 
@@ -43,6 +44,7 @@ class ConversationHistoryActionsTest {
         val gate = fullGate.copy(historyPoints = mapOf("lm-1" to true))
         val actions = messageHistoryActions("user", "lm-2", "user-text:u2", gate)
         assertEquals(HistoryActionKind.ForkCurrent, actions.fork)
+        assertFalse(actions.forkBefore)
         assertFalse(actions.rewind)
     }
 
@@ -50,6 +52,7 @@ class ConversationHistoryActionsTest {
     fun `older user row with a native point offers historical fork and rewind`() {
         val actions = messageHistoryActions("user", "lm-1", "user-text:u1", fullGate)
         assertEquals(HistoryActionKind.ForkAtMessage, actions.fork)
+        assertFalse(actions.forkBefore)
         assertTrue(actions.rewind)
     }
 

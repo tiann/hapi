@@ -425,6 +425,7 @@
 
     <!-- Conversation history: fork / rewind message actions (web message.fork.*) -->
     <string name="chat_history_fork">Fork</string>
+    <string name="chat_history_fork_before">Fork before this message</string>
     <string name="chat_history_fork_confirm_title">Fork conversation</string>
     <string name="chat_history_fork_confirm_description">Create a new session from this point?\nThe current session will not be changed.</string>
     <string name="chat_history_fork_pending">Forking…</string>
