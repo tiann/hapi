@@ -13,6 +13,7 @@ import {
     VISIBLE_WINDOW_SIZE,
     activateMessageWindow,
     appendOptimisticMessage,
+    cancelOlderMessageLoad,
     clearMessageWindow,
     fetchOlderMessages,
     OLDER_LOAD_WINDOW_SIZE,
@@ -2076,6 +2077,64 @@ describe('reading forward from a context window', () => {
         expect(getMessageWindowState(id).messages.map((m) => m.id)).toEqual(['target', 'mid', 'head'])
     })
 
+    it.each([
+        ['with more pages', true, 100],
+        ['on the last page', false, 60]
+    ])('leaves a stale queued prompt acked past the forward page to the next one, %s', async (_, hasMore, headSeq) => {
+        const id = sessionId(`context-forward-stale-queued-ack-${headSeq}`)
+        const target = makeAgentMessage({ id: 'target', seq: 40, at: 40_000 })
+        const getMessages = vi.fn()
+        const api = createApi(getMessages)
+        api.getMessageContext = vi.fn(async () => contextResponse([target], {
+            epoch: 7,
+            hasMore: false,
+            nextBeforeAt: 40_000,
+            nextBeforeSeq: 40,
+            snapshotHeadAt: headSeq * 1_000,
+            snapshotHeadSeq: headSeq,
+            targetMessageId: 'target'
+        }))
+        await expect(loadMessageContext(api, id, 'target')).resolves.toBe(true)
+
+        // The prompt was consumed before this page response arrived, but the
+        // response still lists it as queued.
+        markMessagesConsumed(id, ['p-local'], 90_000)
+
+        getMessages.mockResolvedValueOnce(afterResponse([
+            makeAgentMessage({ id: 'mid', seq: 60, at: 60_000 }),
+            makeUserMessage({ id: 'p1', localId: 'p-local', seq: null, createdAt: 50_000, invokedAt: null, status: 'queued' })
+        ], {
+            epoch: 7,
+            hasMore,
+            nextAfterAt: 60_000,
+            nextAfterSeq: 60,
+            snapshotHeadAt: headSeq * 1_000,
+            snapshotHeadSeq: headSeq
+        }))
+        const first = await fetchNewerMessages(api, id)
+
+        expect(first.kind).toBe('loaded')
+        expect(getMessageWindowState(id).messages.map((m) => m.id)).toEqual(['target', 'mid'])
+        expect(getMessageWindowState(id).hasMoreNewer).toBe(true)
+
+        getMessages.mockResolvedValueOnce(afterResponse([
+            makeUserMessage({ id: 'p1', localId: 'p-local', seq: null, createdAt: 50_000, invokedAt: null, status: 'queued' }),
+            makeAgentMessage({ id: 'head', seq: 100, at: 100_000 })
+        ], {
+            epoch: 7,
+            hasMore: false,
+            nextAfterAt: 100_000,
+            nextAfterSeq: 100,
+            snapshotHeadAt: 100_000,
+            snapshotHeadSeq: 100
+        }))
+        const second = await fetchNewerMessages(api, id)
+
+        expect(second.kind).toBe('caught-up')
+        expect(getMessageWindowState(id).messages.map((m) => m.id)).toEqual(['target', 'mid', 'p1', 'head'])
+        expect(getMessageWindowState(id).hasMoreNewer).toBe(false)
+    })
+
     it('keeps paging forward when rows were only stored late', async () => {
         const id = sessionId('context-forward-late-rows')
         const getMessages = vi.fn().mockResolvedValueOnce(afterResponse([
@@ -2517,6 +2576,1391 @@ describe('reading forward from a context window', () => {
     })
 })
 
+describe('paging evicted newer rows back into ordinary history', () => {
+    const TOTAL = 1_600
+    const row = (seq: number) => makeAgentMessage({ id: `row-${seq}`, seq, at: seq * 1_000 })
+    const range = (from: number, to: number) =>
+        Array.from({ length: Math.max(0, to - from + 1) }, (_, index) => row(from + index))
+
+    /** A hub holding rows 1..head that answers latest/before/after pages. */
+    function createPagingApi(server: { head: number }) {
+        const getMessages = vi.fn(async (_id: string, query: {
+            beforeSeq?: number | null
+            afterSeq?: number | null
+            limit?: number
+        }) => {
+            const limit = query.limit ?? 200
+            if (query.afterSeq != null) {
+                const to = Math.min(server.head, query.afterSeq + limit)
+                return afterResponse(range(query.afterSeq + 1, to), {
+                    hasMore: to < server.head,
+                    nextAfterAt: to * 1_000,
+                    nextAfterSeq: to,
+                    snapshotHeadAt: server.head * 1_000,
+                    snapshotHeadSeq: server.head
+                })
+            }
+            const to = query.beforeSeq != null ? query.beforeSeq - 1 : server.head
+            const from = Math.max(1, to - limit + 1)
+            const page = { hasMore: from > 1, nextBeforeAt: from * 1_000, nextBeforeSeq: from }
+            return query.beforeSeq != null
+                ? beforeResponse(range(from, to), { epoch: 0, ...page })
+                : latestResponse(range(from, to), page)
+        })
+        return { api: createApi(getMessages), getMessages }
+    }
+
+    const seqs = (id: string) => getMessageWindowState(id).messages.map((message) => message.seq)
+
+    async function openAndLoadOlder(id: string, pages: number, server = { head: TOTAL }) {
+        const { api, getMessages } = createPagingApi(server)
+        await syncTailMessages(api, id)
+        for (let page = 0; page < pages; page += 1) {
+            expect((await fetchOlderMessages(api, id)).kind).toBe('applied')
+        }
+        return { api, getMessages, server }
+    }
+
+    it.each([
+        { window: 'full', pages: 3, retry: 'succeeds' },
+        { window: 'full', pages: 3, retry: 'fails' },
+        { window: 'full', pages: 3, retry: 'fails and another row follows' },
+        { window: 'full', pages: 3, retry: 'succeeds', then: 'a queued prompt' },
+        { window: 'full', pages: 3, retry: 'fails', then: 'a queued prompt' },
+        { window: 'trimmed', pages: 7, retry: 'succeeds' },
+        { window: 'trimmed', pages: 7, retry: 'fails' },
+        { window: 'trimmed', pages: 7, retry: 'fails and another row follows' },
+        { window: 'trimmed', pages: 7, retry: 'succeeds', then: 'a queued prompt' },
+        { window: 'trimmed', pages: 7, retry: 'fails', then: 'a queued prompt' }
+    ])('finds a live row that a $window window drops during a reset when the second request $retry (then: $then)', async ({ window, pages, retry, then }) => {
+        const id = sessionId(`reset-live-row-${window}-${retry}-${then}`)
+        const { api, getMessages, server } = await openAndLoadOlder(id, pages)
+        setMessageViewMode(id, 'history')
+        const page = { hasMore: true, nextBeforeAt: 1_401_000, nextBeforeSeq: 1_401 }
+        getMessages.mockResolvedValueOnce(beforeResponse([], { ...page, epoch: 1 }))
+        getMessages.mockImplementationOnce(async () => {
+            // The hub answered before the row existed, so this page cannot carry it.
+            server.head = TOTAL + 1
+            ingestIncomingMessages(id, [row(TOTAL + 1)])
+            if (then) ingestIncomingMessages(id, [makeUserMessage({
+                id: 'later', localId: 'later-local', seq: TOTAL + 50, createdAt: (TOTAL + 50) * 1_000, invokedAt: null, scheduledAt: 9_000_000
+            })])
+            return latestResponse(range(1_401, TOTAL), page)
+        })
+        if (retry !== 'succeeds') getMessages.mockRejectedValueOnce(new Error('offline'))
+
+        expect(await fetchOlderMessages(api, id)).toEqual({ kind: 'stopped', reason: 'epoch-reset' })
+        expect(getMessageWindowState(id).hasMoreNewer).toBe(true)
+        await fetchNewerMessages(api, id)
+        if (retry === 'fails and another row follows') {
+            server.head = TOTAL + 2
+            ingestIncomingMessages(id, [row(TOTAL + 2)])
+        }
+        if (retry !== 'succeeds') await fetchNewerMessages(api, id)
+        expect(getMessageWindowState(id).hasMoreNewer).toBe(false)
+
+        const transcript = seqs(id).filter((seq) => seq !== TOTAL + 50)
+        expect(transcript.slice(-3)).toEqual(range(server.head - 2, server.head).map((message) => message.seq))
+        expect(getMessageWindowState(id).isSyncingTail).toBe(false)
+    })
+
+    it.each(['a cursor sync', 'a gap recovery'])('finds a live row that a full window drops when %s is answered with a reset', async (kind) => {
+        const id = sessionId(`reset-live-row-${kind}`)
+        const { api, getMessages, server } = await openAndLoadOlder(id, 3)
+        setMessageViewMode(id, 'history')
+        if (kind === 'a gap recovery') getMessages.mockResolvedValueOnce(afterResponse([], {
+            hasMore: false, nextAfterAt: TOTAL * 1_000, nextAfterSeq: TOTAL, snapshotHeadAt: TOTAL * 1_000, snapshotHeadSeq: TOTAL
+        }))
+        getMessages.mockImplementationOnce(async () => {
+            server.head = TOTAL + 1
+            ingestIncomingMessages(id, [row(TOTAL + 1)])
+            const response = latestResponse(range(1_401, TOTAL), { hasMore: true, nextBeforeAt: 1_401_000, nextBeforeSeq: 1_401 })
+            return { ...response, page: { ...response.page, reset: true } }
+        })
+
+        await (kind === 'a gap recovery' ? recoverWindowAfterGapResume(api, id) : syncTailMessages(api, id))
+        await vi.waitFor(() => expect(getMessageWindowState(id).isSyncingTail).toBe(false))
+
+        expect((await fetchNewerMessages(api, id)).kind).toBe('caught-up')
+        expect(seqs(id).slice(-2)).toEqual([TOTAL, TOTAL + 1])
+    })
+
+    it.each([1, 5])('shows %i live rows that a full window leaves out during a gap recovery', async (live) => {
+        const id = sessionId(`gap-recovery-live-rows-${live}`)
+        const { api, getMessages, server } = await openAndLoadOlder(id, 3)
+        setMessageViewMode(id, 'history')
+        getMessages.mockResolvedValueOnce(afterResponse([], {
+            hasMore: false, nextAfterAt: TOTAL * 1_000, nextAfterSeq: TOTAL, snapshotHeadAt: TOTAL * 1_000, snapshotHeadSeq: TOTAL
+        }))
+        getMessages.mockImplementationOnce(async () => {
+            // The hub answered before the rows existed, so this page cannot carry them.
+            server.head = TOTAL + live
+            ingestIncomingMessages(id, range(TOTAL + 1, server.head))
+            return latestResponse(range(1_401, TOTAL), { hasMore: true, nextBeforeAt: 1_401_000, nextBeforeSeq: 1_401 })
+        })
+        const shown = seqs(id)
+        await recoverWindowAfterGapResume(api, id)
+        await vi.waitFor(() => expect(getMessageWindowState(id).isSyncingTail).toBe(false))
+        expect(seqs(id)).toEqual(shown)
+        expect(getMessageWindowState(id).hasMoreNewer).toBe(true)
+
+        setMessageViewMode(id, 'tail')
+        await syncTailMessages(api, id, { ensureAfterCurrent: true })
+        expect(seqs(id).slice(-live - 1)).toEqual(range(TOTAL, TOTAL + live).map((message) => message.seq))
+    })
+
+    it.each([
+        { window: 'trimmed', pages: 7, caughtUp: false },
+        { window: 'caught-up', pages: 5, caughtUp: true }
+    ])('keeps a $window window over a reconnect and pages on to the rows missed meanwhile', async ({ window, pages, caughtUp }) => {
+        const id = sessionId(`reconnect-pages-on-${window}`)
+        const { api, server } = await openAndLoadOlder(id, pages)
+        setMessageViewMode(id, 'history')
+        const pageToHead = async () => {
+            for (let guard = 0; guard < 20 && getMessageWindowState(id).hasMoreNewer; guard += 1) {
+                await fetchNewerMessages(api, id)
+            }
+        }
+        if (caughtUp) await pageToHead()
+        const shown = seqs(id)
+
+        // Stored without a connection, then one more arrives live before the check ends.
+        server.head = TOTAL + 250
+        const recovering = recoverWindowAfterGapResume(api, id)
+        server.head += 1
+        ingestIncomingMessages(id, [row(server.head)])
+        await recovering
+        expect(seqs(id)).toEqual(shown)
+
+        const from = shown.at(-1)!
+        const read: Array<number | null> = []
+        for (let guard = 0; guard < 20 && getMessageWindowState(id).hasMoreNewer; guard += 1) {
+            const before = seqs(id).at(-1)!
+            await fetchNewerMessages(api, id)
+            read.push(...seqs(id).filter((seq) => seq! > before))
+        }
+        expect(read).toEqual(range(from + 1, server.head).map((message) => message.seq))
+    })
+
+    async function openCaughtUpHistory(id: string) {
+        const session = await openAndLoadOlder(id, 5)
+        setMessageViewMode(id, 'history')
+        for (let guard = 0; guard < 20 && getMessageWindowState(id).hasMoreNewer; guard += 1) {
+            await fetchNewerMessages(session.api, id)
+        }
+        expect(seqs(id).at(-1)).toBe(session.server.head)
+        return session
+    }
+
+    it('pages on to the rows missed by a reconnect whose check failed', async () => {
+        const id = sessionId('reconnect-check-failed')
+        const { api, server } = await openCaughtUpHistory(id)
+
+        server.head += 10
+        vi.mocked(api.getMessages).mockRejectedValueOnce(new Error('offline'))
+        await recoverWindowAfterGapResume(api, id)
+        expect(getMessageWindowState(id).hasMoreNewer).toBe(true)
+
+        await fetchNewerMessages(api, id)
+        expect(seqs(id).slice(-11)).toEqual(range(TOTAL, server.head).map((message) => message.seq))
+    })
+
+    it('reports no newer rows after a reconnect that missed none', async () => {
+        const id = sessionId('reconnect-missed-none')
+        const { api } = await openCaughtUpHistory(id)
+
+        await recoverWindowAfterGapResume(api, id)
+        expect(getMessageWindowState(id).hasMoreNewer).toBe(false)
+    })
+
+    it('marks the evicted newer rows reachable and keeps loading older pages', async () => {
+        const id = sessionId('evicted-newer-flag')
+        await openAndLoadOlder(id, 5)
+
+        // 20 (cold tail) + 5 * 200 rows were loaded; the newest 220 were evicted.
+        const state = getMessageWindowState(id)
+        expect(seqs(id)).toEqual(range(581, 1_380).map((message) => message.seq))
+        expect(state.hasMoreNewer).toBe(true)
+        // The window no longer shows the tail, so it must not claim tail mode:
+        // the UI reads tail + requiresLatestReset as "still syncing".
+        expect(state.viewMode).toBe('history')
+    })
+
+    it('leaves the tail state alone while nothing is evicted', async () => {
+        const id = sessionId('evicted-newer-none')
+        await openAndLoadOlder(id, 3)
+
+        const state = getMessageWindowState(id)
+        expect(state.messages).toHaveLength(620)
+        expect(state.hasMoreNewer).toBe(false)
+        expect(state.requiresLatestReset).toBe(false)
+        expect(state.viewMode).toBe('tail')
+    })
+
+    it('pages forward by position until the latest row is back, without holes', async () => {
+        const id = sessionId('evicted-newer-forward')
+        const { api, getMessages } = await openAndLoadOlder(id, 7)
+        expect(seqs(id).at(-1)).toBe(980)
+
+        await fetchNewerMessages(api, id)
+        expect(getMessages.mock.calls.at(-1)?.[1]).toMatchObject({ afterAt: 980_000, afterSeq: 980 })
+        expect(seqs(id).at(-1)).toBe(1_180)
+        expect(getMessageWindowState(id).hasMore).toBe(true)
+
+        await fetchNewerMessages(api, id)
+        await fetchNewerMessages(api, id)
+        expect((await fetchNewerMessages(api, id)).kind).toBe('caught-up')
+
+        const loaded = seqs(id)
+        expect(loaded).toEqual(range(loaded[0]!, TOTAL).map((message) => message.seq))
+        expect(getMessageWindowState(id).hasMoreNewer).toBe(false)
+    })
+
+    it('does not show a live row right after an old context', async () => {
+        const id = sessionId('live-row-after-context')
+        const server = { head: TOTAL }
+        const { api } = createPagingApi(server)
+        await syncTailMessages(api, id)
+        api.getMessageContext = vi.fn(async () => contextResponse(range(480, 520), {
+            epoch: 0,
+            hasMore: true,
+            nextBeforeAt: 480_000,
+            nextBeforeSeq: 480,
+            snapshotHeadAt: TOTAL * 1_000,
+            snapshotHeadSeq: TOTAL,
+            targetMessageId: 'row-500'
+        }))
+        expect(await loadMessageContext(api, id, 'row-500')).toBe(true)
+
+        server.head += 1
+        ingestIncomingMessages(id, [row(server.head)])
+        expect(seqs(id)).toEqual(range(480, 520).map((message) => message.seq))
+        expect(getMessageWindowState(id).hasMoreNewer).toBe(true)
+    })
+
+    it('keeps a live row reachable instead of splicing it across the gap', async () => {
+        const id = sessionId('evicted-newer-live')
+        const { api, server } = await openAndLoadOlder(id, 7)
+        server.head = TOTAL + 1
+        const tailRevision = getMessageWindowState(id).tailRevision
+        ingestIncomingMessages(id, [row(TOTAL + 1)])
+
+        expect(seqs(id)).not.toContain(TOTAL + 1)
+        expect(getMessageWindowState(id).tailRevision).toBe(tailRevision + 1)
+
+        for (let page = 0; page < 10 && getMessageWindowState(id).hasMoreNewer; page += 1) {
+            await fetchNewerMessages(api, id)
+        }
+        const loaded = seqs(id)
+        expect(loaded).toEqual(range(loaded[0]!, TOTAL + 1).map((message) => message.seq))
+    })
+
+    it('keeps a live row that lands while the last forward page is in flight', async () => {
+        const id = sessionId('evicted-newer-live-in-flight')
+        const { api, getMessages, server } = await openAndLoadOlder(id, 5)
+        await fetchNewerMessages(api, id)
+        expect(seqs(id).at(-1)).toBe(1_580)
+
+        // The hub answered before the row existed, so this page cannot carry it.
+        const page = afterResponse(range(1_581, TOTAL), {
+            nextAfterAt: TOTAL * 1_000,
+            nextAfterSeq: TOTAL,
+            snapshotHeadAt: TOTAL * 1_000,
+            snapshotHeadSeq: TOTAL
+        })
+        getMessages.mockImplementationOnce(async () => {
+            ingestIncomingMessages(id, [row(TOTAL + 1)])
+            return page
+        })
+        // This page says "no more", but the live row is already past it.
+        server.head = TOTAL + 1
+        expect((await fetchNewerMessages(api, id)).kind).toBe('loaded')
+        expect(seqs(id).at(-1)).toBe(TOTAL)
+        expect((await fetchNewerMessages(api, id)).kind).toBe('caught-up')
+        expect(seqs(id).at(-1)).toBe(TOTAL + 1)
+    })
+
+    it('keeps every loaded row when a live update edits one of them', async () => {
+        const id = sessionId('live-edit-keeps-window')
+        await openAndLoadOlder(id, 5)
+        const before = getMessageWindowState(id)
+        expect(before.messages).toHaveLength(OLDER_LOAD_WINDOW_SIZE)
+
+        ingestIncomingMessages(id, [{ ...before.messages[10]!, contentRevision: 2 }])
+        const after = getMessageWindowState(id)
+        expect(after.messages[10]!.contentRevision).toBe(2)
+        expect(seqs(id)).toEqual(before.messages.map((message) => message.seq))
+    })
+
+    it('leaves a new live row to forward paging instead of dropping the rows being read', async () => {
+        const id = sessionId('live-row-keeps-window')
+        const { api, server } = await openAndLoadOlder(id, 3)
+        setMessageViewMode(id, 'history')
+        const held = seqs(id)
+        expect(held.length).toBeGreaterThan(HISTORY_WINDOW_SIZE)
+
+        server.head = TOTAL + 1
+        ingestIncomingMessages(id, [row(TOTAL + 1)])
+        expect(seqs(id)).toEqual(held)
+        expect(getMessageWindowState(id).hasMoreNewer).toBe(true)
+
+        await fetchNewerMessages(api, id)
+        expect(seqs(id).at(-1)).toBe(TOTAL + 1)
+    })
+
+    it('keeps every loaded row when a prompt is queued while reading', async () => {
+        const id = sessionId('queued-row-keeps-window')
+        await openAndLoadOlder(id, 5)
+        const held = seqs(id)
+        ingestIncomingMessages(id, [makeUserMessage({
+            id: 'queued', localId: 'queued-local', seq: TOTAL + 1, createdAt: (TOTAL + 1) * 1_000, invokedAt: null
+        })])
+        const state = getMessageWindowState(id)
+        expect(state.messages.map((message) => message.id)).toContain('queued')
+        expect(state.messages.filter((message) => message.id !== 'queued').map((message) => message.seq)).toEqual(held)
+    })
+
+    it('leaves no hole when a live row lands while an older page loads at the tail', async () => {
+        const id = sessionId('older-load-live-row')
+        const { api, getMessages, server } = await openAndLoadOlder(id, 2)
+        const hub = getMessages.getMockImplementation()!
+        getMessages.mockImplementationOnce(async (...args) => {
+            const page = await hub(...args)
+            server.head = TOTAL + 1
+            ingestIncomingMessages(id, [row(TOTAL + 1)])
+            return page
+        })
+        const oldest = seqs(id)[0]!
+        expect((await fetchOlderMessages(api, id)).kind).toBe('applied')
+        const loaded = seqs(id)
+        expect(loaded[0]).toBeLessThan(oldest)
+        expect(loaded).toEqual(range(loaded[0]!, loaded.at(-1)!).map((message) => message.seq))
+    })
+
+    it('discards an older page when returning to the tail moved the window boundary', async () => {
+        const id = sessionId('older-load-return-to-tail')
+        const { api, getMessages } = await openAndLoadOlder(id, 2)
+        setMessageViewMode(id, 'history')
+        const hub = getMessages.getMockImplementation()!
+        getMessages.mockImplementationOnce(async (...args) => {
+            const page = await hub(...args)
+            setMessageViewMode(id, 'tail')
+            return page
+        })
+        expect(await fetchOlderMessages(api, id)).toEqual({ kind: 'stopped', reason: 'invalidated' })
+        expect(getMessageWindowState(id).isLoadingMore).toBe(false)
+
+        await fetchOlderMessages(api, id)
+        const loaded = seqs(id)
+        expect(loaded).toEqual(range(loaded[0]!, TOTAL).map((message) => message.seq))
+    })
+
+    it('discards a forward page when a live update moved the window boundary', async () => {
+        const id = sessionId('evicted-newer-boundary-moved')
+        const { api, getMessages } = await openAndLoadOlder(id, 5)
+        getMessages.mockImplementationOnce(async () => {
+            // A row that belongs inside the full window pushes its newest row out.
+            ingestIncomingMessages(id, [{ ...row(700), id: 'late-row', seq: TOTAL + 1 }])
+            return afterResponse(range(1_381, 1_580), {
+                hasMore: true,
+                nextAfterAt: 1_580_000,
+                nextAfterSeq: 1_580,
+                snapshotHeadAt: TOTAL * 1_000,
+                snapshotHeadSeq: TOTAL
+            })
+        })
+        expect(await fetchNewerMessages(api, id)).toEqual({ kind: 'stopped', reason: 'invalidated' })
+
+        await fetchNewerMessages(api, id)
+        const loaded = seqs(id)
+        expect(loaded).toEqual(range(loaded[0]!, loaded.at(-1)!).map((message) => message.seq))
+    })
+
+    describe('with rows the window keeps apart from the trimmed ones', () => {
+        const outputRow = (seq: number, data: Record<string, unknown>) => ({
+            ...row(seq),
+            content: { role: 'agent', content: { type: 'output', data: { type: 'assistant', uuid: `row-${seq}`, ...data } } }
+        } as DecryptedMessage)
+        const mixedApi = (rowAt: (seq: number) => DecryptedMessage) => {
+            const base = createPagingApi({ head: TOTAL })
+            const original = base.getMessages.getMockImplementation()!
+            base.getMessages.mockImplementation(async (sid, query) => {
+                const response = await original(sid, query)
+                return { ...response, messages: response.messages.map((message) => rowAt(message.seq!)) }
+            })
+            return base.api
+        }
+        // Agent runs (every tenth row below) and the pinned parent (row 300)
+        // do not count: the window may hold them past its edge.
+        const regularSeqs = (id: string) => seqs(id).map(Number).filter((seq) => seq % 10 !== 0)
+        const missingRegular = (id: string) => {
+            const held = new Set(seqs(id))
+            const loaded = regularSeqs(id)
+            return range(Math.min(...loaded), Math.max(...loaded))
+                .map((message) => message.seq!)
+                .filter((seq) => seq % 10 !== 0 && !held.has(seq))
+        }
+
+        it('pages from the trimmed edge in both directions past agent-run rows', async () => {
+            const id = sessionId('evicted-newer-agent-runs')
+            const api = mixedApi((seq) => seq % 10 === 0
+                ? makeAgentRunMessage(`row-${seq}`, seq, seq * 1_000)
+                : row(seq))
+            await syncTailMessages(api, id)
+            for (let page = 0; page < 7; page += 1) await fetchOlderMessages(api, id)
+            expect(getMessageWindowState(id).hasMoreNewer).toBe(true)
+
+            for (let page = 0; page < 20 && getMessageWindowState(id).hasMoreNewer; page += 1) {
+                await fetchNewerMessages(api, id)
+            }
+            expect(getMessageWindowState(id).hasMoreNewer).toBe(false)
+            expect(seqs(id).at(-1)).toBe(TOTAL)
+            expect(missingRegular(id)).toEqual([])
+
+            // The rows trimmed from the old end on the way down come back too.
+            const edge = Math.min(...regularSeqs(id))
+            await fetchOlderMessages(api, id)
+            expect(Math.min(...regularSeqs(id))).toBeLessThan(edge)
+            expect(missingRegular(id)).toEqual([])
+        })
+
+        it('leaves the older cursor alone when only agent-run rows are trimmed', async () => {
+            const id = sessionId('agent-run-only-trim')
+            const last = TOTAL + 400
+            const base = createPagingApi({ head: last + 10 })
+            const original = base.getMessages.getMockImplementation()!
+            // Every second row, and the last ten, so the run budget overflows
+            // on a page that brings no regular row.
+            const isRun = (seq: number) => seq % 2 === 0 || seq > last
+            base.getMessages.mockImplementation(async (sid, query) => {
+                const response = await original(sid, query)
+                return {
+                    ...response,
+                    messages: response.messages.map((message) => isRun(message.seq!)
+                        ? makeAgentRunMessage(message.id, message.seq!, message.createdAt)
+                        : message)
+                }
+            })
+            const regular = () => seqs(id).map(Number).filter((seq) => !isRun(seq))
+            await syncTailMessages(base.api, id)
+            while (getMessageWindowState(id).hasMore) await fetchOlderMessages(base.api, id)
+            while (getMessageWindowState(id).hasMoreNewer) await fetchNewerMessages(base.api, id)
+            const edge = regular()[0]!
+            expect(edge).toBeGreaterThan(200)
+
+            const seen = new Set(regular())
+            while (getMessageWindowState(id).hasMore) {
+                await fetchOlderMessages(base.api, id)
+                regular().forEach((seq) => seen.add(seq))
+            }
+            expect(range(1, edge).map((message) => message.seq!).filter((seq) => !isRun(seq) && !seen.has(seq))).toEqual([])
+        })
+
+        it('does not offer older history after trimming only agent-run rows of a session watched from its start', async () => {
+            const id = sessionId('agent-run-only-trim-live')
+            await syncTailMessages(createPagingApi({ head: 0 }).api, id)
+            for (const message of range(1, 850)) {
+                ingestIncomingMessages(id, [message.seq! <= 20
+                    ? message
+                    : makeAgentRunMessage(message.id, message.seq!, message.createdAt)])
+            }
+            expect(getMessageWindowState(id).messages.length).toBeLessThan(850)
+            expect(getMessageWindowState(id).hasMore).toBe(false)
+        })
+
+        it('pages older from the trimmed edge, not from a pinned subagent parent', async () => {
+            const id = sessionId('forward-trim-pinned-parent')
+            const api = mixedApi((seq) => seq === 300
+                ? outputRow(seq, { message: { role: 'assistant', content: [{ type: 'tool_use', id: 'toolu_agent', name: 'Agent', input: { prompt: 'work' } }] } })
+                : seq > 300
+                    ? outputRow(seq, { isSidechain: true, parentToolUseId: 'toolu_agent', message: { role: 'assistant', content: [{ type: 'text', text: `step ${seq}` }] } })
+                    : row(seq))
+            await syncTailMessages(api, id)
+            for (let page = 0; page < 7; page += 1) await fetchOlderMessages(api, id)
+            for (let page = 0; page < 20 && getMessageWindowState(id).hasMoreNewer; page += 1) {
+                await fetchNewerMessages(api, id)
+            }
+            const edge = Math.min(...regularSeqs(id))
+            await fetchOlderMessages(api, id)
+            expect(Math.min(...regularSeqs(id))).toBeLessThan(edge)
+            expect(missingRegular(id)).toEqual([])
+        })
+    })
+
+    describe('a consumed prompt behind the forward gap', () => {
+        const prompt = () => makeUserMessage({
+            id: 'prompt',
+            localId: 'prompt-local',
+            seq: 1_601,
+            createdAt: 1_601_000,
+            invokedAt: null,
+            status: 'queued'
+        })
+        const promptEcho: DecryptedMessage = { ...prompt(), invokedAt: 1_601_000, status: 'sent' }
+        const forwardPage = () => afterResponse([...range(1_381, TOTAL), promptEcho], {
+            epoch: 0,
+            hasMore: false,
+            nextAfterAt: 1_601_000,
+            nextAfterSeq: 1_601,
+            snapshotHeadAt: 1_601_000,
+            snapshotHeadSeq: 1_601
+        })
+        const heldSeqs = (id: string) => getMessageWindowState(id).messages.map((message) => message.seq)
+
+        it('leaves a consumed prompt to forward paging behind a history gap', async () => {
+            const id = sessionId('consumed-prompt-gap')
+            const { api, getMessages } = await openAndLoadOlder(id, 5)
+            ingestIncomingMessages(id, [prompt()])
+            expect(getMessageWindowState(id).messages.map((message) => message.id)).toContain('prompt')
+
+            markMessagesConsumed(id, ['prompt-local'], 1_601_000)
+
+            const state = getMessageWindowState(id)
+            expect(state.messages.map((message) => message.id)).not.toContain('prompt')
+            expect(heldSeqs(id)).toEqual(range(581, 1_380).map((message) => message.seq))
+            expect(state.hasMoreNewer).toBe(true)
+
+            // Forward paging brings the prompt back at its timeline position.
+            getMessages.mockResolvedValueOnce(forwardPage())
+            expect((await fetchNewerMessages(api, id)).kind).toBe('caught-up')
+            expect(getMessageWindowState(id).messages.map((message) => message.id)).toContain('prompt')
+        })
+
+        it('leaves the invoked echo of a held prompt to forward paging', async () => {
+            const id = sessionId('consumed-prompt-echo-gap')
+            // A context window small enough that the echo would not be
+            // trimmed away: only the rule can keep it out of the window.
+            const target = makeAgentMessage({ id: 'target', seq: 40, at: 40_000 })
+            const getMessages = vi.fn()
+            const api = createApi(getMessages)
+            api.getMessageContext = vi.fn(async () => contextResponse([target], {
+                epoch: 7,
+                hasMore: false,
+                nextBeforeAt: 40_000,
+                nextBeforeSeq: 40,
+                snapshotHeadAt: 100_000,
+                snapshotHeadSeq: 100,
+                targetMessageId: 'target'
+            }))
+            await expect(loadMessageContext(api, id, 'target')).resolves.toBe(true)
+            ingestIncomingMessages(id, [prompt()])
+            const tailRevision = getMessageWindowState(id).tailRevision
+
+            // The consumed event was missed; the echo arrives while the held
+            // row is still queued.
+            ingestIncomingMessages(id, [promptEcho])
+
+            const state = getMessageWindowState(id)
+            expect(state.messages.map((message) => message.id)).not.toContain('prompt')
+            expect(heldSeqs(id)).toEqual([40])
+            expect(state.hasMoreNewer).toBe(true)
+            expect(state.tailRevision).toBe(tailRevision + 1)
+
+            getMessages.mockResolvedValueOnce(afterResponse([promptEcho], {
+                epoch: 7,
+                hasMore: false,
+                nextAfterAt: 1_601_000,
+                nextAfterSeq: 1_601,
+                snapshotHeadAt: 1_601_000,
+                snapshotHeadSeq: 1_601
+            }))
+            expect((await fetchNewerMessages(api, id)).kind).toBe('caught-up')
+            expect(getMessageWindowState(id).messages.map((message) => message.id)).toEqual(['target', 'prompt'])
+        })
+
+        it('does not report caught up when a prompt is consumed during a forward page', async () => {
+            const id = sessionId('consumed-prompt-page-in-flight')
+            const { api, getMessages } = await openAndLoadOlder(id, 5)
+            ingestIncomingMessages(id, [prompt()])
+            const page = deferred<MessagesResponse>()
+            getMessages.mockImplementationOnce(async () => await page.promise)
+
+            const loading = fetchNewerMessages(api, id)
+            await vi.waitFor(() => expect(getMessages).toHaveBeenCalledTimes(7))
+            markMessagesConsumed(id, ['prompt-local'], 1_601_000)
+            // The hub answered before the prompt was consumed: nothing newer.
+            page.resolve(afterResponse([], {
+                epoch: 0,
+                hasMore: false,
+                nextAfterAt: 1_380_000,
+                nextAfterSeq: 1_380,
+                snapshotHeadAt: 1_600_000,
+                snapshotHeadSeq: 1_600
+            }))
+
+            expect((await loading).kind).toBe('loaded')
+            expect(getMessageWindowState(id).hasMoreNewer).toBe(true)
+
+            getMessages.mockResolvedValueOnce(forwardPage())
+            expect((await fetchNewerMessages(api, id)).kind).toBe('caught-up')
+            expect(getMessageWindowState(id).messages.map((message) => message.id)).toContain('prompt')
+        })
+
+        it('leaves a consumed optimistic prompt that has no seq yet', async () => {
+            const id = sessionId('consumed-optimistic-gap')
+            await openAndLoadOlder(id, 5)
+            ingestIncomingMessages(id, [makeUserMessage({
+                id: 'prompt-local',
+                localId: 'prompt-local',
+                seq: null,
+                createdAt: 1_601_000,
+                invokedAt: null,
+                status: 'queued'
+            })])
+            expect(getMessageWindowState(id).messages.map((message) => message.id)).toContain('prompt-local')
+
+            markMessagesConsumed(id, ['prompt-local'], 1_601_000)
+
+            const state = getMessageWindowState(id)
+            expect(state.messages.map((message) => message.id)).not.toContain('prompt-local')
+            expect(state.hasMoreNewer).toBe(true)
+        })
+
+        it('keeps a consumed prompt in a window without a forward gap', async () => {
+            const id = sessionId('consumed-prompt-no-gap')
+            await openAndLoadOlder(id, 0)
+            ingestIncomingMessages(id, [prompt()])
+
+            markMessagesConsumed(id, ['prompt-local'], 1_601_000)
+
+            const state = getMessageWindowState(id)
+            expect(state.messages.map((message) => message.id)).toContain('prompt')
+            expect(state.messages.at(-1)?.status).toBe('sent')
+            expect(state.messages.at(-1)?.invokedAt).toBe(1_601_000)
+        })
+
+        it('restores the steered badge when a late ack follows rest consumption', async () => {
+            const id = sessionId('steered-ack-forward-page')
+            const { api, getMessages } = await openAndLoadOlder(id, 5)
+            ingestIncomingMessages(id, [prompt()])
+
+            // The REST readback consumes the prompt without the live `steered`
+            // marker, which evicts it behind the forward gap.
+            markMessagesConsumed(id, ['prompt-local'], 1_601_000)
+            expect(getMessageWindowState(id).messages.map((message) => message.id)).not.toContain('prompt')
+
+            // A later `messages-consumed` ack carries the marker; the prompt is
+            // not loaded anymore, so the ack has to be remembered.
+            markMessagesConsumed(id, ['prompt-local'], 1_601_000, true)
+
+            getMessages.mockResolvedValueOnce(forwardPage())
+            expect((await fetchNewerMessages(api, id)).kind).toBe('caught-up')
+
+            const caught = getMessageWindowState(id)
+            expect(caught.messages.map((message) => message.id)).toContain('prompt')
+            expect(caught.messages.find((message) => message.id === 'prompt')?.steered).toBe(true)
+        })
+
+        it('applies the steered ack to a prompt a context jump restores', async () => {
+            const id = sessionId('steered-ack-context-jump')
+            const target = makeAgentMessage({ id: 'target', seq: 40, at: 40_000 })
+            const getMessages = vi.fn()
+            const api = createApi(getMessages)
+            api.getMessageContext = vi.fn(async () => contextResponse([target], {
+                epoch: 7,
+                hasMore: false,
+                nextBeforeAt: 40_000,
+                nextBeforeSeq: 40,
+                snapshotHeadAt: 100_000,
+                snapshotHeadSeq: 100,
+                targetMessageId: 'target'
+            }))
+            await expect(loadMessageContext(api, id, 'target')).resolves.toBe(true)
+            ingestIncomingMessages(id, [prompt()])
+            markMessagesConsumed(id, ['prompt-local'], 1_601_000)
+            markMessagesConsumed(id, ['prompt-local'], 1_601_000, true)
+
+            api.getMessageContext = vi.fn(async () => contextResponse([target, prompt()], {
+                epoch: 7,
+                hasMore: false,
+                nextBeforeAt: 40_000,
+                nextBeforeSeq: 40,
+                snapshotHeadAt: 100_000,
+                snapshotHeadSeq: 100,
+                targetMessageId: 'target'
+            }))
+            await expect(loadMessageContext(api, id, 'target')).resolves.toBe(true)
+
+            const state = getMessageWindowState(id)
+            expect(state.messages.map((message) => message.id)).toEqual(['target'])
+            expect(state.hasMoreNewer).toBe(true)
+
+            getMessages.mockResolvedValueOnce(afterResponse([promptEcho], {
+                epoch: 7,
+                hasMore: false,
+                nextAfterAt: 1_601_000,
+                nextAfterSeq: 1_601,
+                snapshotHeadAt: 1_601_000,
+                snapshotHeadSeq: 1_601
+            }))
+            expect((await fetchNewerMessages(api, id)).kind).toBe('caught-up')
+            const caught = getMessageWindowState(id)
+            expect(caught.messages.find((message) => message.localId === 'prompt-local')?.steered).toBe(true)
+        })
+
+        it('stamps a buffered prompt when the steered ack lands mid-page', async () => {
+            const id = sessionId('steered-ack-buffered')
+            const { api, getMessages } = await openAndLoadOlder(id, 5)
+            ingestIncomingMessages(id, [prompt()])
+            const page = deferred<MessagesResponse>()
+            getMessages.mockImplementationOnce(async () => await page.promise)
+            const loading = fetchNewerMessages(api, id)
+            await vi.waitFor(() => expect(getMessageWindowState(id).isLoadingMore).toBe(true))
+
+            markMessagesConsumed(id, ['prompt-local'], 1_601_000)
+            markMessagesConsumed(id, ['prompt-local'], 1_601_000, true)
+            page.resolve(afterResponse([promptEcho], {
+                epoch: 0,
+                hasMore: false,
+                nextAfterAt: 1_601_000,
+                nextAfterSeq: 1_601,
+                snapshotHeadAt: 1_601_000,
+                snapshotHeadSeq: 1_601
+            }))
+            await loading
+
+            const state = getMessageWindowState(id)
+            const restored = state.messages.filter((message) => message.id === 'prompt')
+            expect(restored).toHaveLength(1)
+            expect(restored[0]?.steered).toBe(true)
+            expect(state.messages.at(-1)?.id).toBe('prompt')
+        })
+
+        it('drops a remembered steered ack when the window resets', async () => {
+            const id = sessionId('steered-ack-window-reset')
+            const { api, getMessages } = await openAndLoadOlder(id, 5)
+            ingestIncomingMessages(id, [prompt()])
+
+            markMessagesConsumed(id, ['prompt-local'], 1_601_000)
+            markMessagesConsumed(id, ['prompt-local'], 1_601_000, true)
+
+            // The remembered ack is live while no reset happened.
+            getMessages.mockResolvedValueOnce(forwardPage())
+            expect((await fetchNewerMessages(api, id)).kind).toBe('caught-up')
+            expect(getMessageWindowState(id).messages.find((message) => message.id === 'prompt')?.steered).toBe(true)
+
+            // A rewind/invalidation resets the window and drops the ack.
+            invalidateMessageWindow(id)
+            getMessages.mockResolvedValueOnce(latestResponse([...range(1, TOTAL), promptEcho], { epoch: 0 }))
+            await syncTailMessages(api, id)
+
+            const state = getMessageWindowState(id)
+            expect(state.messages.find((message) => message.id === 'prompt')).toBeDefined()
+            expect(state.messages.find((message) => message.id === 'prompt')?.steered).not.toBe(true)
+        })
+
+        it('keeps an edit of a prompt that is still queued', async () => {
+            const id = sessionId('queued-edit-gap')
+            await openAndLoadOlder(id, 5)
+            ingestIncomingMessages(id, [prompt()])
+            ingestIncomingMessages(id, [{
+                ...prompt(),
+                content: { role: 'user', content: { type: 'text', text: 'edited prompt' } },
+                originalText: 'edited prompt'
+            }])
+
+            const state = getMessageWindowState(id)
+            expect(state.messages.map((message) => message.id)).toContain('prompt')
+            expect(state.messages.find((message) => message.id === 'prompt')?.originalText).toBe('edited prompt')
+            expect(state.hasMoreNewer).toBe(true)
+        })
+    })
+
+    describe('a consumed prompt and a late response', () => {
+        const target = makeAgentMessage({ id: 'target', seq: 40, at: 40_000 })
+        const prompt = () => makeUserMessage({
+            id: 'prompt',
+            localId: 'prompt-local',
+            seq: 1_601,
+            createdAt: 1_601_000,
+            invokedAt: null,
+            status: 'queued'
+        })
+        const promptEcho: DecryptedMessage = { ...prompt(), invokedAt: 1_601_000, status: 'sent' }
+        const optimisticPrompt = () => makeUserMessage({
+            id: 'prompt-local',
+            localId: 'prompt-local',
+            seq: null,
+            createdAt: 1_601_000,
+            invokedAt: null,
+            status: 'queued'
+        })
+        const forwardPage = () => afterResponse([promptEcho], {
+            epoch: 7,
+            hasMore: false,
+            nextAfterAt: 1_601_000,
+            nextAfterSeq: 1_601,
+            snapshotHeadAt: 1_601_000,
+            snapshotHeadSeq: 1_601
+        })
+
+        /** A context window with a forward gap; the head sits 60 rows above it. */
+        const gapContext = (extra: DecryptedMessage[]) => contextResponse([target, ...extra], {
+            epoch: 7,
+            hasMore: false,
+            nextBeforeAt: 40_000,
+            nextBeforeSeq: 40,
+            snapshotHeadAt: 100_000,
+            snapshotHeadSeq: 100,
+            targetMessageId: 'target'
+        })
+
+        /** A gap window whose held prompt waits past the forward cursor. */
+        async function openGapWindowWithHeldPrompt(id: string, getMessages: ApiClient['getMessages']) {
+            const api = createApi(getMessages)
+            api.getMessageContext = vi.fn(async () => gapContext([]))
+            await expect(loadMessageContext(api, id, 'target')).resolves.toBe(true)
+            expect(getMessageWindowState(id).hasMoreNewer).toBe(true)
+            ingestIncomingMessages(id, [prompt()])
+            expect(getMessageWindowState(id).messages.map((message) => message.id)).toEqual(['target', 'prompt'])
+            return api
+        }
+
+        it('does not bring a consumed prompt back as queued with a stale context response', async () => {
+            const id = sessionId('consumed-prompt-stale-context')
+            const getMessages = vi.fn()
+            const api = await openGapWindowWithHeldPrompt(id, getMessages)
+
+            const stale = deferred<MessageContextResponse>()
+            api.getMessageContext = vi.fn(async () => await stale.promise)
+            const loading = loadMessageContext(api, id, 'target')
+            await vi.waitFor(() => expect(getMessageWindowState(id).isLoadingMore).toBe(true))
+            markMessagesConsumed(id, ['prompt-local'], 1_601_000)
+            expect(getMessageWindowState(id).messages.map((message) => message.id)).toEqual(['target'])
+
+            // The response was requested before the consumption and still
+            // lists the prompt as queued; the remembered invoked version takes
+            // its place and the forward gap keeps it out of the window.
+            stale.resolve(gapContext([prompt()]))
+            expect(await loading).toBe(true)
+            const state = getMessageWindowState(id)
+            expect(state.messages.map((message) => message.id)).toEqual(['target'])
+            expect(state.messages.some((message) => message.status === 'queued')).toBe(false)
+            expect(state.hasMoreNewer).toBe(true)
+
+            // The next forward page, requested after the consumption, brings
+            // the invoked prompt back at its timeline position.
+            getMessages.mockResolvedValueOnce(forwardPage())
+            expect((await fetchNewerMessages(api, id)).kind).toBe('caught-up')
+            const caught = getMessageWindowState(id)
+            expect(caught.messages.map((message) => message.id)).toEqual(['target', 'prompt'])
+            expect(caught.messages.at(-1)?.invokedAt).toBe(1_601_000)
+            expect(caught.hasMoreNewer).toBe(false)
+        })
+
+        it('does not bring a consumed prompt back as queued when its echo arrived over SSE', async () => {
+            const id = sessionId('consumed-prompt-echo-stale-context')
+            const getMessages = vi.fn()
+            const api = await openGapWindowWithHeldPrompt(id, getMessages)
+
+            const stale = deferred<MessageContextResponse>()
+            api.getMessageContext = vi.fn(async () => await stale.promise)
+            const loading = loadMessageContext(api, id, 'target')
+            await vi.waitFor(() => expect(getMessageWindowState(id).isLoadingMore).toBe(true))
+
+            // The consumed event was missed; the invoked echo arrives while
+            // the context request is still in flight.
+            ingestIncomingMessages(id, [promptEcho])
+            expect(getMessageWindowState(id).messages.map((message) => message.id)).toEqual(['target'])
+
+            stale.resolve(gapContext([prompt()]))
+            expect(await loading).toBe(true)
+            const state = getMessageWindowState(id)
+            expect(state.messages.map((message) => message.id)).toEqual(['target'])
+            expect(state.messages.some((message) => message.status === 'queued')).toBe(false)
+            expect(state.hasMoreNewer).toBe(true)
+
+            getMessages.mockResolvedValueOnce(forwardPage())
+            expect((await fetchNewerMessages(api, id)).kind).toBe('caught-up')
+            const caught = getMessageWindowState(id)
+            expect(caught.messages.map((message) => message.id)).toEqual(['target', 'prompt'])
+            expect(caught.messages.at(-1)?.invokedAt).toBe(1_601_000)
+        })
+
+        it('does not queue a prompt again that is consumed while the latest page is checked', async () => {
+            const id = sessionId('consumed-prompt-latest-page')
+            const getMessages = vi.fn()
+            const api = await openGapWindowWithHeldPrompt(id, getMessages)
+
+            // The sync only checks the latest page for a rewind and refreshes
+            // held rows, so the consumed prompt waits for forward paging.
+            const latest = deferred<MessagesResponse>()
+            getMessages.mockImplementationOnce(async () => await latest.promise)
+            const syncing = syncTailMessages(api, id)
+            await vi.waitFor(() => expect(getMessages).toHaveBeenCalledTimes(1))
+            markMessagesConsumed(id, ['prompt-local'], 1_601_000)
+            expect(getMessageWindowState(id).messages.map((message) => message.id)).toEqual(['target'])
+
+            latest.resolve(latestResponse([target, prompt()], { epoch: 7 }))
+            await syncing
+            expect(getMessageWindowState(id)).toMatchObject({ messages: [{ id: 'target' }], hasMoreNewer: true })
+
+            getMessages.mockResolvedValueOnce(afterResponse([{ ...prompt(), invokedAt: 1_601_000, status: 'sent' }], {
+                epoch: 7, hasMore: false, nextAfterAt: 1_601_000, nextAfterSeq: 1_601, snapshotHeadAt: 1_601_000, snapshotHeadSeq: 1_601
+            }))
+            await fetchNewerMessages(api, id)
+            const state = getMessageWindowState(id)
+            const copies = state.messages.filter((message) => message.id === 'prompt' || message.localId === 'prompt-local')
+            expect(copies).toHaveLength(1)
+            expect(copies[0]?.invokedAt).toBe(1_601_000)
+            expect(state.messages.some((message) => message.status === 'queued')).toBe(false)
+        })
+
+        it('does not queue a consumed prompt again when a context load still lists it as queued', async () => {
+            const id = sessionId('consumed-prompt-authoritative-context')
+            const getMessages = vi.fn()
+            const api = await openGapWindowWithHeldPrompt(id, getMessages)
+            markMessagesConsumed(id, ['prompt-local'], 1_601_000)
+            expect(getMessageWindowState(id).messages.map((message) => message.id)).toEqual(['target'])
+
+            // The recorded ack keeps the prompt from returning as queued.
+            api.getMessageContext = vi.fn(async () => gapContext([prompt()]))
+            await expect(loadMessageContext(api, id, 'target')).resolves.toBe(true)
+            const state = getMessageWindowState(id)
+            expect(state.messages.map((message) => message.id)).toEqual(['target'])
+            expect(state.messages.some((message) => message.status === 'queued')).toBe(false)
+            expect(state.hasMoreNewer).toBe(true)
+
+            getMessages.mockResolvedValueOnce(forwardPage())
+            expect((await fetchNewerMessages(api, id)).kind).toBe('caught-up')
+            const caught = getMessageWindowState(id)
+            expect(caught.messages.find((message) => message.id === 'prompt')?.invokedAt).toBe(1_601_000)
+        })
+
+        it('matches a consumed optimistic prompt through its localId when the response uses the server id', async () => {
+            const id = sessionId('consumed-prompt-localid-match')
+            const getMessages = vi.fn()
+            const api = createApi(getMessages)
+            api.getMessageContext = vi.fn(async () => gapContext([]))
+            await expect(loadMessageContext(api, id, 'target')).resolves.toBe(true)
+            ingestIncomingMessages(id, [optimisticPrompt()])
+            expect(getMessageWindowState(id).messages.map((message) => message.id)).toEqual(['target', 'prompt-local'])
+
+            const stale = deferred<MessageContextResponse>()
+            api.getMessageContext = vi.fn(async () => await stale.promise)
+            const loading = loadMessageContext(api, id, 'target')
+            await vi.waitFor(() => expect(getMessageWindowState(id).isLoadingMore).toBe(true))
+            markMessagesConsumed(id, ['prompt-local'], 1_601_000)
+
+            // The queued copy in the response carries the server id; only the
+            // localId matches the remembered optimistic row. Without the
+            // match the queued copy would stay in the window.
+            stale.resolve(gapContext([prompt()]))
+            expect(await loading).toBe(true)
+            const state = getMessageWindowState(id)
+            expect(state.messages.map((message) => message.id)).toEqual(['target'])
+            expect(state.messages.some((message) => message.status === 'queued')).toBe(false)
+            expect(state.hasMoreNewer).toBe(true)
+        })
+    })
+
+    it('checks for rows missed during a disconnect once a locked window has caught up', async () => {
+        const id = sessionId('locked-window-missed-rows')
+        const { api, server } = await openAndLoadOlder(id, 0)
+        api.getMessageContext = vi.fn(async () => contextResponse(range(TOTAL - 20, TOTAL), {
+            epoch: 0,
+            hasMore: true,
+            nextBeforeAt: (TOTAL - 20) * 1_000,
+            nextBeforeSeq: TOTAL - 20,
+            snapshotHeadAt: TOTAL * 1_000,
+            snapshotHeadSeq: TOTAL,
+            targetMessageId: `row-${TOTAL}`
+        }))
+        expect(await loadMessageContext(api, id, `row-${TOTAL}`)).toBe(true)
+        expect(getMessageWindowState(id).hasMoreNewer).toBe(false)
+        setMessageWindowTargetLock(id, true)
+
+        // Ten rows arrive while the client is offline; the lock skips the sync.
+        server.head = TOTAL + 10
+        await recoverWindowAfterGapResume(api, id)
+        server.head = TOTAL + 11
+        ingestIncomingMessages(id, [row(TOTAL + 11)])
+        expect(seqs(id).at(-1)).toBe(TOTAL)
+
+        expect((await fetchNewerMessages(api, id)).kind).toBe('caught-up')
+        const loaded = seqs(id)
+        expect(loaded).toEqual(range(loaded[0]!, TOTAL + 11).map((message) => message.seq))
+    })
+
+    it('does not catch up a locked window when a reconnect is missed during a forward page', async () => {
+        const id = sessionId('locked-window-forward-reconnect')
+        const { api, getMessages } = await openAndLoadOlder(id, 5)
+        expect(getMessageWindowState(id).hasMoreNewer).toBe(true)
+        setMessageWindowTargetLock(id, true)
+        const page = deferred<MessagesResponse>()
+        getMessages.mockImplementationOnce(async () => await page.promise)
+
+        const loading = fetchNewerMessages(api, id)
+        await vi.waitFor(() => expect(getMessages).toHaveBeenCalledTimes(7))
+        // The hub skipped a sync while this page was in flight.
+        await syncTailMessages(api, id)
+        page.resolve(afterResponse(range(1_381, 1_400), {
+            hasMore: false,
+            nextAfterAt: 1_400_000,
+            nextAfterSeq: 1_400,
+            snapshotHeadAt: 1_400_000,
+            snapshotHeadSeq: 1_400
+        }))
+
+        expect((await loading).kind).toBe('loaded')
+        expect(seqs(id).slice(-20)).toEqual(range(1_381, 1_400).map((message) => message.seq))
+        expect(getMessageWindowState(id).hasMoreNewer).toBe(true)
+
+        // A request that starts after the missed reconnect reaches the head.
+        expect((await fetchNewerMessages(api, id)).kind).toBe('caught-up')
+        expect(getMessages.mock.calls.at(-1)?.[1]).toMatchObject({ afterAt: 1_400_000, afterSeq: 1_400 })
+        expect(seqs(id).at(-1)).toBe(TOTAL)
+        expect(getMessageWindowState(id).hasMoreNewer).toBe(false)
+    })
+
+    it('keeps forward paging open when a reconnect is missed during a context request', async () => {
+        const id = sessionId('locked-window-context-reconnect')
+        const context = deferred<MessageContextResponse>()
+        const getMessages = vi.fn()
+        const api = createApi(getMessages)
+        api.getMessageContext = vi.fn(async () => await context.promise)
+        setMessageWindowTargetLock(id, true)
+
+        const loading = loadMessageContext(api, id, 'row-500')
+        await vi.waitFor(() => expect(api.getMessageContext).toHaveBeenCalledWith(id, 'row-500'))
+        await syncTailMessages(api, id)
+        context.resolve(contextResponse(range(480, 520), {
+            epoch: 7,
+            hasMore: true,
+            nextBeforeAt: 480_000,
+            nextBeforeSeq: 480,
+            snapshotHeadAt: 520_000,
+            snapshotHeadSeq: 520,
+            targetMessageId: 'row-500'
+        }))
+
+        expect(await loading).toBe(true)
+        expect(seqs(id).at(-1)).toBe(520)
+        // The context ends at the head of its own response, but the reconnect
+        // happened while it was in flight, so it is not caught up.
+        expect(getMessageWindowState(id).hasMoreNewer).toBe(true)
+
+        getMessages.mockResolvedValueOnce(afterResponse([row(521)], {
+            epoch: 7,
+            hasMore: false,
+            nextAfterAt: 521_000,
+            nextAfterSeq: 521,
+            snapshotHeadAt: 521_000,
+            snapshotHeadSeq: 521
+        }))
+        expect(await fetchNewerMessages(api, id)).toEqual({ kind: 'caught-up', added: 1 })
+        expect(getMessages.mock.calls[0]?.[1]).toMatchObject({ afterAt: 520_000, afterSeq: 520 })
+        expect(getMessageWindowState(id).hasMoreNewer).toBe(false)
+    })
+
+    it('does not keep paging when the missed reconnect came before the request', async () => {
+        const id = sessionId('locked-window-notify-before-request')
+        const { api, getMessages } = await openAndLoadOlder(id, 5)
+        setMessageWindowTargetLock(id, true)
+        await syncTailMessages(api, id)
+
+        getMessages.mockResolvedValueOnce(afterResponse(range(1_381, 1_400), {
+            hasMore: false,
+            nextAfterAt: 1_400_000,
+            nextAfterSeq: 1_400,
+            snapshotHeadAt: 1_400_000,
+            snapshotHeadSeq: 1_400
+        }))
+        expect((await fetchNewerMessages(api, id)).kind).toBe('caught-up')
+        expect(seqs(id).slice(-20)).toEqual(range(1_381, 1_400).map((message) => message.seq))
+        expect(getMessageWindowState(id).hasMoreNewer).toBe(false)
+
+        expect(await fetchNewerMessages(api, id)).toEqual({ kind: 'stopped', reason: 'exhausted' })
+        expect(getMessages).toHaveBeenCalledTimes(7)
+    })
+
+    it('knows about a live row that a trimmed window skipped while a context was loading', async () => {
+        const id = sessionId('context-live-in-flight')
+        const { api } = await openAndLoadOlder(id, 7)
+        api.getMessageContext = vi.fn(async () => {
+            ingestIncomingMessages(id, [row(TOTAL + 1)])
+            return contextResponse(range(TOTAL - 20, TOTAL), {
+                epoch: 0,
+                hasMore: true,
+                nextBeforeAt: (TOTAL - 20) * 1_000,
+                nextBeforeSeq: TOTAL - 20,
+                snapshotHeadAt: TOTAL * 1_000,
+                snapshotHeadSeq: TOTAL,
+                targetMessageId: `row-${TOTAL}`
+            })
+        })
+        expect(await loadMessageContext(api, id, `row-${TOTAL}`)).toBe(true)
+        expect(seqs(id).at(-1)).toBe(TOTAL)
+        expect(getMessageWindowState(id).hasMoreNewer).toBe(true)
+    })
+
+    it('does not resurrect a consumed prompt deleted by a rewind on epoch change', async () => {
+        const id = sessionId('rewind-deletes-consumed-prompt')
+        const target = makeAgentMessage({ id: 'target', seq: 40, at: 40_000 })
+        const prompt = () => makeUserMessage({
+            id: 'prompt',
+            localId: 'prompt-local',
+            seq: 1_601,
+            createdAt: 1_601_000,
+            invokedAt: null,
+            status: 'queued'
+        })
+        const getMessages = vi.fn()
+        const api = createApi(getMessages)
+        api.getMessageContext = vi.fn(async () => contextResponse([target], {
+            epoch: 7,
+            hasMore: false,
+            nextBeforeAt: 40_000,
+            nextBeforeSeq: 40,
+            snapshotHeadAt: 100_000,
+            snapshotHeadSeq: 100,
+            targetMessageId: 'target'
+        }))
+        await expect(loadMessageContext(api, id, 'target')).resolves.toBe(true)
+        ingestIncomingMessages(id, [prompt()])
+        markMessagesConsumed(id, ['prompt-local'], 1_601_000, true)
+        expect(getMessageWindowState(id).messages.map((message) => message.id)).toEqual(['target'])
+
+        // Missed rewind: server moved to a new epoch and the prompt is gone.
+        getMessages.mockResolvedValueOnce(latestResponse([target], { epoch: 8 }))
+        await syncTailMessages(api, id)
+
+        const state = getMessageWindowState(id)
+        expect(state.messages.map((message) => message.id)).toEqual(['target'])
+        expect(state.messages.some((message) => message.localId === 'prompt-local')).toBe(false)
+    })
+
+    it('withholds a live row that arrives after a missed reconnect during a context load', async () => {
+        const id = sessionId('context-missed-reconnect-live-row')
+        const context = deferred<MessageContextResponse>()
+        const getMessages = vi.fn()
+        const api = createApi(getMessages)
+        api.getMessageContext = vi.fn(async () => await context.promise)
+        setMessageWindowTargetLock(id, true)
+
+        const loading = loadMessageContext(api, id, 'row-500')
+        await vi.waitFor(() => expect(api.getMessageContext).toHaveBeenCalledWith(id, 'row-500'))
+        await syncTailMessages(api, id)
+
+        // A newer live row arrives while the context request is still in flight.
+        ingestIncomingMessages(id, [makeAgentMessage({ id: 'row-521', seq: 521, at: 521_000 })])
+
+        context.resolve(contextResponse(range(480, 520), {
+            epoch: 7,
+            hasMore: true,
+            nextBeforeAt: 480_000,
+            nextBeforeSeq: 480,
+            snapshotHeadAt: 520_000,
+            snapshotHeadSeq: 520,
+            targetMessageId: 'row-500'
+        }))
+
+        expect(await loading).toBe(true)
+        const state = getMessageWindowState(id)
+        expect(state.hasMoreNewer).toBe(true)
+        expect(state.messages.map((message) => message.id)).not.toContain('row-521')
+
+        getMessages.mockResolvedValueOnce(afterResponse([makeAgentMessage({ id: 'row-521', seq: 521, at: 521_000 })], {
+            epoch: 7,
+            hasMore: false,
+            nextAfterAt: 521_000,
+            nextAfterSeq: 521,
+            snapshotHeadAt: 521_000,
+            snapshotHeadSeq: 521
+        }))
+        expect(await fetchNewerMessages(api, id)).toEqual({ kind: 'caught-up', added: 1 })
+        expect(getMessageWindowState(id).messages.map((message) => message.id)).toContain('row-521')
+    })
+
+    it('keeps a live row that arrived past the gap during a context load (one request)', async () => {
+        const id = sessionId('context-reload-withheld-live-row')
+        const first = deferred<MessageContextResponse>()
+        const getMessages = vi.fn()
+        const api = createApi(getMessages)
+        api.getMessageContext = vi.fn()
+            .mockResolvedValueOnce(contextResponse(range(480, 520), {
+                epoch: 7,
+                hasMore: true,
+                nextBeforeAt: 480_000,
+                nextBeforeSeq: 480,
+                snapshotHeadAt: 521_000,
+                snapshotHeadSeq: 521,
+                targetMessageId: 'row-500'
+            }))
+            .mockImplementationOnce(async () => await first.promise)
+
+        await expect(loadMessageContext(api, id, 'row-500')).resolves.toBe(true)
+
+        const loading = loadMessageContext(api, id, 'row-500')
+        await vi.waitFor(() => expect(api.getMessageContext).toHaveBeenCalledTimes(2))
+        ingestIncomingMessages(id, [makeAgentMessage({ id: 'row-521', seq: 521, at: 521_000, invokedAt: 521_999 })])
+
+        // The response snapshot is stale; the live row must win.
+        first.resolve(contextResponse([
+            ...range(480, 520),
+            makeAgentMessage({ id: 'row-521', seq: 521, at: 521_000, invokedAt: 521_000 })
+        ], {
+            epoch: 7,
+            hasMore: true,
+            nextBeforeAt: 480_000,
+            nextBeforeSeq: 480,
+            snapshotHeadAt: 521_000,
+            snapshotHeadSeq: 521,
+            targetMessageId: 'row-500'
+        }))
+
+        expect(await loading).toBe(true)
+        expect(api.getMessageContext).toHaveBeenCalledTimes(2)
+        const row = getMessageWindowState(id).messages.find((message) => message.id === 'row-521')
+        expect(row?.invokedAt).toBe(521_999)
+    })
+
+    it('does not apply a cancelled context response over a live row that arrived during the request', async () => {
+        const id = sessionId('context-reload-cancelled')
+        const first = deferred<MessageContextResponse>()
+        let current = true
+        const api = createApi(vi.fn())
+        api.getMessageContext = vi.fn()
+            .mockResolvedValueOnce(contextResponse(range(480, 520), {
+                epoch: 7, hasMore: true, nextBeforeAt: 480_000, nextBeforeSeq: 480,
+                snapshotHeadAt: 521_000, snapshotHeadSeq: 521, targetMessageId: 'row-500'
+            }))
+            .mockImplementationOnce(async () => await first.promise)
+
+        await expect(loadMessageContext(api, id, 'row-500')).resolves.toBe(true)
+
+        const loading = loadMessageContext(api, id, 'row-500', { isCurrent: () => current })
+        await vi.waitFor(() => expect(api.getMessageContext).toHaveBeenCalledTimes(2))
+        current = false
+        ingestIncomingMessages(id, [makeAgentMessage({ id: 'row-521', seq: 521, at: 521_000, invokedAt: 521_999 })])
+
+        first.resolve(contextResponse([
+            ...range(480, 520),
+            makeAgentMessage({ id: 'row-521', seq: 521, at: 521_000, invokedAt: 521_000 })
+        ], {
+            epoch: 7, hasMore: true, nextBeforeAt: 480_000, nextBeforeSeq: 480,
+            snapshotHeadAt: 521_000, snapshotHeadSeq: 521, targetMessageId: 'row-500'
+        }))
+
+        expect(await loading).toBe(false)
+        expect(api.getMessageContext).toHaveBeenCalledTimes(2)
+        // The cancelled stale response must not overwrite the live row.
+        const row = getMessageWindowState(id).messages.find((message) => message.id === 'row-521')
+        expect(row?.invokedAt).not.toBe(521_000)
+    })
+
+    it('keeps a steered badge when the ack moves a held prompt out of the window', async () => {
+        const id = sessionId('steered-ack-held-prompt-navigation')
+        const target = makeAgentMessage({ id: 'target', seq: 40, at: 40_000 })
+        const prompt = () => makeUserMessage({
+            id: 'prompt',
+            localId: 'prompt-local',
+            seq: 1_601,
+            createdAt: 1_601_000,
+            invokedAt: null,
+            status: 'queued'
+        })
+        const promptEcho = (): DecryptedMessage => ({ ...prompt(), invokedAt: 1_601_000, status: 'sent' })
+        const getMessages = vi.fn()
+        const api = createApi(getMessages)
+        api.getMessageContext = vi.fn(async () => contextResponse([target], {
+            epoch: 7,
+            hasMore: false,
+            nextBeforeAt: 40_000,
+            nextBeforeSeq: 40,
+            snapshotHeadAt: 100_000,
+            snapshotHeadSeq: 100,
+            targetMessageId: 'target'
+        }))
+        await expect(loadMessageContext(api, id, 'target')).resolves.toBe(true)
+        ingestIncomingMessages(id, [prompt()])
+
+        markMessagesConsumed(id, ['prompt-local'], 1_601_000, true)
+        expect(getMessageWindowState(id).messages.map((message) => message.id)).toEqual(['target'])
+
+        // The latest page includes the prompt but without the client-only marker.
+        setMessageViewMode(id, 'tail')
+        getMessages.mockResolvedValueOnce(latestResponse([target, promptEcho()], { epoch: 7 }))
+        await syncTailMessages(api, id)
+        expect(getMessageWindowState(id).messages.find((message) => message.localId === 'prompt-local')?.steered).toBe(true)
+
+        // A later navigation fetches the prompt again from the server.
+        api.getMessageContext = vi.fn(async () => contextResponse([target, promptEcho()], {
+            epoch: 7,
+            hasMore: false,
+            nextBeforeAt: 40_000,
+            nextBeforeSeq: 40,
+            snapshotHeadAt: 100_000,
+            snapshotHeadSeq: 100,
+            targetMessageId: 'target'
+        }))
+        await expect(loadMessageContext(api, id, 'target')).resolves.toBe(true)
+
+        const state = getMessageWindowState(id)
+        const restored = state.messages.find((message) => message.localId === 'prompt-local')
+        expect(restored?.invokedAt).toBe(1_601_000)
+        expect(restored?.steered).toBe(true)
+    })
+
+    it('leaves rows a catch-up lists past a gap that opened meanwhile to forward paging', async () => {
+        const id = sessionId('catch-up-gap-opened-in-flight')
+        const { api, getMessages, server } = await openAndLoadOlder(id, 3)
+        setMessageViewMode(id, 'history')
+        const prompt = (invokedAt: number | null) => makeUserMessage({
+            id: 'prompt', localId: 'prompt-local', seq: TOTAL + 3, createdAt: (TOTAL + 3) * 1_000,
+            invokedAt, status: invokedAt === null ? 'queued' : 'sent'
+        })
+        ingestIncomingMessages(id, [prompt(null)])
+        const catchUp = deferred<MessagesResponse>()
+        getMessages.mockImplementationOnce(async () => await catchUp.promise)
+        const syncing = syncTailMessages(api, id)
+        await vi.waitFor(() => expect(getMessageWindowState(id).isSyncingTail).toBe(true))
+
+        // Live rows overflow the full history window, so its newest rows go.
+        ingestIncomingMessages(id, [row(TOTAL + 1), row(TOTAL + 2)])
+        expect(getMessageWindowState(id).hasMoreNewer).toBe(true)
+        const shown = () => getMessageWindowState(id).messages.map((message) => message.id)
+        const before = shown().filter((messageId) => messageId !== 'prompt')
+        expect(before).not.toContain(row(TOTAL + 2).id)
+
+        server.head = TOTAL + 4
+        const at = (TOTAL + 4) * 1_000
+        catchUp.resolve(afterResponse([row(TOTAL + 1), row(TOTAL + 2), prompt((TOTAL + 3) * 1_000), row(TOTAL + 4)], {
+            epoch: 0,
+            hasMore: false,
+            nextAfterAt: at,
+            nextAfterSeq: TOTAL + 4,
+            snapshotHeadAt: at,
+            snapshotHeadSeq: TOTAL + 4
+        }))
+        await syncing
+        expect(shown()).toEqual(before)
+        expect(getMessageWindowState(id).hasMoreNewer).toBe(true)
+
+        await fetchNewerMessages(api, id)
+        expect(shown()).toContain(row(TOTAL + 4).id)
+    })
+
+    it('keeps a live row reachable when it overflows a caught-up history window', async () => {
+        const id = sessionId('evicted-live-head-merge')
+        const { api, server } = await openAndLoadOlder(id, 5)
+        await fetchNewerMessages(api, id)
+        expect((await fetchNewerMessages(api, id)).kind).toBe('caught-up')
+        // A caught-up history window sitting exactly on the 600-row budget.
+        expect(getMessageWindowState(id).messages).toHaveLength(HISTORY_WINDOW_SIZE)
+        expect(getMessageWindowState(id).hasMoreNewer).toBe(false)
+
+        // Its own merge evicts the row, before any caller records it as the head.
+        server.head = TOTAL + 1
+        ingestIncomingMessages(id, [row(TOTAL + 1)])
+        expect(seqs(id)).not.toContain(TOTAL + 1)
+        expect(getMessageWindowState(id).hasMoreNewer).toBe(true)
+
+        expect((await fetchNewerMessages(api, id)).kind).toBe('caught-up')
+        expect(seqs(id)).toContain(TOTAL + 1)
+    })
+})
+
 describe('search-target message context', () => {
     it('lets an initial tail sync register before requesting search context', async () => {
         const id = sessionId('search-context-initial-tail-race')
@@ -2647,8 +4091,10 @@ describe('search-target message context', () => {
             hasMore: false,
             nextBeforeAt: 40_000,
             nextBeforeSeq: 40,
-            snapshotHeadAt: 41_000,
-            snapshotHeadSeq: 41,
+            // The head this response reports is the target row itself; a
+            // live row 41 arrives separately over SSE.
+            snapshotHeadAt: 40_000,
+            snapshotHeadSeq: 40,
             targetMessageId: target.id
         }))
 
@@ -2659,6 +4105,169 @@ describe('search-target message context', () => {
             expect.objectContaining({ id: concurrent.id }),
             expect.objectContaining({ id: target.id })
         ]))
+    })
+
+    describe('live rows while a context far from the head loads', () => {
+        /** An ordinary latest window holding rows 30..40, with no forward gap. */
+        async function openLatestWindow(id: string) {
+            const getMessages = vi.fn(async (_id: string, _query: {
+                beforeSeq?: number | null
+                afterSeq?: number | null
+                limit?: number
+            }) => latestResponse([], { epoch: 7 }))
+            const rows = Array.from({ length: 11 }, (_, index) => makeAgentMessage({
+                id: `row-${30 + index}`,
+                seq: 30 + index,
+                at: (30 + index) * 1_000
+            }))
+            getMessages.mockResolvedValueOnce(latestResponse(rows, { epoch: 7 }))
+            const api = createApi(getMessages)
+            await syncTailMessages(api, id)
+            expect(getMessageWindowState(id).hasMoreNewer).toBe(false)
+            return { api, getMessages }
+        }
+
+        it('leaves a live row to forward paging instead of gluing it behind old history', async () => {
+            const id = sessionId('context-live-row-past-cursor')
+            const { api, getMessages } = await openLatestWindow(id)
+            const target = makeAgentMessage({ id: 'row-10', seq: 10, at: 10_000 })
+            const stale = deferred<MessageContextResponse>()
+            api.getMessageContext = vi.fn(async () => await stale.promise)
+
+            const loading = loadMessageContext(api, id, 'row-10')
+            await vi.waitFor(() => expect(api.getMessageContext).toHaveBeenCalledWith(id, 'row-10'))
+
+            // A live row lands while the context request is in flight.
+            const live = makeAgentMessage({ id: 'row-41', seq: 41, at: 41_000 })
+            ingestIncomingMessages(id, [live])
+
+            // The context stops short of the head it reports, so the live
+            // row belongs after everything in it: forward paging delivers it.
+            stale.resolve(contextResponse([target], {
+                epoch: 7,
+                hasMore: false,
+                nextBeforeAt: 10_000,
+                nextBeforeSeq: 10,
+                snapshotHeadAt: 40_000,
+                snapshotHeadSeq: 40,
+                targetMessageId: 'row-10'
+            }))
+            expect(await loading).toBe(true)
+            const state = getMessageWindowState(id)
+            expect(state.messages.map((message) => message.id)).toEqual(['row-10'])
+            expect(state.hasMoreNewer).toBe(true)
+
+            const page = Array.from({ length: 31 }, (_, index) => makeAgentMessage({
+                id: `row-${11 + index}`,
+                seq: 11 + index,
+                at: (11 + index) * 1_000
+            }))
+            getMessages.mockResolvedValueOnce(afterResponse(page, {
+                epoch: 7,
+                hasMore: false,
+                nextAfterAt: 41_000,
+                nextAfterSeq: 41,
+                snapshotHeadAt: 41_000,
+                snapshotHeadSeq: 41
+            }))
+            expect((await fetchNewerMessages(api, id)).kind).toBe('caught-up')
+            const caught = getMessageWindowState(id)
+            expect(caught.messages.map((message) => message.id)).toContain('row-41')
+            expect(caught.messages.at(-1)?.id).toBe('row-41')
+            expect(caught.hasMoreNewer).toBe(false)
+        })
+
+        it.each([
+            ['with its server id', 'prompt', 41],
+            ['still optimistic', 'prompt-local', null]
+        ])('leaves a prompt consumed during the request to forward paging (%s)', async (_label, heldId, heldSeq) => {
+            const id = sessionId(`context-consumed-${heldId}-past-cursor`)
+            const { api, getMessages } = await openLatestWindow(id)
+            const queued = makeUserMessage({
+                id: 'prompt',
+                localId: 'prompt-local',
+                seq: 41,
+                createdAt: 41_000,
+                invokedAt: null,
+                status: 'queued'
+            })
+            ingestIncomingMessages(id, [{ ...queued, id: heldId, seq: heldSeq }])
+            const target = makeAgentMessage({ id: 'row-10', seq: 10, at: 10_000 })
+            const stale = deferred<MessageContextResponse>()
+            api.getMessageContext = vi.fn(async () => await stale.promise)
+
+            const loading = loadMessageContext(api, id, 'row-10')
+            await vi.waitFor(() => expect(api.getMessageContext).toHaveBeenCalledWith(id, 'row-10'))
+
+            // The prompt is consumed while the request runs; without a
+            // forward gap it stays in the window as an invoked row.
+            markMessagesConsumed(id, ['prompt-local'], 41_000)
+            expect(getMessageWindowState(id).messages.some((message) => message.id === heldId)).toBe(true)
+
+            // The hub answered before the consumption, so it lists the prompt.
+            stale.resolve(contextResponse([target, queued], {
+                epoch: 7,
+                hasMore: false,
+                nextBeforeAt: 10_000,
+                nextBeforeSeq: 10,
+                snapshotHeadAt: 40_000,
+                snapshotHeadSeq: 40,
+                targetMessageId: 'row-10'
+            }))
+            expect(await loading).toBe(true)
+            const state = getMessageWindowState(id)
+            expect(state.messages.map((message) => message.id)).toEqual(['row-10'])
+            expect(state.hasMoreNewer).toBe(true)
+
+            getMessages.mockResolvedValueOnce(afterResponse([{ ...makeUserMessage({
+                id: 'prompt',
+                localId: 'prompt-local',
+                seq: 41,
+                createdAt: 41_000,
+                invokedAt: 41_000,
+                status: 'sent'
+            }) }], {
+                epoch: 7,
+                hasMore: false,
+                nextAfterAt: 41_000,
+                nextAfterSeq: 41,
+                snapshotHeadAt: 41_000,
+                snapshotHeadSeq: 41
+            }))
+            expect((await fetchNewerMessages(api, id)).kind).toBe('caught-up')
+            const caught = getMessageWindowState(id)
+            expect(caught.messages.at(-1)?.id).toBe('prompt')
+            expect(caught.messages.at(-1)?.invokedAt).toBe(41_000)
+        })
+
+        it('keeps a live row when the context reaches the head of its own response', async () => {
+            const id = sessionId('context-live-row-at-head')
+            const { api } = await openLatestWindow(id)
+            const target = makeAgentMessage({ id: 'row-40', seq: 40, at: 40_000 })
+            const stale = deferred<MessageContextResponse>()
+            api.getMessageContext = vi.fn(async () => await stale.promise)
+
+            const loading = loadMessageContext(api, id, 'row-40')
+            await vi.waitFor(() => expect(api.getMessageContext).toHaveBeenCalledWith(id, 'row-40'))
+
+            const live = makeAgentMessage({ id: 'row-41', seq: 41, at: 41_000 })
+            ingestIncomingMessages(id, [live])
+
+            // Nothing followed the target when the hub answered, so the live
+            // row continues the context without a gap.
+            stale.resolve(contextResponse([target], {
+                epoch: 7,
+                hasMore: false,
+                nextBeforeAt: 40_000,
+                nextBeforeSeq: 40,
+                snapshotHeadAt: 40_000,
+                snapshotHeadSeq: 40,
+                targetMessageId: 'row-40'
+            }))
+            expect(await loading).toBe(true)
+            const state = getMessageWindowState(id)
+            expect(state.messages.map((message) => message.id)).toEqual(['row-40', 'row-41'])
+        })
     })
 
     it('accepts a resolved context target when the request uses a tool-call alias', async () => {
@@ -2743,6 +4352,149 @@ describe('search-target message context', () => {
             isLoadingMore: false,
             viewMode: 'tail'
         })
+    })
+
+    it('drops a context load whose isCurrent turns false while it waits for a tail sync', async () => {
+        const id = sessionId('search-context-replaced-during-tail-wait')
+        const latest = makeAgentMessage({ id: 'latest', seq: 100, at: 100_000 })
+        const target = makeAgentMessage({ id: 'target', seq: 40, at: 40_000 })
+        const tailResponse = deferred<MessagesResponse>()
+        const getMessages = vi.fn(async () => await tailResponse.promise)
+        const getMessageContext = vi.fn(async () => contextResponse([target], {
+            epoch: 7,
+            hasMore: false,
+            nextBeforeAt: 40_000,
+            nextBeforeSeq: 40,
+            snapshotHeadAt: 100_000,
+            snapshotHeadSeq: 100,
+            targetMessageId: 'target'
+        }))
+        const api = createApi(getMessages, getMessageContext)
+
+        const syncing = syncTailMessages(api, id)
+        await vi.waitFor(() => expect(getMessageWindowState(id).isSyncingTail).toBe(true))
+        let current = true
+        const loading = loadMessageContext(api, id, 'target', { isCurrent: () => current })
+        await new Promise((resolve) => setTimeout(resolve, 0))
+        current = false
+        tailResponse.resolve(latestResponse([latest], { epoch: 7 }))
+        await syncing
+        const afterSync = getMessageWindowState(id)
+
+        await expect(loading).resolves.toBe(false)
+        expect(getMessageContext).not.toHaveBeenCalled()
+        expect(getMessageWindowState(id).messages).toEqual(afterSync.messages)
+        expect(getMessageWindowState(id).isLoadingMore).toBe(false)
+        expect(getMessageWindowState(id).warning).toBeNull()
+    })
+
+    it('keeps the window when its context load is replaced while the request is pending', async () => {
+        const id = sessionId('search-context-replaced-during-request')
+        const latest = makeAgentMessage({ id: 'latest', seq: 100, at: 100_000 })
+        const before = makeAgentMessage({ id: 'before', seq: 39, at: 39_000 })
+        const target = makeAgentMessage({ id: 'target', seq: 40, at: 40_000 })
+        const pending = deferred<MessageContextResponse>()
+        const getMessageContext = vi.fn(async () => await pending.promise)
+        const api = createApi(vi.fn(async () => latestResponse([latest], { epoch: 7 })), getMessageContext)
+        await syncTailMessages(api, id)
+        const beforeState = getMessageWindowState(id)
+        expect(beforeState.requiresLatestReset).toBe(false)
+
+        let current = true
+        const loading = loadMessageContext(api, id, 'target', { isCurrent: () => current })
+        await vi.waitFor(() => expect(getMessageContext).toHaveBeenCalledWith(id, 'target'))
+        current = false
+        pending.resolve(contextResponse([before, target], {
+            epoch: 7,
+            hasMore: true,
+            nextBeforeAt: 39_000,
+            nextBeforeSeq: 39,
+            snapshotHeadAt: 100_000,
+            snapshotHeadSeq: 100,
+            targetMessageId: 'target'
+        }))
+
+        await expect(loading).resolves.toBe(false)
+        expect(getMessageWindowState(id).messages).toEqual(beforeState.messages)
+        expect(getMessageWindowState(id).requiresLatestReset).toBe(false)
+        expect(getMessageWindowState(id).isLoadingMore).toBe(false)
+        expect(getMessageWindowState(id).warning).toBeNull()
+    })
+
+    it('keeps the reset boundary when a missing-target response belongs to a replaced load', async () => {
+        const id = sessionId('search-context-replaced-missing-target')
+        const latest = makeAgentMessage({ id: 'latest', seq: 100, at: 100_000 })
+        const pending = deferred<MessageContextResponse | null>()
+        const getMessageContext = vi.fn(async () => await pending.promise)
+        const api = createApi(vi.fn(async () => latestResponse([latest], { epoch: 7 })), getMessageContext)
+        await syncTailMessages(api, id)
+        const beforeState = getMessageWindowState(id)
+        expect(beforeState.requiresLatestReset).toBe(false)
+
+        let current = true
+        const loading = loadMessageContext(api, id, 'missing', { isCurrent: () => current })
+        await vi.waitFor(() => expect(getMessageContext).toHaveBeenCalledWith(id, 'missing'))
+        current = false
+        pending.resolve(contextResponse([latest], {
+            epoch: 7,
+            hasMore: false,
+            nextBeforeAt: 100_000,
+            nextBeforeSeq: 100,
+            snapshotHeadAt: 100_000,
+            snapshotHeadSeq: 100,
+            targetMessageId: 'missing'
+        }))
+
+        await expect(loading).resolves.toBe(false)
+        expect(getMessageWindowState(id).messages).toEqual(beforeState.messages)
+        expect(getMessageWindowState(id).requiresLatestReset).toBe(false)
+        expect(getMessageWindowState(id).isLoadingMore).toBe(false)
+        expect(getMessageWindowState(id).warning).toBeNull()
+    })
+
+    it('keeps the reset boundary and warning clear for a replaced null response', async () => {
+        const id = sessionId('search-context-replaced-null-response')
+        const latest = makeAgentMessage({ id: 'latest', seq: 100, at: 100_000 })
+        const pending = deferred<MessageContextResponse | null>()
+        const getMessageContext = vi.fn(async () => await pending.promise)
+        const api = createApi(vi.fn(async () => latestResponse([latest], { epoch: 7 })), getMessageContext)
+        await syncTailMessages(api, id)
+        const beforeState = getMessageWindowState(id)
+        expect(beforeState.requiresLatestReset).toBe(false)
+
+        let current = true
+        const loading = loadMessageContext(api, id, 'missing', { isCurrent: () => current })
+        await vi.waitFor(() => expect(getMessageContext).toHaveBeenCalledWith(id, 'missing'))
+        current = false
+        pending.resolve(null)
+
+        await expect(loading).resolves.toBe(false)
+        expect(getMessageWindowState(id).messages).toEqual(beforeState.messages)
+        expect(getMessageWindowState(id).requiresLatestReset).toBe(false)
+        expect(getMessageWindowState(id).isLoadingMore).toBe(false)
+        expect(getMessageWindowState(id).warning).toBeNull()
+    })
+
+    it('keeps the warning clear when a replaced context request fails', async () => {
+        const id = sessionId('search-context-replaced-error')
+        const latest = makeAgentMessage({ id: 'latest', seq: 100, at: 100_000 })
+        const pending = deferred<MessageContextResponse | null>()
+        const getMessageContext = vi.fn(async () => await pending.promise)
+        const api = createApi(vi.fn(async () => latestResponse([latest], { epoch: 7 })), getMessageContext)
+        await syncTailMessages(api, id)
+        const beforeState = getMessageWindowState(id)
+
+        let current = true
+        const loading = loadMessageContext(api, id, 'target', { isCurrent: () => current })
+        await vi.waitFor(() => expect(getMessageContext).toHaveBeenCalledWith(id, 'target'))
+        current = false
+        pending.reject(new Error('offline'))
+
+        await expect(loading).resolves.toBe(false)
+        expect(getMessageWindowState(id).messages).toEqual(beforeState.messages)
+        expect(getMessageWindowState(id).requiresLatestReset).toBe(false)
+        expect(getMessageWindowState(id).isLoadingMore).toBe(false)
+        expect(getMessageWindowState(id).warning).toBeNull()
     })
 })
 
@@ -4121,12 +5873,12 @@ describe('gap recovery', () => {
             }
         }
 
-        async function readBackUntilNewMessageTrims(hub: ReturnType<typeof createHub>, id: string): Promise<string[]> {
+        async function readBackPastNewMessage(hub: ReturnType<typeof createHub>, id: string): Promise<string[]> {
             await readBack(hub.api, id, 3)
             hub.messages.push(row(1_001))
             ingestIncomingMessages(id, [row(1_001)])
             const held = shownIds(id)
-            expect(held).toEqual(idsOf(rows(381, 980)))
+            expect(held).toEqual(idsOf(rows(381, 1_000)))
             return held
         }
 
@@ -4248,7 +6000,7 @@ describe('gap recovery', () => {
             await readBack(hub.api, id, 3)
             hub.messages.push(row(1_003))
             ingestIncomingMessages(id, [row(1_003)])
-            expect(shownIds(id)).toEqual([...idsOf(rows(383, 980)), 'prompt', 'next-prompt'])
+            expect(shownIds(id)).toEqual([...idsOf(rows(383, 1_000)), 'prompt', 'next-prompt'])
         }
 
         it.each([
@@ -4265,7 +6017,7 @@ describe('gap recovery', () => {
             // The prompt left a free place for an answer or the edit of a trimmed row.
             ingestIncomingMessages(id, [row(990)])
             ingestIncomingMessages(id, [row(1_005)])
-            expect(shownIds(id)).toEqual([...idsOf(rows(383, 980)), 'next-prompt'])
+            expect(shownIds(id)).toEqual([...idsOf(rows(383, 1_000)), 'next-prompt'])
 
             await returnToTail(hub.api, id)
             expect(shownIds(id)).toEqual(idsOf([
@@ -4276,13 +6028,13 @@ describe('gap recovery', () => {
         it('leaves a consumed prompt to the tail that the hub has not returned yet', async () => {
             const id = sessionId('gap-reader-own-prompt')
             const hub = createHub(rows(1, 1_000))
-            await readBackUntilNewMessageTrims(hub, id)
+            await readBackPastNewMessage(hub, id)
             appendOptimisticMessage(id, makeUserMessage({
                 id: 'own', localId: 'own', createdAt: 10_020, invokedAt: null, status: 'queued'
             }))
-            expect(shownIds(id)).toEqual([...idsOf(rows(381, 979)), 'own'])
+            expect(shownIds(id)).toEqual([...idsOf(rows(381, 1_000)), 'own'])
             markMessagesConsumed(id, ['own'], 10_030)
-            expect(shownIds(id)).toEqual(idsOf(rows(381, 979)))
+            expect(shownIds(id)).toEqual(idsOf(rows(381, 1_000)))
         })
 
         it('does not queue a consumed prompt again when the check was answered before', async () => {
@@ -4297,13 +6049,13 @@ describe('gap recovery', () => {
             check.resolve(beforeConsumption)
             await recovering
 
-            expect(shownIds(id)).toEqual([...idsOf(rows(383, 980)), 'next-prompt'])
+            expect(shownIds(id)).toEqual([...idsOf(rows(383, 1_000)), 'next-prompt'])
         })
 
         it('does not queue a consumed prompt again when the check returns its stored row', async () => {
             const id = sessionId('gap-reader-stale-own-prompt')
             const hub = createHub(rows(1, 1_000))
-            await readBackUntilNewMessageTrims(hub, id)
+            await readBackPastNewMessage(hub, id)
             appendOptimisticMessage(id, makeUserMessage({
                 id: 'sent-prompt', localId: 'sent-prompt', createdAt: 10_010, invokedAt: null, status: 'queued'
             }))
@@ -4330,7 +6082,7 @@ describe('gap recovery', () => {
             hub.messages.push(row(1_001))
             ingestIncomingMessages(id, [row(1_001)])
             const held = shownIds(id)
-            expect(held).toEqual(idsOf([...rows(381, 899), ...rows(902, 982)]))
+            expect(held).toEqual(idsOf([...rows(381, 899), ...rows(902, 1_000)]))
 
             await reconnect(hub.api, id)
             expect(shownIds(id)).toEqual(held)
@@ -4352,7 +6104,7 @@ describe('gap recovery', () => {
             const id = sessionId('gap-reader-refresh')
             const hub = createHub(rows(1, 1_000))
             setCalls(hub, 'in_progress')
-            const held = await readBackUntilNewMessageTrims(hub, id)
+            const held = await readBackPastNewMessage(hub, id)
 
             setCalls(hub, 'completed')
             hub.messages.push(makeUserMessage({
@@ -4391,7 +6143,7 @@ describe('gap recovery', () => {
             expect(hub.getMessageContext).toHaveBeenCalledTimes(2)
         })
 
-        it('does not put a refreshed tool call back after a live message trimmed it', async () => {
+        it('leaves out a live message that arrives while a tool call is refreshed', async () => {
             const id = sessionId('gap-reader-trimmed-call')
             const hub = createHub(rows(1, 1_400))
             hub.messages[1_099] = toolCallRow('r1100', 1_100, 11_000, 'in_progress')
@@ -4401,7 +6153,7 @@ describe('gap recovery', () => {
                 return await hub.getMessageContext(id, messageId)
             })
             await reconnect(hub.api, id)
-            expect(shownIds(id)).toEqual(idsOf(rows(381, 980)))
+            expect(shownIds(id)).toEqual(idsOf(rows(381, 1_180)))
         })
 
         it('keeps a tool call that completes live while it is refreshed', async () => {
@@ -4423,7 +6175,7 @@ describe('gap recovery', () => {
             const id = sessionId('gap-reader-live-change')
             const hub = createHub(rows(1, 1_000))
             setCalls(hub, 'in_progress')
-            await readBackUntilNewMessageTrims(hub, id)
+            await readBackPastNewMessage(hub, id)
             const beforeChange = await hub.getMessages(id, { limit: 200 })
             const check = deferred<MessagesResponse>()
             hub.getMessages.mockImplementationOnce(() => check.promise)
@@ -4635,5 +6387,533 @@ describe('gap recovery', () => {
             parseSpy.mockRestore()
             vi.useRealTimers()
         }
+    })
+})
+
+describe('live events while a page request is in flight', () => {
+    const row = (seq: number) => makeAgentMessage({ id: `row-${seq}`, seq, at: seq * 1_000 })
+    const range = (from: number, to: number) =>
+        Array.from({ length: Math.max(0, to - from + 1) }, (_, index) => row(from + index))
+    const editedRow = (seq: number): DecryptedMessage => ({
+        ...row(seq),
+        content: { role: 'agent', content: { type: 'text', text: `row-${seq}-edited` } }
+    })
+    const queuedPrompt = () => makeUserMessage({
+        id: 'prompt',
+        localId: 'prompt-local',
+        seq: 50,
+        createdAt: 50_000,
+        invokedAt: null,
+        status: 'queued'
+    })
+    const promptEcho = (steered = false): DecryptedMessage => ({
+        ...queuedPrompt(),
+        invokedAt: 55_000,
+        status: 'sent',
+        ...(steered ? { steered: true } : {})
+    })
+    const textOf = (message: DecryptedMessage | undefined): unknown => {
+        const content = message?.content as { content?: { text?: unknown } } | undefined
+        return content?.content?.text
+    }
+    const heldIds = (id: string) => getMessageWindowState(id).messages.map((message) => message.id)
+
+    type RequestKind =
+        | 'older page'
+        | 'newer page'
+        | 'context jump'
+        | 'tail catch-up'
+        | 'latest replacement'
+    type MessagesMock = ApiClient['getMessages'] & {
+        mockImplementationOnce(implementation: () => Promise<MessagesResponse>): unknown
+        mockResolvedValueOnce(value: MessagesResponse): unknown
+    }
+    type LiveEvent =
+        | 'new row past the head'
+        | 'edit of a listed row'
+        | 'prompt consumed via ingestIncomingMessages'
+        | 'prompt consumed via markMessagesConsumed'
+        | 'prompt consumed steered'
+
+    /** The row the response under test also lists, per request kind. */
+    const listedRow: Record<RequestKind, number> = {
+        'older page': 5,
+        'newer page': 30,
+        'context jump': 15,
+        'tail catch-up': 42,
+        'latest replacement': 30
+    }
+
+    /**
+     * A hub holding rows 1..head plus consumed prompt echoes, answering
+     * before/after pages by position.
+     */
+    function createMatrixApi(server: { head: number; extra: DecryptedMessage[]; editedSeq?: number }) {
+        const byPosition = (left: DecryptedMessage, right: DecryptedMessage) =>
+            (left.invokedAt ?? left.createdAt) - (right.invokedAt ?? right.createdAt)
+        const withEdits = (rows: DecryptedMessage[]) => rows.map((message) => {
+            if (server.editedSeq != null && message.id === `row-${server.editedSeq}`) {
+                return { ...message, content: { role: 'agent', content: { type: 'text', text: `row-${server.editedSeq}-edited` } } } as DecryptedMessage
+            }
+            return message
+        })
+        const rowsAfter = (seq: number) => withEdits([
+            ...range(seq + 1, server.head),
+            ...server.extra.filter((message) => (message.seq ?? 0) > seq)
+        ]).sort(byPosition)
+        const rowsBefore = (seq: number) => withEdits(range(1, Math.min(server.head, seq - 1)))
+        const getMessages = vi.fn(async (_id: string, query: {
+            afterAt?: number | null
+            afterSeq?: number | null
+            beforeAt?: number | null
+            beforeSeq?: number | null
+            limit?: number
+        }) => {
+            const limit = query.limit ?? 200
+            if (query.afterSeq != null) {
+                const rows = rowsAfter(query.afterSeq)
+                const pageRows = rows.slice(0, limit)
+                const last = pageRows.at(-1)
+                return afterResponse(pageRows, {
+                    hasMore: rows.length > pageRows.length,
+                    nextAfterAt: last ? last.invokedAt ?? last.createdAt : query.afterAt ?? query.afterSeq * 1_000,
+                    nextAfterSeq: last ? last.seq! : query.afterSeq,
+                    snapshotHeadAt: server.head * 1_000,
+                    snapshotHeadSeq: server.head
+                })
+            }
+            if (query.beforeSeq == null) {
+                const all = withEdits([...range(21, server.head), ...server.extra]).sort(byPosition)
+                const pageRows = all.slice(-limit)
+                return latestResponse(pageRows, { epoch: 0, hasMore: false })
+            }
+            const rows = rowsBefore(query.beforeSeq)
+            return beforeResponse(rows, {
+                epoch: 0,
+                hasMore: false,
+                nextBeforeAt: null,
+                nextBeforeSeq: null
+            })
+        })
+        return { api: createApi(getMessages), getMessages }
+    }
+
+    /** A context window holding rows 10..20 with a forward gap to the head. */
+    async function openGapWindow(id: string, getMessages: ApiClient['getMessages']) {
+        const api = createApi(getMessages)
+        api.getMessageContext = vi.fn(async () => contextResponse(range(10, 20), {
+            epoch: 0,
+            hasMore: true,
+            nextBeforeAt: 9_000,
+            nextBeforeSeq: 9,
+            snapshotHeadAt: 40_000,
+            snapshotHeadSeq: 40,
+            targetMessageId: 'row-15'
+        }))
+        await loadMessageContext(api, id, 'row-15')
+        expect(getMessageWindowState(id).hasMoreNewer).toBe(true)
+        return api
+    }
+
+    /** A tail window over rows 30..40 with older history still unloaded. */
+    async function openShortTailWindow(id: string, getMessages: MessagesMock) {
+        getMessages.mockResolvedValueOnce(latestResponse(range(30, 40), {
+            epoch: 0,
+            hasMore: true,
+            nextBeforeAt: 29_000,
+            nextBeforeSeq: 29,
+            snapshotHeadAt: 40_000,
+            snapshotHeadSeq: 40
+        }))
+        const api = createApi(getMessages)
+        await syncTailMessages(api, id)
+        return api
+    }
+
+    /** A tail window holding every row 1..40. */
+    async function openFullTailWindow(id: string, getMessages: MessagesMock) {
+        getMessages.mockResolvedValueOnce(latestResponse(range(1, 40), {
+            epoch: 0,
+            hasMore: false,
+            nextBeforeAt: null,
+            nextBeforeSeq: null,
+            snapshotHeadAt: 40_000,
+            snapshotHeadSeq: 40
+        }))
+        const api = createApi(getMessages)
+        await syncTailMessages(api, id)
+        return api
+    }
+
+    async function runRequest(
+        kind: RequestKind,
+        id: string,
+        api: ApiClient,
+        getMessages: MessagesMock,
+        live: () => void,
+        options: { withPrompt?: boolean } = {}
+    ): Promise<void> {
+        if (kind === 'older page') {
+            const page = deferred<MessagesResponse>()
+            getMessages.mockImplementationOnce(async () => await page.promise)
+            const loading = fetchOlderMessages(api, id)
+            await vi.waitFor(() => expect(getMessageWindowState(id).isLoadingMore).toBe(true))
+            live()
+            page.resolve(beforeResponse(range(1, 9), {
+                epoch: 0,
+                hasMore: false,
+                nextBeforeAt: null,
+                nextBeforeSeq: null
+            }))
+            await loading
+            return
+        }
+        if (kind === 'newer page') {
+            const page = deferred<MessagesResponse>()
+            getMessages.mockImplementationOnce(async () => await page.promise)
+            const loading = fetchNewerMessages(api, id)
+            await vi.waitFor(() => expect(getMessageWindowState(id).isLoadingMore).toBe(true))
+            live()
+            // The hub answered before the live event: the prompt it lists is
+            // still queued.
+            page.resolve(afterResponse(
+                [...range(21, 40), ...(options.withPrompt ? [queuedPrompt()] : [])],
+                {
+                    epoch: 0,
+                    hasMore: false,
+                    nextAfterAt: 40_000,
+                    nextAfterSeq: 40,
+                    snapshotHeadAt: 40_000,
+                    snapshotHeadSeq: 40
+                }
+            ))
+            await loading
+            return
+        }
+        if (kind === 'context jump') {
+            const context = deferred<MessageContextResponse>()
+            api.getMessageContext = vi.fn(async () => await context.promise)
+            const loading = loadMessageContext(api, id, 'row-15')
+            await vi.waitFor(() => expect(api.getMessageContext).toHaveBeenCalledWith(id, 'row-15'))
+            live()
+            context.resolve(contextResponse(
+                [...range(10, 20), ...(options.withPrompt ? [queuedPrompt()] : [])],
+                {
+                    epoch: 0,
+                    hasMore: true,
+                    nextBeforeAt: 9_000,
+                    nextBeforeSeq: 9,
+                    snapshotHeadAt: 40_000,
+                    snapshotHeadSeq: 40,
+                    targetMessageId: 'row-15'
+                }
+            ))
+            await loading
+            return
+        }
+        if (kind === 'tail catch-up') {
+            const page = deferred<MessagesResponse>()
+            getMessages.mockImplementationOnce(async () => await page.promise)
+            const syncing = syncTailMessages(api, id)
+            await vi.waitFor(() => expect(getMessageWindowState(id).isSyncingTail).toBe(true))
+            live()
+            page.resolve(afterResponse(range(41, 45), {
+                epoch: 0,
+                hasMore: false,
+                nextAfterAt: 45_000,
+                nextAfterSeq: 45,
+                snapshotHeadAt: 45_000,
+                snapshotHeadSeq: 45
+            }))
+            await syncing
+            return
+        }
+        const page = deferred<MessagesResponse>()
+        getMessages.mockImplementationOnce(async () => await page.promise)
+        setMessageViewMode(id, 'tail')
+        const syncing = syncTailMessages(api, id)
+        await vi.waitFor(() => expect(getMessageWindowState(id).isSyncingTail).toBe(true))
+        live()
+        // The latest replacement covers the newest rows; the prompt it lists
+        // is still queued because the snapshot predates the consumption.
+        page.resolve(latestResponse(
+            [...range(21, 40), ...(options.withPrompt ? [queuedPrompt()] : [])],
+            { epoch: 0, hasMore: false }
+        ))
+        await syncing
+    }
+
+    const cells = ([
+        'older page',
+        'newer page',
+        'context jump',
+        'tail catch-up',
+        'latest replacement'
+    ] as const).flatMap((kind): Array<[RequestKind, LiveEvent]> => ([
+        'new row past the head',
+        'edit of a listed row',
+        'prompt consumed via ingestIncomingMessages',
+        'prompt consumed via markMessagesConsumed',
+        'prompt consumed steered'
+    ] as const).map((event) => [kind, event]))
+
+    it.each(cells)('%s × %s', async (kind, event) => {
+        const id = sessionId(`matrix-${kind}-${event}`.replace(/\s+/g, '-'))
+        const consumed = event.startsWith('prompt consumed')
+        const steered = event === 'prompt consumed steered'
+        const newRow = event === 'new row past the head'
+        // A gap window reaches the head at 40; a catch-up window at 45/46.
+        // Everything else sits at 40, plus the live row for that cell.
+        const server: { head: number; extra: DecryptedMessage[]; editedSeq?: number } = {
+            head: kind === 'tail catch-up' ? (newRow ? 46 : 45) : (newRow ? 41 : 40),
+            extra: consumed ? [promptEcho(steered)] : []
+        }
+        const { api, getMessages } = createMatrixApi(server)
+        const live = () => {
+            if (event === 'new row past the head') {
+                ingestIncomingMessages(id, [row(kind === 'tail catch-up' ? 46 : 41)])
+                return
+            }
+            if (event === 'edit of a listed row') {
+                server.editedSeq = listedRow[kind]
+                ingestIncomingMessages(id, [editedRow(listedRow[kind])])
+                return
+            }
+            if (event === 'prompt consumed via ingestIncomingMessages') {
+                ingestIncomingMessages(id, [promptEcho(false)])
+                return
+            }
+            markMessagesConsumed(id, ['prompt-local'], 55_000, steered)
+        }
+
+        if (kind === 'tail catch-up') {
+            await openFullTailWindow(id, getMessages)
+        } else if (kind === 'context jump') {
+            await openShortTailWindow(id, getMessages)
+        } else {
+            await openGapWindow(id, getMessages)
+        }
+        if (consumed) {
+            ingestIncomingMessages(id, [queuedPrompt()])
+            expect(heldIds(id)).toContain('prompt')
+        }
+
+        await runRequest(kind, id, api, getMessages, live, { withPrompt: consumed })
+
+        // Rows past the forward cursor wait for paging; a window without a
+        // gap has already caught up. A newer page that reaches the head with
+        // nothing buffered past its boundary is caught up too.
+        const gapKind = kind === 'older page' || kind === 'context jump'
+            || (kind === 'newer page' && event !== 'edit of a listed row')
+        expect(getMessageWindowState(id).hasMoreNewer).toBe(gapKind)
+
+        for (let guard = 0; guard < 10 && getMessageWindowState(id).hasMoreNewer; guard += 1) {
+            await fetchNewerMessages(api, id)
+        }
+        expect(getMessageWindowState(id).hasMoreNewer).toBe(false)
+
+        const first = kind === 'older page' || kind === 'tail catch-up' ? 1 : kind === 'latest replacement' ? 21 : 10
+        const last = kind === 'tail catch-up' ? server.head : newRow ? 41 : 40
+        const expectedIds = [
+            ...range(first, last).map((message) => message.id),
+            ...(consumed ? ['prompt'] : [])
+        ]
+        expect(heldIds(id)).toEqual(expectedIds)
+
+        if (event === 'edit of a listed row') {
+            const held = getMessageWindowState(id).messages.find((message) => message.id === `row-${listedRow[kind]}`)
+            // An SSE edit of a row that an older page, a forward page, or a tail
+            // catch-up lists can lose to the stale response copy on main as well.
+            if (kind === 'context jump' || kind === 'latest replacement') {
+                expect(textOf(held)).toBe(`row-${listedRow[kind]}-edited`)
+            }
+        }
+        if (consumed) {
+            const prompt = getMessageWindowState(id).messages.find((message) => message.id === 'prompt')
+            expect(prompt?.invokedAt).toBe(55_000)
+            expect(prompt?.status).not.toBe('queued')
+            if (steered) expect(prompt?.steered).toBe(true)
+        }
+    })
+
+    /** A gap window in which a queued prompt was steered past the cursor. */
+    async function steerPastGap(id: string, getMessages: MessagesMock) {
+        const api = await openGapWindow(id, getMessages)
+        ingestIncomingMessages(id, [queuedPrompt()])
+        markMessagesConsumed(id, ['prompt-local'], 55_000, true)
+        expect(heldIds(id)).not.toContain('prompt')
+        return api
+    }
+
+    it('does not bring back a steered prompt that a history reset removed', async () => {
+        const id = sessionId('steered-then-reset')
+        const { getMessages } = createMatrixApi({ head: 40, extra: [] })
+        const api = await steerPastGap(id, getMessages)
+
+        invalidateMessageWindow(id)
+        getMessages.mockResolvedValueOnce(latestResponse(range(1, 15), { epoch: 1, hasMore: false }))
+        await syncTailMessages(api, id)
+
+        expect(heldIds(id)).toEqual(range(1, 15).map((message) => message.id))
+    })
+
+    it('does not glue a steered prompt to a latest page that starts after it', async () => {
+        const id = sessionId('steered-before-latest-page')
+        const { getMessages } = createMatrixApi({ head: 40, extra: [] })
+        const api = await steerPastGap(id, getMessages)
+
+        setMessageViewMode(id, 'tail')
+        getMessages.mockResolvedValueOnce(latestResponse(range(100, 120), { epoch: 0, hasMore: true }))
+        await syncTailMessages(api, id)
+
+        expect(heldIds(id)).toEqual(range(100, 120).map((message) => message.id))
+    })
+
+    it('does not glue a steered prompt to a context that starts after it', async () => {
+        const id = sessionId('steered-before-context')
+        const { getMessages } = createMatrixApi({ head: 40, extra: [] })
+        const api = await steerPastGap(id, getMessages)
+
+        api.getMessageContext = vi.fn(async () => contextResponse(range(100, 120), {
+            epoch: 0,
+            hasMore: true,
+            nextBeforeAt: 99_000,
+            nextBeforeSeq: 99,
+            snapshotHeadAt: 200_000,
+            snapshotHeadSeq: 200,
+            targetMessageId: 'row-110'
+        }))
+        await loadMessageContext(api, id, 'row-110')
+
+        expect(heldIds(id)).toEqual(range(100, 120).map((message) => message.id))
+    })
+
+    const requests = {
+        'older page': {
+            rows: range(1, 9),
+            changed: 5,
+            load: fetchOlderMessages,
+            respond: (getMessages: ReturnType<typeof vi.fn>, _api: ApiClient, rows: Promise<DecryptedMessage[]>) => getMessages
+                .mockImplementationOnce(async () => beforeResponse(await rows, {
+                    epoch: 0, hasMore: false, nextBeforeAt: null, nextBeforeSeq: null
+                }))
+        },
+        'forward page': {
+            rows: range(21, 40),
+            changed: 30,
+            load: fetchNewerMessages,
+            respond: (getMessages: ReturnType<typeof vi.fn>, _api: ApiClient, rows: Promise<DecryptedMessage[]>) => getMessages
+                .mockImplementationOnce(async () => afterResponse(await rows, {
+                    epoch: 0, hasMore: false, nextAfterAt: 40_000, nextAfterSeq: 40,
+                    snapshotHeadAt: 40_000, snapshotHeadSeq: 40
+                }))
+        },
+        'context jump': {
+            rows: range(25, 35),
+            changed: 30,
+            load: (api: ApiClient, id: string) => loadMessageContext(api, id, 'row-28'),
+            respond: (_getMessages: ReturnType<typeof vi.fn>, api: ApiClient, rows: Promise<DecryptedMessage[]>) => {
+                api.getMessageContext = vi.fn(async () => contextResponse(await rows, {
+                    epoch: 0, hasMore: true, nextBeforeAt: 25_000, nextBeforeSeq: 25,
+                    snapshotHeadAt: 40_000, snapshotHeadSeq: 40, targetMessageId: 'row-28'
+                }))
+            }
+        }
+    }
+
+    describe.each(Object.entries(requests))('%s response older than a live change', (kind, request) => {
+        async function loadDuring(event: (id: string) => void, stale: DecryptedMessage): Promise<string> {
+            const id = sessionId(`stale-response-${kind}-${expect.getState().currentTestName}`)
+            const { api, getMessages } = createMatrixApi({ head: 40, extra: [] })
+            await openGapWindow(id, getMessages)
+            const rows = deferred<DecryptedMessage[]>()
+            request.respond(getMessages, api, rows.promise)
+            getMessages.mockClear()
+            const loading = request.load(api, id)
+            await vi.waitFor(() => expect(getMessageWindowState(id).isLoadingMore).toBe(true))
+            event(id)
+            rows.resolve(request.rows.map((message) => message.seq === request.changed ? stale : message))
+            await loading
+            expect(getMessages.mock.calls.length + (vi.isMockFunction(api.getMessageContext)
+                ? vi.mocked(api.getMessageContext).mock.calls.length : 0)).toBe(1)
+            return id
+        }
+        const prompt = makeUserMessage({
+            id: 'prompt', localId: 'prompt-local', seq: request.changed,
+            createdAt: request.changed * 1_000, invokedAt: null, status: 'queued'
+        })
+
+        it('keeps the live edit of a listed row', async () => {
+            const stale = row(request.changed)
+            const edited = editedRow(request.changed)
+            const id = await loadDuring((session) => ingestIncomingMessages(session, [edited]), stale)
+            expect(textOf(getMessageWindowState(id).messages.find((message) => message.id === stale.id))).toBe(textOf(edited))
+        })
+
+        it('keeps a row delivered late with a time inside the page', async () => {
+            const late = makeAgentMessage({ id: 'late', seq: 41, at: request.changed * 1_000 + 500 })
+            const id = await loadDuring((session) => ingestIncomingMessages(session, [late]), row(request.changed))
+            const ids = heldIds(id)
+            expect(ids[ids.indexOf('late') - 1]).toBe(`row-${request.changed}`)
+        })
+
+        it('places a listed prompt where it was consumed', async () => {
+            const invokedAt = request.changed * 1_000 + 500
+            const id = await loadDuring((session) => markMessagesConsumed(session, ['prompt-local'], invokedAt), prompt)
+            expect(getMessageWindowState(id).messages.find((message) => message.id === 'prompt'))
+                .toMatchObject({ invokedAt, status: 'sent' })
+        })
+
+        it('leaves a listed prompt consumed past the window to forward paging', async () => {
+            const id = await loadDuring((session) => markMessagesConsumed(session, ['prompt-local'], 90_000), {
+                ...prompt, id: 'prompt-past'
+            })
+            expect(heldIds(id)).not.toContain('prompt-past')
+            expect(getMessageWindowState(id).hasMoreNewer).toBe(true)
+        })
+    })
+
+    it('catches up on a last page that lists a prompt sent meanwhile', async () => {
+        const id = sessionId('forward-prompt-sent-meanwhile')
+        const { api, getMessages } = createMatrixApi({ head: 40, extra: [] })
+        await openGapWindow(id, getMessages)
+        getMessages.mockImplementationOnce(async () => {
+            ingestIncomingMessages(id, [queuedPrompt()])
+            return afterResponse([...range(21, 40), queuedPrompt()], {
+                epoch: 0, hasMore: false, nextAfterAt: 40_000, nextAfterSeq: 40,
+                snapshotHeadAt: 40_000, snapshotHeadSeq: 40
+            })
+        })
+        expect((await fetchNewerMessages(api, id)).kind).toBe('caught-up')
+        expect(heldIds(id)).toContain('prompt')
+    })
+
+    it('live rows in flight are not reused by the next request and a cancelled request leaves nothing behind', async () => {
+        const id = sessionId('inflight-cleared')
+        const { api, getMessages } = createMatrixApi({ head: 40, extra: [] })
+        await openGapWindow(id, getMessages)
+
+        // First request is cancelled after a live row arrived.
+        const first = deferred<MessagesResponse>()
+        getMessages.mockImplementationOnce(async () => await first.promise)
+        const loading1 = fetchNewerMessages(api, id)
+        await vi.waitFor(() => expect(getMessageWindowState(id).isLoadingMore).toBe(true))
+        ingestIncomingMessages(id, [{ ...row(30), content: { role: 'agent', content: { type: 'text', text: 'row-30-stale-inflight' } } } as DecryptedMessage])
+        cancelOlderMessageLoad(id)
+        first.resolve(afterResponse(range(21, 40), {
+            epoch: 0, hasMore: false, nextAfterAt: 40_000, nextAfterSeq: 40, snapshotHeadAt: 40_000, snapshotHeadSeq: 40
+        }))
+        await loading1
+        expect(getMessageWindowState(id).isLoadingMore).toBe(false)
+
+        // Next request should not reuse the cancelled request's live row.
+        getMessages.mockImplementationOnce(async () => afterResponse(range(21, 40), {
+            epoch: 0, hasMore: false, nextAfterAt: 40_000, nextAfterSeq: 40, snapshotHeadAt: 40_000, snapshotHeadSeq: 40
+        }))
+        await fetchNewerMessages(api, id)
+
+        // The row shown is from the response (no stale in-flight reuse) because
+        // there was no live edit during the second request.
+        expect(textOf(getMessageWindowState(id).messages.find(m => m.id === 'row-30'))).toBe('row-30')
     })
 })
