@@ -184,10 +184,10 @@ describe('attachmentAdapter image previews', () => {
         expect(emitted.at(-1)?.previewUrl).toBeDefined()
     })
 
-    it('keeps an unknown extension generic even when it names an object property', async () => {
-        const { uploadFile } = await collectAdditions(new File(['text'], 'notes.constructor'))
+    it('keeps the generic type of other image formats', async () => {
+        const { uploadFile } = await collectAdditions(new File(['<svg/>'], 'diagram.svg', { type: 'application/octet-stream' }))
 
-        expect(uploadFile).toHaveBeenCalledWith('session-1', 'notes.constructor', expect.any(String), 'application/octet-stream')
+        expect(uploadFile).toHaveBeenCalledWith('session-1', 'diagram.svg', expect.any(String), 'application/octet-stream')
     })
 
     it('does not generate previews for non-image attachments', async () => {

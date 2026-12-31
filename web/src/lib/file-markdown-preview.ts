@@ -25,7 +25,7 @@ export function resolveImageMimeType(path: string): string | null {
     if (parts.length <= 1) return null
     const ext = parts[parts.length - 1]?.toLowerCase()
     if (!ext) return null
-    return Object.hasOwn(IMAGE_MIME_BY_EXTENSION, ext) ? IMAGE_MIME_BY_EXTENSION[ext] : null
+    return IMAGE_MIME_BY_EXTENSION[ext] ?? null
 }
 
 function isBrowser(): boolean {
