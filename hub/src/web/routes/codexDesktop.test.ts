@@ -2928,7 +2928,10 @@ describe('Codex Desktop import routes', () => {
         const engineSession = store.sessions.getOrCreateSession('engine-session', { codexSessionId: 'codex-thread-1' }, {}, 'default')
         store.messages.addMessage(storedSession.id, { type: 'text', text: 'first stored message' }, 'stored-1')
         store.messages.addMessage(storedSession.id, { type: 'text', text: 'second stored message' }, 'stored-2')
-        store.messages.addMessage(engineSession.id, { type: 'text', text: 'engine-only message' }, 'engine-1')
+        const scheduledAt = Date.now() + 60_000
+        store.messages.addMessage(engineSession.id, { type: 'text', text: 'engine-only message' }, 'engine-1', scheduledAt)
+        const eventsBeforeDelete: SyncEvent[] = []
+        const events: SyncEvent[] = []
         const engine = {
             getSessionsByNamespace: () => [engineSession],
             transferBlockedAck: () => {},
@@ -2937,9 +2940,10 @@ describe('Codex Desktop import routes', () => {
                 store.sessionJobs.transfer(fromSessionId, toSessionId)
             },
             deleteSession: async (sessionId: string) => {
+                eventsBeforeDelete.push(...events)
                 store.sessions.deleteSession(sessionId, 'default')
             },
-            handleRealtimeEvent: () => {},
+            handleRealtimeEvent: (event: SyncEvent) => { events.push(event) },
             reconcileNotifySignalAfterImport: () => {},
             snapshotNotifyStateAcrossDuplicateSessions: () => ({ sessions: [], capturedAt: 0 }),
             computeNotifyStateAcrossDuplicateSessions: () => ({ signal: null, boundaryAt: null, authorCutoff: null }),
@@ -2968,6 +2972,10 @@ describe('Codex Desktop import routes', () => {
             const sessions = store.sessions.getSessionsByNamespace('default')
             expect(sessions.map((session) => session.id)).toEqual([storedSession.id])
             expect(store.messages.getAllMessages(storedSession.id)).toHaveLength(3)
+            expect(eventsBeforeDelete).toContainEqual({
+                type: 'session-schedule-updated',
+                sessionId: storedSession.id
+            })
         } finally {
             store.close()
         }

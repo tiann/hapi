@@ -7,7 +7,7 @@
  * - No E2E encryption; data is stored as JSON in SQLite
  */
 
-import { BLOCKED_NOTIFY_STALE_MS, getArchivedFork, getFlavorLabel, getForkChild, getForkPreviewCut, getForkWhileRunning, getNativeChatStore, getNativeIdDedupPolicy, getNativeIdRecoverySource, getNativeSessionId, getNativeSessionIdField, getRewindHistoryRestore, getRewindProtocol, getRewindStopPreparation, NativeIdRecovery, type NativeIdRecoverySource, notifyBlockerKey, isBlockedNotifyStatus, type SessionReadStateRequest, isKnownFlavor, isSameNativeIdDedupIdentity, matchesClaudeSessionId, resolveNativeIdDedupIdentity, isLiveLifecycleState, isSteeringSupportedForSession, hasActiveSteeringTurn, MACHINE_CAPABILITIES, type LocalResumeTarget, type NativeSessionIdField, type ResumableSession, type SessionEndReason } from '@hapi/protocol'
+import { BLOCKED_NOTIFY_STALE_MS, getArchivedFork, getFlavorLabel, getForkChild, getForkPreviewCut, getForkWhileRunning, getLaunchablePermissionModesForFlavor, getNativeChatStore, getNativeIdDedupPolicy, getNativeIdRecoverySource, getNativeSessionId, getNativeSessionIdField, getRewindHistoryRestore, getRewindProtocol, getRewindStopPreparation, NativeIdRecovery, type NativeIdRecoverySource, notifyBlockerKey, isBlockedNotifyStatus, type SessionReadStateRequest, isKnownFlavor, isPermissionModeAllowedForFlavor, isSameNativeIdDedupIdentity, matchesClaudeSessionId, resolveNativeIdDedupIdentity, isLiveLifecycleState, isSteeringSupportedForSession, hasActiveSteeringTurn, MACHINE_CAPABILITIES, type LocalResumeTarget, type NativeSessionIdField, type ResumableSession, type SessionEndReason } from '@hapi/protocol'
 import {
     cliBinaryUpdatedOnDisk,
     isMachineCapabilitySkewed,
@@ -16,6 +16,7 @@ import type { AbortChunkedUploadResponse, CursorChatStoreStatus, CursorMigrateOu
 import { FORK_PREVIEW_TAIL_ROWS, type ForkBoundary, type ForkBoundaryErrorCode, type ForkPreviewRequest, type ForkPreviewResponse, type ForkPreviewRow } from '@hapi/protocol/forkBoundary'
 import type { UsageQueryAgent, UsageQueryAgentSettings, UsageQueryResult, UsageQuerySettingsResponse, UsageQueryTemplate } from '@hapi/protocol/usageQuery'
 import type { SteerQueuedMessageResponse } from '@hapi/protocol/schemas'
+import { resolvePermissionModeForFlavor } from '@hapi/protocol/peerSpawnDefaults'
 import type { SessionStopPreparationLease } from '@hapi/protocol/rpcMethods'
 import type { ListLocalSessionsRpcResponse, LocalSessionFlavor } from '@hapi/protocol/localTranscript'
 import type { CopilotReasoningEffortResponse, ImplementCodexPlanResult, KimiReasoningEffortResponse } from '@hapi/protocol/apiTypes'
@@ -53,7 +54,7 @@ import { MessageService, type RetryIndeterminateMessageResult } from './messageS
 import { createTitleSuggestionService, type TitleSuggestionService } from './titleSuggestion'
 import { createInputTranslationService, type InputTranslationService } from './inputTranslation'
 import { createPromptTitle } from './promptTitle'
-import { resolveForkBoundary, resolveRewindBoundary, invokedTailSeq, type ResolvedBoundary } from './forkBoundary'
+import { resolveForkBoundary, resolveRewindBoundary, invokedTailRows, sameInvokedTailRows, invokedTailSeq, type ResolvedBoundary } from './forkBoundary'
 import { buildForkSessionSummary } from './forkSessionSummary'
 import { isMachineSpawnPreallocatedStub } from '../store/sessions'
 import {
@@ -335,6 +336,19 @@ export function hashOpenCodeRewindTranscript(messages: StoredMessage[]): string 
         .digest('hex')
 }
 
+/**
+ * The mode to start a process with for a session that uses `mode`. The runner
+ * rejects a mode that only a running session offers (agy `auto`), so that one
+ * resolves onto a launchable mode. Any other mode passes through: launch-only
+ * presets (dsh `read-only`) are not in the offered catalog and must be kept.
+ */
+function toLaunchPermissionMode(mode: PermissionMode | undefined, flavor: AgentFlavor): PermissionMode | undefined {
+    const isSessionOnlyMode = mode !== undefined
+        && isPermissionModeAllowedForFlavor(mode, flavor)
+        && !getLaunchablePermissionModesForFlavor(flavor).includes(mode)
+    return isSessionOnlyMode ? resolvePermissionModeForFlavor(mode, flavor) : mode
+}
+
 /** What the receipt service watches in a session; snapshotted before an in-place patch. */
 type WatchedState = { thinking: boolean; active: boolean }
 
@@ -485,7 +499,11 @@ export class SyncEngine {
         rpcRegistry: RpcRegistry,
         sseManager: SSEManager,
     ) {
-        this.eventPublisher = new EventPublisher(sseManager, (event) => this.resolveNamespace(event))
+        this.eventPublisher = new EventPublisher(
+            sseManager,
+            (event) => this.resolveNamespace(event),
+            (sessionId) => this.store.messages.getFutureSessionSchedule(sessionId)
+        )
         this.sessionCache = new SessionCache(store, this.eventPublisher, {
             // mergeSessionData is the single choke point that deletes rows for
             // merges — resume-id rotation here and sessionCache's internal
@@ -3055,7 +3073,9 @@ export class SyncEngine {
         const held = new Set(this.historyActionsInFlight)
         for (const session of this.sessionCache.getSessions()) if (this.openCodeRewindPending(session.id)) held.add(session.id)
         this.messageService.releaseMatureScheduledMessages(Date.now(), held)
-        void this.reconcileOpenCodeClears()
+        void this.reconcileOpenCodeClears().catch(error => {
+            console.error('[SyncEngine] OpenCode clear reconciliation failed:', error)
+        })
         this.reconcileDerivedToolWork()
     }
 
@@ -3106,7 +3126,7 @@ export class SyncEngine {
             const operation = session.metadata?.opencodeClearOperation
             if (session.active || !operation) continue
             if (operation.state === 'reserved') continue
-            if (operation.state === 'abort-needed') {
+            if (operation.state === 'abort-needed' || (operation.state === 'aborted' && operation.abortInvalidationPending)) {
                 this.abortOpenCodeClearSession(session.id, session.namespace, operation.replacementSessionId, 'abort-needed')
                 continue
             }
@@ -4336,6 +4356,13 @@ export class SyncEngine {
             return { type: 'error', message: 'Session is missing machine or path metadata' }
         }
 
+        // Rows added or edited while the runtime copies the conversation may be
+        // missing from its copy, so such a fork is refused below.
+        const tailRowsBeforeFork = messageLocalId === undefined
+            && getForkChild(this.resolveFlavor(source))?.stableTranscriptTail === true
+            ? invokedTailRows(this.store.messages.getAllMessages(sessionId))
+            : null
+
         let rpcResult: Awaited<ReturnType<RpcGateway['forkConversation']>>
         try {
             rpcResult = await this.rpcGateway.forkConversation(
@@ -4394,10 +4421,14 @@ export class SyncEngine {
                 || rpcResult.opencodeHistoryCheckpoint.localPublicationPending)) {
             return { type: 'error', message: 'OpenCode fork did not return a verified child history checkpoint' }
         }
+        const rowsAfterFork = this.store.messages.getAllMessages(sessionId)
+        if (tailRowsBeforeFork !== null && !sameInvokedTailRows(tailRowsBeforeFork, invokedTailRows(rowsAfterFork))) {
+            return { type: 'error', message: 'Session is busy' }
+        }
         const childId = randomUUID()
         let prefix
         try {
-            prefix = resolveForkBoundary(this.store.messages.getAllMessages(sessionId), {
+            prefix = resolveForkBoundary(rowsAfterFork, {
                 mode: messageLocalId ? 'message' : 'current',
                 messageLocalId
             }).prefix
@@ -4512,7 +4543,7 @@ export class SyncEngine {
                 undefined,
                 rpcResult.nativeSessionId,
                 forkEffort,
-                source.permissionMode,
+                toLaunchPermissionMode(source.permissionMode, flavor),
                 source.serviceTier ?? undefined,
                 childId,
                 source.collaborationMode,
@@ -5854,43 +5885,68 @@ export class SyncEngine {
         expectedState: 'reserved' | 'abort-needed' = 'reserved',
         requireInactive: boolean = false
     ): ClearOpencodeSessionResult {
-        const access = this.sessionCache.resolveSessionAccess(sessionId, namespace)
-        if (!access.ok) return { type: 'error', message: 'Session not found', code: access.reason === 'access-denied' ? 'access_denied' : 'session_not_found' }
-        const operation = access.session.metadata?.opencodeClearOperation
-        if (!operation) return { type: 'error', message: 'Clear reservation not found', code: 'clear_unavailable' }
-        if (operation.state === 'aborted') {
-            if (replacementSessionId !== operation.replacementSessionId) {
-                return { type: 'error', message: 'Clear reservation not found', code: 'clear_unavailable' }
-            }
-            this.sessionCache.refreshConversationContent(operation.replacementSessionId)
-            return { type: 'success', sessionId }
-        }
-        const required = { replacementSessionId, state: expectedState, requireInactive }
-        for (let attempt = 0; attempt < 3; attempt += 1) {
-            const latest = this.sessionCache.getSessionByNamespace(sessionId, namespace) ?? this.sessionCache.refreshSession(sessionId)
-            if (!latest?.metadata) break
-            const current = latest.metadata.opencodeClearOperation
-            if (!current) break
-            if (current.replacementSessionId === required.replacementSessionId && current.state === 'aborted') {
-                this.sessionCache.refreshConversationContent(current.replacementSessionId)
+        try {
+            const access = this.sessionCache.resolveSessionAccess(sessionId, namespace)
+            if (!access.ok) return { type: 'error', message: 'Session not found', code: access.reason === 'access-denied' ? 'access_denied' : 'session_not_found' }
+            const operation = access.session.metadata?.opencodeClearOperation
+            if (!operation) return { type: 'error', message: 'Clear reservation not found', code: 'clear_unavailable' }
+            if (operation.state === 'aborted') {
+                if (replacementSessionId !== operation.replacementSessionId) {
+                    return { type: 'error', message: 'Clear reservation not found', code: 'clear_unavailable' }
+                }
+                this.finishAbortedOpenCodeClear(sessionId, operation.replacementSessionId, namespace)
                 return { type: 'success', sessionId }
             }
-            if ((required.requireInactive && latest.active)
-                || current.replacementSessionId !== required.replacementSessionId
-                || current.state !== required.state) break
-            const result = this.store.abortOpenCodeClearOperation(sessionId, current.replacementSessionId, {
-                ...latest.metadata,
-                opencodeClearOperation: { ...current, state: 'aborted', updatedAt: Date.now(), error: undefined }
-            }, latest.metadataVersion, namespace, required)
-            if (result.result === 'success') {
+            const required = { replacementSessionId, state: expectedState, requireInactive }
+            for (let attempt = 0; attempt < 3; attempt += 1) {
+                const latest = this.sessionCache.getSessionByNamespace(sessionId, namespace) ?? this.sessionCache.refreshSession(sessionId)
+                if (!latest?.metadata) break
+                const current = latest.metadata.opencodeClearOperation
+                if (!current) break
+                if (current.replacementSessionId === required.replacementSessionId && current.state === 'aborted') {
+                    this.finishAbortedOpenCodeClear(sessionId, current.replacementSessionId, namespace)
+                    return { type: 'success', sessionId }
+                }
+                if ((required.requireInactive && latest.active)
+                    || current.replacementSessionId !== required.replacementSessionId
+                    || current.state !== required.state) break
+                const result = this.store.abortOpenCodeClearOperation(sessionId, current.replacementSessionId, {
+                    ...latest.metadata,
+                    opencodeClearOperation: { ...current, state: 'aborted', updatedAt: Date.now(), error: undefined }
+                }, latest.metadataVersion, namespace, required)
+                if (result.result === 'success') {
+                    this.finishAbortedOpenCodeClear(sessionId, current.replacementSessionId, namespace, true)
+                    return { type: 'success', sessionId }
+                }
+                if (result.result !== 'version-mismatch') break
                 this.sessionCache.refreshSession(sessionId)
-                this.sessionCache.refreshConversationContent(current.replacementSessionId)
-                return { type: 'success', sessionId }
             }
-            if (result.result !== 'version-mismatch') break
-            this.sessionCache.refreshSession(sessionId)
+        } catch (error) {
+            console.error('[SyncEngine] OpenCode clear abort failed:', error)
         }
         return { type: 'error', message: 'Could not abort clear reservation', code: 'replacement_link_failed' }
+    }
+
+    private finishAbortedOpenCodeClear(sessionId: string, replacementId: string, namespace: string, refreshSource = false): void {
+        // Make the committed abort visible to the inactivity sweep even if claiming it fails.
+        // A failed refresh must not skip the claim: the abort is committed and nothing else
+        // publishes its invalidations once the worker is gone.
+        if (refreshSource) {
+            try {
+                this.sessionCache.refreshSession(sessionId)
+            } catch (error) {
+                console.error('[SyncEngine] OpenCode clear abort refresh failed:', error)
+            }
+        }
+        const pending = this.store.takeOpenCodeClearAbortInvalidation(sessionId, replacementId, namespace)
+        if (pending) {
+            // Claim first so retries cannot clear an open chat twice.
+            // Emit before the refresh so a failing refresh cannot drop the invalidation.
+            this.invalidateOpenCodeClearMessages(sessionId, replacementId, namespace)
+            this.sessionCache.refreshSession(sessionId)
+        } else {
+            this.sessionCache.refreshConversationContent(replacementId)
+        }
     }
 
     confirmOpenCodeClearCleanup(sessionId: string, namespace: string, replacementSessionId: string): ClearOpencodeSessionResult {
@@ -6056,6 +6112,11 @@ export class SyncEngine {
         return this.finishOpenCodeClear(sessionId, namespace, operation.replacementSessionId, operation)
     }
 
+    private invalidateOpenCodeClearMessages(sourceId: string, replacementId: string, namespace?: string): void {
+        this.eventPublisher.emit({ type: 'messages-invalidated', sessionId: sourceId, ...(namespace ? { namespace } : {}) })
+        this.eventPublisher.emit({ type: 'messages-invalidated', sessionId: replacementId, ...(namespace ? { namespace } : {}) })
+    }
+
     private finishOpenCodeClear(
         sessionId: string,
         namespace: string,
@@ -6072,8 +6133,7 @@ export class SyncEngine {
         try {
             const moved = this.store.messages.moveUninvokedMessages(sessionId, replacementSessionId)
             if (moved > 0) {
-                this.eventPublisher.emit({ type: 'messages-invalidated', sessionId })
-                this.eventPublisher.emit({ type: 'messages-invalidated', sessionId: replacementSessionId })
+                this.invalidateOpenCodeClearMessages(sessionId, replacementSessionId)
             }
         } catch (error) {
             const message = error instanceof Error ? error.message : 'Could not move scheduled prompts to the fresh OpenCode session'
@@ -6969,9 +7029,10 @@ export class SyncEngine {
             }
         }
 
-        const preferredPermissionMode = opts?.permissionMode
+        const storedPermissionMode = opts?.permissionMode
             ?? session.permissionMode
             ?? session.metadata?.preferredPermissionMode
+        const preferredPermissionMode = toLaunchPermissionMode(storedPermissionMode, flavor)
         const resumedStartingMode =
             (session.agentState as { startingMode?: 'local' | 'remote' | 'pty' } | null)?.startingMode === 'pty'
                 ? 'pty'

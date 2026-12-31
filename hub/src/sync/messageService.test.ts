@@ -632,6 +632,39 @@ describe('MessageService message pagination', () => {
         expect(response.page.epoch).toBe(1)
         expect(response.messages.map((message) => message.id)).toEqual([first.id])
     })
+
+    it('names the epoch since which rows were only added', () => {
+        const store = makeStore()
+        const session = makeSession(store, 'page-late-rows')
+        const service = makeService(store)
+        const add = (text: string, at: number) => store.messages.addMessage(session.id, text, undefined, null, at)
+        add('first', 1_000)
+        const second = add('second', 2_000)
+        add('fourth', 4_000)
+        const getPages = () => [
+            service.getMessagesPage(session.id, { limit: 10 }),
+            service.getMessagesPage(session.id, { limit: 10, before: { at: 2_000, seq: second.seq } }),
+            service.getMessagesPage(session.id, { limit: 10, after: { at: 2_000, seq: second.seq } }),
+            service.getMessagesPage(session.id, { limit: 10, after: { at: 5_000, seq: 5 } })
+        ].map(({ page }) => [page.direction, page.epoch, page.rewriteEpoch])
+
+        expect(getPages()).toEqual([
+            ['latest', 0, undefined], ['before', 0, undefined], ['after', 0, undefined], ['after', 0, undefined]
+        ])
+
+        add('third', 3_000)
+        add('third again', 3_000)
+        expect(getPages()).toEqual([['latest', 2, 0], ['before', 2, 0], ['after', 2, 0], ['after', 2, 0]])
+
+        const queued = store.messages.addMessage(session.id, 'queued', 'local-queued')
+        store.messages.cancelQueuedMessage(session.id, queued.id)
+        expect(getPages()).toEqual([
+            ['latest', 3, undefined], ['before', 3, undefined], ['after', 3, undefined], ['after', 3, undefined]
+        ])
+
+        add('third once more', 3_000)
+        expect(getPages()).toEqual([['latest', 4, 3], ['before', 4, 3], ['after', 4, 3], ['after', 4, 3]])
+    })
 })
 
 describe('MessageService.getQueuedState', () => {
@@ -1724,6 +1757,52 @@ describe('MessageService.releaseMatureScheduledMessages', () => {
         const matured = publisher.events.filter((event) => event.type === 'scheduled-matured')
         expect(matured).toEqual([{ type: 'scheduled-matured', sessionId: session.id }])
     })
+
+    it('publishes maturity for different scheduled rows with the same local ID', () => {
+        const store = makeStore()
+        const first = makeSession(store, 'release-first')
+        const second = makeSession(store, 'release-second')
+        const publisher = makePublisher()
+        const { io } = makeTrackingIo()
+        const now = Date.now()
+        store.messages.addMessage(first.id, { text: 'first' }, 'shared-local-id', now - 1)
+        store.messages.addMessage(second.id, { text: 'second' }, 'shared-local-id', now + 1)
+        const service = new MessageService(store, io, publisher as unknown as EventPublisher)
+
+        service.releaseMatureScheduledMessages(now)
+        service.releaseMatureScheduledMessages(now + 5_000)
+
+        expect(publisher.events).toEqual([
+            { type: 'scheduled-matured', sessionId: first.id },
+            { type: 'scheduled-matured', sessionId: second.id }
+        ])
+    })
+
+    it.each(['clear delivery gate', 'history hold'] as const)(
+        'publishes a schedule-only update when a due prompt is under a %s',
+        (hold) => {
+            const store = makeStore()
+            const session = makeSession(store, 'release-held')
+            const publisher = makePublisher()
+            const { io, cliEmitted } = makeTrackingIo()
+            const now = Date.now()
+            store.messages.addMessage(session.id, { text: 'held' }, 'local-held', now - 1)
+            let gated = hold === 'clear delivery gate'
+            store.isOpenCodeClearDeliveryGated = () => gated
+            const skipIds = hold === 'history hold' ? new Set([session.id]) : undefined
+            const service = new MessageService(store, io, publisher as unknown as EventPublisher)
+
+            service.releaseMatureScheduledMessages(now, skipIds)
+            service.releaseMatureScheduledMessages(now + 5_000, skipIds)
+            expect(cliEmitted).toHaveLength(0)
+            expect(publisher.events).toEqual([{ type: 'session-schedule-updated', sessionId: session.id }])
+
+            gated = false
+            service.releaseMatureScheduledMessages(now + 10_000)
+            expect(cliEmitted).toHaveLength(1)
+            expect(publisher.events.at(-1)).toEqual({ type: 'scheduled-matured', sessionId: session.id })
+        }
+    )
 
     it('does NOT call markMessagesInvoked (pitfall #2 guard): message is re-emitted on next tick', async () => {
         const store = makeStore()

@@ -1,4 +1,4 @@
-import { isPermissionModeAllowedForFlavor } from '@hapi/protocol'
+import { getLaunchablePermissionModesForFlavor } from '@hapi/protocol'
 import { CODEX_ASYNC_QUESTION_REQUEST_PREFIX, CODEX_QUESTION_REISSUED } from '@hapi/protocol/rpcMethods'
 import { PermissionModeSchema } from '@hapi/protocol/schemas'
 import { Hono, type Context } from 'hono'
@@ -77,11 +77,11 @@ export function createPermissionsRoutes(getSyncEngine: () => SyncEngine | null):
         }
 
         const mode = parsed.data.mode
-        if (mode !== undefined) {
-            const flavor = session.metadata?.flavor ?? 'claude'
-            if (!isPermissionModeAllowedForFlavor(mode, flavor)) {
-                return c.json({ error: 'Invalid permission mode for session flavor' }, 400)
-            }
+        // An approval does not switch the mode of an agy session, so its
+        // session-only `auto` is accepted by the permission-mode route alone.
+        if (mode !== undefined
+            && !getLaunchablePermissionModesForFlavor(session.metadata?.flavor ?? 'claude').includes(mode)) {
+            return c.json({ error: 'Invalid permission mode for session flavor' }, 400)
         }
         const allowTools = parsed.data.allowTools
         const decision = parsed.data.decision

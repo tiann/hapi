@@ -68,6 +68,8 @@ type ForkChildTrait = {
     readonly readiness: ForkChildReadiness | null
     /** Source settings the native fork already carries, so they are not replayed onto the child; null when they are replayed. */
     readonly nativeSettings: 'model-and-effort' | null
+    /** The runtime can add rows while it copies the conversation; the hub then refuses to fork the latest turn. */
+    readonly stableTranscriptTail: boolean
 }
 
 /** Fork entry the session list offers for an active session; null when it offers none. */
@@ -315,14 +317,16 @@ const agy = defineFlavor({
     archivedFork: null,
     forkWhileRunning: null,
     forkPreviewCut: null,
-    forkChild: null,
+    forkChild: { binding: 'rpc-native-id', readiness: { await: 'exact-native-id', sessionReady: true }, nativeSettings: null, stableTranscriptTail: true },
     sessionListFork: null,
     modelField: { kind: 'select', optionSource: 'machine' },
     settingsFields: [],
     effort: { wireField: 'effort', valueSource: 'runtime-first', field: { kind: 'select', optionSource: 'model' }, displayWireField: 'effort', defaultWhenUnset: false, withModelChange: true, launchGatedBySelectedModel: true },
     permissionReplyStyle: 'generic',
-    permissionModes: ['request-review', 'acceptEdits', 'plan', 'always-proceed'],
-    launchPermissionModes: null,
+    permissionModes: ['request-review', 'acceptEdits', 'auto', 'plan', 'always-proceed'],
+    // `auto` is advertised per ACP session (metadata.agyAvailableModes), so it
+    // is a session mode only — never a launch default on any surface.
+    launchPermissionModes: ['request-review', 'acceptEdits', 'plan', 'always-proceed'],
     decisionToolNamePrefix: null,
     ownPermissionFormState: false,
     migratesYoloToggle: true,
@@ -347,7 +351,7 @@ const claude = defineFlavor({
     archivedFork: null,
     forkWhileRunning: null,
     forkPreviewCut: null,
-    forkChild: { binding: 'claude-fork-session', readiness: { await: 'claude-distinct-native-id' }, nativeSettings: null },
+    forkChild: { binding: 'claude-fork-session', readiness: { await: 'claude-distinct-native-id' }, nativeSettings: null, stableTranscriptTail: false },
     sessionListFork: null,
     modelField: { kind: 'select', optionSource: 'static' },
     settingsFields: [],
@@ -379,7 +383,7 @@ const codex = defineFlavor({
     archivedFork: 'codex-runner',
     forkWhileRunning: 'codex-shared-turns',
     forkPreviewCut: 'runner',
-    forkChild: { binding: 'rpc-native-id', readiness: null, nativeSettings: null },
+    forkChild: { binding: 'rpc-native-id', readiness: null, nativeSettings: null, stableTranscriptTail: false },
     sessionListFork: 'current',
     modelField: { kind: 'select', optionSource: 'machine' },
     settingsFields: [
@@ -543,7 +547,7 @@ const grok = defineFlavor({
     archivedFork: null,
     forkWhileRunning: null,
     forkPreviewCut: null,
-    forkChild: { binding: 'rpc-native-id', readiness: { await: 'exact-native-id', sessionReady: false }, nativeSettings: null },
+    forkChild: { binding: 'rpc-native-id', readiness: { await: 'exact-native-id', sessionReady: false }, nativeSettings: null, stableTranscriptTail: false },
     sessionListFork: null,
     modelField: { kind: 'select', optionSource: 'directory' },
     settingsFields: [],
@@ -608,7 +612,7 @@ const opencode = defineFlavor({
     archivedFork: null,
     forkWhileRunning: null,
     forkPreviewCut: null,
-    forkChild: { binding: 'opencode-checkpoint', readiness: { await: 'exact-native-id', sessionReady: true }, nativeSettings: null },
+    forkChild: { binding: 'opencode-checkpoint', readiness: { await: 'exact-native-id', sessionReady: true }, nativeSettings: null, stableTranscriptTail: false },
     sessionListFork: null,
     modelField: { kind: 'select', optionSource: 'directory' },
     settingsFields: [],
@@ -640,7 +644,7 @@ const pi = defineFlavor({
     archivedFork: null,
     forkWhileRunning: null,
     forkPreviewCut: null,
-    forkChild: { binding: 'rpc-native-id', readiness: { await: 'exact-native-id', sessionReady: true }, nativeSettings: 'model-and-effort' },
+    forkChild: { binding: 'rpc-native-id', readiness: { await: 'exact-native-id', sessionReady: true }, nativeSettings: 'model-and-effort', stableTranscriptTail: false },
     sessionListFork: null,
     modelField: { kind: 'grouped-select', optionSource: 'machine' },
     settingsFields: [],
@@ -1063,6 +1067,19 @@ export function hasActiveSteeringTurn(session: SteeringSessionState): boolean {
 
 export function getPermissionModesForFlavor(flavor?: string | null): readonly PermissionMode[] {
     return traitsOf(flavor).permissionModes
+}
+
+/**
+ * Modes a *new* session of this flavor may launch with: the offered catalog
+ * narrowed to `launchPermissionModes`. Session-only modes (agy `auto`, which
+ * the CLI advertises per session in `metadata.agyAvailableModes`) are absent,
+ * so launch flags, spawn routes and saved defaults can never resolve into
+ * them. DSH's spawn presets are launcher-only and not offered, so the result
+ * stays empty there.
+ */
+export function getLaunchablePermissionModesForFlavor(flavor?: string | null): readonly PermissionMode[] {
+    const traits = traitsOf(flavor)
+    return traits.permissionModes.filter((mode) => traits.allowsLaunchPermissionMode(mode))
 }
 
 export function isPermissionModeAllowedForFlavor(mode: PermissionMode, flavor?: string | null): boolean {
