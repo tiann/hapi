@@ -4,7 +4,7 @@ import { basename, join, resolve } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { logger } from '@/ui/logger';
-import { discoverGitCommonDir, minimalGitEnv } from './worktreeEnv';
+import { discoverGitCommonDir, minimalGitEnv, readWorktreeEnv } from './worktreeEnv';
 
 // Only `statSync` needs to be mockable (for the mount-boundary test below,
 // which fakes device IDs rather than depending on a real separate mount).
@@ -650,6 +650,10 @@ describe('discoverGitCommonDir', () => {
         const key = discoverGitCommonDir(linkedSub);
 
         expect(key).toBe(realpathSync(join(realRepo, '.git')));
+
+        setEnv('HAPI_WORKTREE_BASE_PATH', '');
+        setEnv('HAPI_INVOKED_CWD', linkedSub);
+        expect(readWorktreeEnv()).toBeNull();
     });
 
     it.skipIf(process.platform === 'win32')('returns undefined — a .git entry was found but git itself failed — logging the raw message without branching on it', () => {
