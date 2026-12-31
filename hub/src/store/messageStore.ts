@@ -21,7 +21,7 @@ import {
     getDeliverableMessagesAfter,
     getMessagesByPosition,
     getMessagesAfterPosition,
-    getLastReceivedAt,
+    getReceivedAtPage,
     getNewestMessagePosition,
     getMessageEpoch,
     getMessageRewriteEpoch,
@@ -204,8 +204,8 @@ export class MessageStore {
         return getNewestMessagePosition(this.db, sessionId)
     }
 
-    getLastReceivedAt(sessionId: string): number {
-        return getLastReceivedAt(this.db, sessionId)
+    getReceivedAtPage(sessionId: string, afterSeq: number, limit: number): { newest: number; lastSeq: number } | null {
+        return getReceivedAtPage(this.db, sessionId, afterSeq, limit)
     }
 
     getMessageEpoch(sessionId: string): number {

@@ -70,6 +70,7 @@ export class StorageUsageService {
             await yieldToEventLoop()
             let title = id
             try {
+                if (await this.receivedSince(id, lastUsedBefore)) continue
                 const session = engine.getSession(id)
                 // It may have been used, pinned or deleted since the user confirmed.
                 if (
@@ -112,11 +113,23 @@ export class StorageUsageService {
     }
 
     private newestMessageAt(sessionId: string): number {
-        // A CLI that was offline can deliver old output now, with its old time.
-        return Math.max(
-            this.store.messages.getNewestMessagePosition(sessionId)?.at ?? 0,
-            this.store.messages.getLastReceivedAt(sessionId)
-        )
+        return this.store.messages.getNewestMessagePosition(sessionId)?.at ?? 0
+    }
+
+    /**
+     * A CLI that was offline can deliver old output late, with its old time. This
+     * reads every row, about as much work as the delete that follows, so it also
+     * goes in steps. The last step finds no more rows and does not yield after that.
+     */
+    private async receivedSince(sessionId: string, since: number): Promise<boolean> {
+        let afterSeq = -1
+        for (;;) {
+            const page = this.store.messages.getReceivedAtPage(sessionId, afterSeq, SCAN_PAGE_SIZE)
+            if (!page) return false
+            if (page.newest >= since) return true
+            afterSeq = page.lastSeq
+            await yieldToEventLoop()
+        }
     }
 
     private listSessions(engine: SyncEngine, namespace: string): StorageUsageSession[] | null {

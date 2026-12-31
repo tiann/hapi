@@ -1371,12 +1371,19 @@ export function getNewestMessagePosition(db: Database, sessionId: string): Messa
     return row ? { at: row.position_at, seq: row.seq } : null
 }
 
-/** When the hub received the session's latest message, whatever time the message itself carries. */
-export function getLastReceivedAt(db: Database, sessionId: string): number {
-    const row = prepareCached(db,
-        'SELECT received_at FROM messages WHERE session_id = ? ORDER BY seq DESC LIMIT 1'
-    ).get(sessionId) as { received_at: number | null } | undefined
-    return row?.received_at ?? 0
+/** Newest time the hub received any of up to `limit` messages after `afterSeq`; null when there are none. */
+export function getReceivedAtPage(
+    db: Database,
+    sessionId: string,
+    afterSeq: number,
+    limit: number
+): { newest: number; lastSeq: number } | null {
+    const row = prepareCached(db, `
+        SELECT MAX(received_at) AS newest, MAX(seq) AS lastSeq FROM (
+            SELECT seq, received_at FROM messages WHERE session_id = ? AND seq > ? ORDER BY seq LIMIT ?
+        )
+    `).get(sessionId, afterSeq, limit) as { newest: number | null; lastSeq: number | null }
+    return row.lastSeq === null ? null : { newest: row.newest ?? 0, lastSeq: row.lastSeq }
 }
 
 export function getMessageEpoch(db: Database, sessionId: string): number {
