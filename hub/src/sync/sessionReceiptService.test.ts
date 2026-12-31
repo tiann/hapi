@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { RegisterSessionReceiptRequest } from '@hapi/protocol'
-import { SESSION_RECEIPT_MAX_PENDING, buildSessionReceiptMessageLocalId } from '@hapi/protocol'
+import { SESSION_RECEIPT_MAX_PENDING, buildSessionReceiptMessageLocalId, isSessionReceiptMessageLocalId } from '@hapi/protocol'
 import { Store } from '../store'
 import {
     computeSessionReceiptOutcome,
@@ -115,10 +115,10 @@ function beat(h: Harness, id: string, thinking: boolean, active = true, extra: P
     h.service.observe(id, { thinking, active, blocked: view.blocked === true, background: view.background === true })
 }
 
-/** The child took `localId` at `at` and wrote `replies` after it. */
-function childTakes(h: Harness, childId: string, localId: string, replies: string[], at = 500): void {
+/** The child took `localId` at `at`, into the turn it was on if `steered`, and wrote `replies` after it. */
+function childTakes(h: Harness, childId: string, localId: string, replies: string[], at = 500, steered = false): void {
     h.store.messages.addMessage(childId, { role: 'user', content: { type: 'text', text: 'the task' } }, localId, null, at)
-    h.store.messages.markMessagesInvoked(childId, [localId], at)
+    h.store.messages.markMessagesInvoked(childId, [localId], at, { joinedTurn: steered })
     for (const [index, reply] of replies.entries()) {
         h.store.messages.addMessage(childId, { role: 'agent', content: { type: 'text', text: reply } }, undefined, null, at + index + 1)
     }
@@ -131,6 +131,20 @@ async function settle(): Promise<void> {
 }
 
 const MINUTE = 60_000
+
+/** What Codex posts at the end of every turn, and the others once their queue is empty. */
+const readyRow = { role: 'agent', content: { type: 'event', data: { type: 'ready' } } }
+/** What the Claude CLI relays at the end of every turn, more input queued or not. */
+const claudeTurnDuration = { role: 'agent', content: { type: 'output', data: { type: 'system', subtype: 'turn_duration', durationMs: 5 } }, meta: { sentFrom: 'cli' } }
+
+function says(h: Harness, childId: string, text: string, at: number): void {
+    h.store.messages.addMessage(childId, { role: 'agent', content: { type: 'text', text } }, undefined, null, at)
+}
+
+/** The quoted replies of a receipt message, in order. */
+function quotes(text: string): string[] {
+    return [...text.matchAll(/>>>>>\n([^]*?)\n>>>>>/g)].map((match) => match[1]!)
+}
 
 describe('SessionReceiptService.register', () => {
     it('returns the same receipt for the same message and bounds what one session waits on', () => {
@@ -372,6 +386,7 @@ describe('SessionReceiptService: what settles a receipt', () => {
             content: { type: 'output', data: { type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text }] } } }
         })
         h.store.messages.addMessage('worker', assistant('The answer to your task.'), undefined, null, 101)
+        h.store.messages.addMessage('worker', claudeTurnDuration, undefined, null, 101)
         h.store.messages.addMessage('worker', { role: 'user', content: { type: 'text', text: 'and now something else' } }, 'task-2', null, 102)
         h.store.messages.markMessagesInvoked('worker', ['task-2'], 200)
         h.store.messages.addMessage('worker', assistant('An answer to something else.'), undefined, null, 203)
@@ -726,7 +741,7 @@ describe('SessionReceiptService: what the child reports itself', () => {
         expect(h.sent).toHaveLength(2)
         expect(h.sent[1].sessionId).toBe('home')
         expect(h.sent[1].text).toContain('Review passed; merged.')
-        expect(h.sent[1].localId.startsWith(buildSessionReceiptMessageLocalId(receipt.id))).toBe(true)
+        expect(isSessionReceiptMessageLocalId(h.sent[1].localId)).toBe(true)
 
         // A parent no longer running (archived, say) is not woken for a follow-up.
         h.sessions.set('home', { ...h.sessions.get('home')!, active: false })
@@ -1416,6 +1431,65 @@ function claudePromptEcho(text: string) {
     return { role: 'user', content: { type: 'text', text }, meta: { sentFrom: 'cli', isTranscriptEcho: true } }
 }
 
+describe('computeSessionReceiptOutcome: the reply as written', () => {
+    const report = '**Result**\n\n- fixed `parse`\n- added a test\n\n```ts\nparse(1)\n```'
+
+    it.each([
+        ['Claude', claudeAssistantRow(report)],
+        ['Codex', { role: 'agent', content: { type: 'codex', data: { type: 'message', message: report } } }]
+    ])('keeps the line breaks and Markdown of a %s reply', (_agent, row) => {
+        const h = makeHarness()
+        session(h, 'worker')
+        childTakes(h, 'worker', 'task-1', [])
+        h.store.messages.addMessage('worker', row, undefined, null, 600)
+        expect(computeSessionReceiptOutcome(h.store, { childSessionId: 'worker', taskLocalId: 'task-1', childActive: true }))
+            .toEqual({ type: 'replied', text: report })
+    })
+
+    it('leaves out the prompt of a delegated task that Claude repeats as text', () => {
+        const h = makeHarness()
+        session(h, 'worker')
+        childTakes(h, 'worker', 'task-1', [])
+        h.store.messages.addMessage('worker', { role: 'agent', content: { type: 'output', data: { type: 'assistant', message: { content: [
+            { type: 'text', text: '**Delegating** the search.' },
+            { type: 'text', text: 'Search the repo for foo.' },
+            { type: 'tool_use', name: 'Task', input: { prompt: 'Search the repo for foo.' } }
+        ] } } } }, undefined, null, 600)
+        expect(computeSessionReceiptOutcome(h.store, { childSessionId: 'worker', taskLocalId: 'task-1', childActive: true }))
+            .toEqual({ type: 'replied', text: '**Delegating** the search.' })
+    })
+
+    it.each([
+        // What a hub from before replies were quoted as written recorded: no formatting.
+        [report, { text: 'Result fixed parse added a test parse(1)' }, 1],
+        ['`# Done`', { text: '# Done' }, 1],
+        ['*Done*', { text: '**Done**', settledAt: 1 }, 1],
+        ['`# Done`', { text: '# Done', settledAt: 1 }, 1],
+        ['**Done**, and pushed', { text: '**Done**', settledAt: 1 }, 2]
+    ])('follows up on %j after recording %j only if more than the formatting changed', async (written, recorded, messages) => {
+        const h = makeHarness()
+        session(h, 'home')
+        session(h, 'worker')
+        const receipt = h.service.register('worker', request())
+        childTakes(h, 'worker', 'task-1', [written])
+        h.service.onTurnEndMarker('worker')
+        await settle()
+        const db = (h.store as unknown as { db: { prepare(sql: string): { run(...args: unknown[]): unknown } } }).db
+        db.prepare('UPDATE session_receipts SET outcome_json = ? WHERE id = ?').run(JSON.stringify({ type: 'replied', ...recorded }), receipt.id)
+        h.service.onTurnEndMarker('worker')
+        await settle()
+        expect(h.sent).toHaveLength(messages)
+    })
+
+    it('keeps the indentation of a reply that opens with a code block', () => {
+        const h = makeHarness()
+        session(h, 'worker')
+        childTakes(h, 'worker', 'task-1', ['\n    const a = 1\n    const b = 2\n\nThat is all.\n'])
+        expect(computeSessionReceiptOutcome(h.store, { childSessionId: 'worker', taskLocalId: 'task-1', childActive: true }))
+            .toEqual({ type: 'replied', text: '    const a = 1\n    const b = 2\n\nThat is all.' })
+    })
+})
+
 describe('computeSessionReceiptOutcome: a Claude worker', () => {
     function outcome(transcript: unknown[]) {
         const h = makeHarness()
@@ -1441,9 +1515,9 @@ describe('computeSessionReceiptOutcome: a Claude worker', () => {
             .toEqual({ type: 'replied', text: 'Done: fixed.' })
     })
 
-    it('and a prompt the worker itself took later still ends the turn there', () => {
+    it('and a prompt the worker took after that turn is not part of it, though no ready marker came between', () => {
         const laterPrompt = { role: 'user', content: { type: 'text', text: 'and also this' }, meta: { sentFrom: 'cli' } }
-        expect(outcome([claudePromptEcho('the task'), claudeAssistantRow('First answer.'), laterPrompt, claudeAssistantRow('Second answer.')]))
+        expect(outcome([claudePromptEcho('the task'), claudeAssistantRow('First answer.'), claudeTurnDuration, laterPrompt, claudeAssistantRow('Second answer.')]))
             .toEqual({ type: 'replied', text: 'First answer.' })
     })
 })
@@ -1506,5 +1580,338 @@ describe('SessionReceiptService: quiet since the take, and a child merged mid-de
         expect(h.store.sessionReceipts.get(receipt.id)?.state).toBe('delivered')
         const watched = (h.service as unknown as { watched: Map<string, Set<string>> }).watched
         expect([...watched.keys()]).toEqual([])
+    })
+})
+
+describe('SessionReceiptService: several messages answered by one turn', () => {
+    const task = (n: number, parentSessionId = 'home'): RegisterSessionReceiptRequest => ({ parentSessionId, taskLocalId: `task-${n}`, kind: 'turn_end' })
+
+    /** The task, then a correction and a note steered into the same turn; the parent asked for a reply to the first two. */
+    function steeredTurn(h: Harness, flavor: string): string[] {
+        session(h, 'worker', { flavor })
+        const ids = [h.service.register('worker', task(1)).id, h.service.register('worker', task(2)).id]
+        beat(h, 'worker', true)
+        childTakes(h, 'worker', 'task-1', ['Looking into it.'], 500)
+        childTakes(h, 'worker', 'task-2', ['Halfway there.'], 600, true)
+        childTakes(h, 'worker', 'a-note', ['All done.'], 700, true)
+        return ids
+    }
+
+    function endTurn(h: Harness, at: number): void {
+        beat(h, 'worker', false)
+        h.store.messages.addMessage('worker', readyRow, undefined, null, at)
+        h.service.onTurnEndMarker('worker')
+    }
+
+    it.each(['codex', 'claude', 'grok'])('%s: posts one message with the reply the turn ended on, not the progress before each steered message', async (flavor) => {
+        const h = makeHarness()
+        session(h, 'home')
+        const ids = steeredTurn(h, flavor)
+        endTurn(h, 710)
+        await settle()
+        expect(h.sent).toHaveLength(1)
+        expect(quotes(h.sent[0].text)).toEqual(['All done.'])
+        expect(h.sent[0].text).toContain('This covers 2 messages you sent it.')
+        expect(ids.map((id) => h.store.sessionReceipts.get(id)?.state)).toEqual(['delivered', 'delivered'])
+        expect(h.pendingTimers()).toEqual([])
+        expect(h.service.watchedChildrenOf('home')).toEqual([])
+    })
+
+    it.each([
+        ['it started a turn of its own', 0, 'First answer.'],
+        ['it was steered in', 1, 'Second answer.'],
+        ['nothing was reported on it', null, 'Second answer.']
+    ])('Codex, no turn end recorded between two messages and %s', async (_case, joinedTurn, reply) => {
+        const h = makeHarness()
+        session(h, 'home')
+        session(h, 'worker', { flavor: 'codex' })
+        h.service.register('worker', task(1))
+        beat(h, 'worker', true)
+        childTakes(h, 'worker', 'task-1', ['First answer.'], 500)
+        childTakes(h, 'worker', 'a-note', ['Second answer.'], 600)
+        const db = (h.store as unknown as { db: { prepare(sql: string): { run(...args: unknown[]): unknown } } }).db
+        db.prepare("UPDATE messages SET joined_turn = ? WHERE local_id = 'a-note'").run(joinedTurn)
+        endTurn(h, 610)
+        await settle()
+        expect(quotes(h.sent[0].text)).toEqual([reply])
+    })
+
+    it('quotes each answer when queued messages ran as turns of their own before the worker went idle', async () => {
+        const h = makeHarness()
+        session(h, 'home')
+        session(h, 'worker', { flavor: 'claude' })
+        h.service.register('worker', task(1))
+        h.service.register('worker', task(2))
+        beat(h, 'worker', true)
+        childTakes(h, 'worker', 'task-1', ['First answer.'], 500)
+        h.store.messages.addMessage('worker', claudeTurnDuration, undefined, null, 510)
+        childTakes(h, 'worker', 'task-2', ['Second answer.'], 600)
+        h.store.messages.addMessage('worker', claudeTurnDuration, undefined, null, 610)
+        endTurn(h, 611)
+        await settle()
+        expect(h.sent).toHaveLength(1)
+        expect(quotes(h.sent[0].text)).toEqual(['First answer.', 'Second answer.'])
+    })
+
+    it('leaves out a message the worker has not taken yet, and answers each parent separately', async () => {
+        const h = makeHarness()
+        session(h, 'home')
+        session(h, 'elsewhere')
+        session(h, 'worker', { flavor: 'codex' })
+        h.service.register('worker', task(1))
+        const queued = h.service.register('worker', task(2))
+        h.service.register('worker', task(1, 'elsewhere'))
+        h.store.messages.addMessage('worker', { role: 'user', content: { type: 'text', text: 'later' } }, 'task-2')
+        beat(h, 'worker', true)
+        childTakes(h, 'worker', 'task-1', ['Done.'], 500)
+        endTurn(h, 510)
+        await settle()
+        expect(h.sent.map((m) => m.sessionId).sort()).toEqual(['elsewhere', 'home'])
+        expect(h.sent.every((m) => !m.text.includes('This covers'))).toBe(true)
+        expect(h.store.sessionReceipts.get(queued.id)?.state).toBe('pending')
+    })
+
+    it('stays one message when the parent has to be woken and the first attempts fail', async () => {
+        let online = false
+        const h = makeHarness({ wake: () => online })
+        session(h, 'home', { active: false })
+        const ids = steeredTurn(h, 'codex')
+        endTurn(h, 710)
+        await settle()
+        expect(h.wakes).toEqual(['home'])
+        expect(ids.map((id) => h.store.sessionReceipts.get(id)?.state)).toEqual(['pending', 'pending'])
+        online = true
+        h.fire()
+        await settle()
+        h.fire()
+        await settle()
+        expect(h.sent).toHaveLength(1)
+        expect(ids.map((id) => h.store.sessionReceipts.get(id)?.state)).toEqual(['delivered', 'delivered'])
+        expect(h.pendingTimers()).toEqual([])
+    })
+
+    it('sends one follow-up when the worker resumes on its own, and none for a later prompt with no turn end before it', async () => {
+        const h = makeHarness()
+        session(h, 'home')
+        steeredTurn(h, 'codex')
+        endTurn(h, 710)
+        await settle()
+        says(h, 'worker', 'The background job passed too.', 800)
+        endTurn(h, 810)
+        await settle()
+        expect(h.sent).toHaveLength(2)
+        expect(quotes(h.sent[1].text)).toEqual(['The background job passed too.'])
+
+        // Two receipts, one reply, still one message when the first send of it fails.
+        const deps = (h.service as unknown as { deps: { sendMessage: (...args: unknown[]) => Promise<void> } }).deps
+        const send = deps.sendMessage
+        deps.sendMessage = async () => { throw new Error('history action in progress') }
+        says(h, 'worker', 'And deployed.', 900)
+        endTurn(h, 910)
+        await settle()
+        deps.sendMessage = send
+        h.fire()
+        await settle()
+        expect(h.sent).toHaveLength(3)
+        expect(h.pendingTimers()).toEqual([])
+    })
+
+    it('a prompt taken after the receipt went out is not part of its turn, even with no turn end recorded', async () => {
+        const h = makeHarness()
+        session(h, 'home')
+        session(h, 'worker', { flavor: 'claude' })
+        h.service.register('worker', task(1))
+        beat(h, 'worker', true)
+        childTakes(h, 'worker', 'task-1', ['Stopped halfway.'], 500)
+        // Aborted: it goes idle without the row that ends a turn.
+        beat(h, 'worker', false)
+        await settle()
+        expect(h.sent).toHaveLength(1)
+        childTakes(h, 'worker', 'from-someone-else', ['Something unrelated.'], h.now() + 10)
+        endTurn(h, h.now() + 20)
+        await settle()
+        expect(h.sent).toHaveLength(1)
+    })
+
+    it('a prompt from someone else that runs while the parent is still being woken is not a follow-up', async () => {
+        let finishWake: (ok: boolean) => void = () => {}
+        const h = makeHarness({ wake: () => new Promise<boolean>((resolve) => { finishWake = resolve }) })
+        session(h, 'home', { active: false })
+        session(h, 'worker', { flavor: 'claude' })
+        const receipt = h.service.register('worker', task(1))
+        beat(h, 'worker', true)
+        childTakes(h, 'worker', 'task-1', ['Stopped halfway.'], 500)
+        // Aborted: it goes idle without the row that ends a turn, and the receipt settles.
+        beat(h, 'worker', false)
+        await settle()
+        h.advance(1_000)
+        beat(h, 'worker', true)
+        childTakes(h, 'worker', 'from-someone-else', ['Something unrelated.'], h.now())
+        endTurn(h, h.now() + 10)
+        await settle()
+        h.sessions.set('home', { ...h.sessions.get('home')!, active: true })
+        h.advance(1_000)
+        finishWake(true)
+        await settle()
+        expect(h.sent).toHaveLength(1)
+        expect(quotes(h.sent[0].text)).toEqual(['Stopped halfway.'])
+        // Nor is it taken for one lost to a restart.
+        expect(h.store.sessionReceipts.get(receipt.id)?.state).toBe('delivered')
+        h.service.sweep()
+        await settle()
+        expect(h.sent).toHaveLength(1)
+    })
+
+    it('a queued prompt taken in the same millisecond the previous turn ended starts a turn of its own', async () => {
+        const h = makeHarness()
+        session(h, 'home')
+        session(h, 'worker', { flavor: 'claude' })
+        h.service.register('worker', task(1))
+        h.service.register('worker', task(2))
+        beat(h, 'worker', true)
+        childTakes(h, 'worker', 'task-1', ['Working.'], 500)
+        // Queued before the first turn's last rows, so it has a lower seq than they do.
+        h.store.messages.addMessage('worker', { role: 'user', content: { type: 'text', text: 'second' } }, 'task-2', null, 505)
+        says(h, 'worker', 'First answer.', 510)
+        h.store.messages.addMessage('worker', claudeTurnDuration, undefined, null, 510)
+        h.store.messages.markMessagesInvoked('worker', ['task-2'], 510)
+        // Steered into the second turn: the first turn's end at that same moment is not the second one's.
+        says(h, 'worker', 'Halfway.', 600)
+        childTakes(h, 'worker', 'a-note', ['Second answer.'], 700, true)
+        h.store.messages.addMessage('worker', claudeTurnDuration, undefined, null, 710)
+        endTurn(h, 711)
+        await settle()
+        expect(h.sent).toHaveLength(1)
+        expect(quotes(h.sent[0].text)).toEqual(['First answer.', 'Second answer.'])
+    })
+
+    it('orders replies by when the worker took the messages, not by when the receipts were registered', async () => {
+        const h = makeHarness()
+        session(h, 'home')
+        session(h, 'worker', { flavor: 'codex' })
+        h.service.register('worker', task(2))
+        h.advance(5)
+        h.service.register('worker', task(1))
+        beat(h, 'worker', true)
+        childTakes(h, 'worker', 'task-1', ['First answer.'], 500)
+        h.store.messages.addMessage('worker', readyRow, undefined, null, 510)
+        childTakes(h, 'worker', 'task-2', ['Second answer.'], 600)
+        endTurn(h, 610)
+        await settle()
+        expect(h.sent).toHaveLength(1)
+        expect(quotes(h.sent[0].text)).toEqual(['First answer.', 'Second answer.'])
+    })
+
+    it.each([
+        // Claude writes no turn_duration when a permission is denied or the user stops it, and an agent like Grok
+        // posts nothing between queued turns.
+        ['claude', ['Halfway.'], ['Halfway.']],
+        ['grok', ['First answer.'], ['First answer.']],
+        ['grok', [], []]
+    ])("%s: a queued message from someone else starts its own turn, though no turn end was reported: %j", async (flavor, said, quoted) => {
+        const h = makeHarness()
+        session(h, 'home')
+        session(h, 'worker', { flavor })
+        beat(h, 'worker', true)
+        childTakes(h, 'worker', 'task-1', said, 500)
+        childTakes(h, 'worker', 'from-someone-else', ['Answer to someone else.'], 600)
+        h.service.register('worker', task(1))
+        endTurn(h, 610)
+        await settle()
+        expect(h.sent).toHaveLength(1)
+        expect(quotes(h.sent[0].text)).toEqual(quoted)
+    })
+
+    it("does not give one caller another's answer when the runner's clock is behind the hub's", async () => {
+        const h = makeHarness()
+        session(h, 'home')
+        session(h, 'worker', { flavor: 'claude' })
+        beat(h, 'worker', true)
+        childTakes(h, 'worker', 'task-1', [], 5_000)
+        // Said at 5.5s by the hub's clock; the runner's, four seconds behind, puts it before the task was taken.
+        h.store.messages.addMessage('worker', claudeAssistantRow('First answer.'), undefined, null, 1_490, 5_490)
+        h.store.messages.addMessage('worker', claudeTurnDuration, undefined, null, 1_500, 5_500)
+        childTakes(h, 'worker', 'from-someone-else', ['Answer to someone else.'], 5_500)
+        h.service.register('worker', task(1))
+        endTurn(h, 5_600)
+        await settle()
+        expect(h.sent).toHaveLength(1)
+        // Its own answer sorts before the task and is not found; saying so is the honest outcome.
+        expect(h.sent[0].text).toContain('stopped without replying')
+    })
+
+    it('a steered message answered in the millisecond it was taken and the turn ended gets that answer', async () => {
+        const h = makeHarness()
+        session(h, 'home')
+        session(h, 'worker', { flavor: 'codex' })
+        beat(h, 'worker', true)
+        childTakes(h, 'worker', 'from-someone-else', ['Progress.'], 500)
+        h.service.register('worker', task(1))
+        childTakes(h, 'worker', 'task-1', [], 600, true)
+        says(h, 'worker', 'All done.', 600)
+        endTurn(h, 600)
+        await settle()
+        expect(h.sent).toHaveLength(1)
+        expect(quotes(h.sent[0].text)).toEqual(['All done.'])
+    })
+
+    describe('across a hub restart', () => {
+        const dirs: string[] = []
+        const dbPathIn = (): string => {
+            const dir = mkdtempSync(join(tmpdir(), 'hapi-receipts-merged-'))
+            dirs.push(dir)
+            return join(dir, 'hapi.db')
+        }
+        afterEach(() => {
+            for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true })
+        })
+
+        for (const stored of [true, false]) {
+            it(`the hub dies while sending, the message ${stored ? 'already' : 'not yet'} stored: the parent gets it once`, async () => {
+                const dbPath = dbPathIn()
+                const first = makeHarness({ dbPath })
+                session(first, 'home')
+                const deps = (first.service as unknown as { deps: { sendMessage: (...args: unknown[]) => Promise<void> } }).deps
+                const send = deps.sendMessage
+                deps.sendMessage = async (...args: unknown[]) => {
+                    if (stored) await send(...args)
+                    await new Promise<void>(() => {})
+                }
+                const ids = steeredTurn(first, 'codex')
+                endTurn(first, 710)
+                await settle()
+                expect(ids.map((id) => first.store.sessionReceipts.get(id)?.state)).toEqual(['delivering', 'delivering'])
+                first.service.dispose()
+                first.store.close()
+
+                const second = makeHarness({ dbPath, load: true })
+                second.sessions.set('home', { id: 'home', name: 'home', active: true, thinking: false })
+                second.sessions.set('worker', { id: 'worker', name: 'worker', flavor: 'codex', active: true, thinking: false })
+                second.fire()
+                await settle()
+                second.fire()
+                await settle()
+                expect(second.sent).toHaveLength(stored ? 0 : 1)
+                expect(ids.map((id) => second.store.sessionReceipts.get(id)?.state)).toEqual(['delivered', 'delivered'])
+                second.store.close()
+            })
+        }
+
+        it('does not replay what a hub from before replies were merged delivered', async () => {
+            const h = makeHarness()
+            session(h, 'home')
+            const ids = steeredTurn(h, 'codex')
+            h.store.messages.addMessage('worker', readyRow, undefined, null, 710)
+            // As the old hub left them: each delivered with the progress before the next message, and no carrier.
+            const db = (h.store as unknown as { db: { prepare(sql: string): { run(...args: unknown[]): unknown } } }).db
+            for (const id of ids) {
+                db.prepare(`UPDATE session_receipts SET state = 'delivered', delivered_at = ?, outcome_json = ? WHERE id = ?`)
+                    .run(h.now(), JSON.stringify({ type: 'replied', text: 'Halfway there.' }), id)
+            }
+            h.service.sweep()
+            h.fire()
+            await settle()
+            expect(h.sent).toEqual([])
+        })
     })
 })

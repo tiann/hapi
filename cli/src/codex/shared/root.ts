@@ -305,7 +305,7 @@ export class SharedCodexRoot {
             (id, input) => this.session.syncNativeQueuedMessage(id, input === null ? null : inputText(input)),
             ids => this.session.setSteerDeliveryState(ids, 'queued'));
         await this.queue.load();
-        this.projection = new SharedCodexProjection(this.session, threadId, (id, content) => this.queue.committed(id, content),
+        this.projection = new SharedCodexProjection(this.session, threadId, (id, content, turnPrompt) => this.queue.committed(id, content, turnPrompt),
             undefined, async () => this.closed ? undefined : record(await this.client.request('thread/read', { threadId, includeTurns: false })).thread,
             (threadId, item) => this.asyncQuestions.observeItem(threadId, item));
         this.session.updateMetadata(metadata => ({ ...withNativeSessionId(metadata, 'codex', threadId), capabilities: {

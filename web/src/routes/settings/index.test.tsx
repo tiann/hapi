@@ -447,6 +447,16 @@ describe('responsive settings pages', () => {
         expect(screen.getByText('选择是否让受支持的智能体输出状态摘要，以及是否在聊天中显示。')).toBeInTheDocument()
     })
 
+    it('selects and persists Ukrainian in General settings', () => {
+        renderPage(<SettingsGeneralPage />)
+
+        fireEvent.click(screen.getByRole('radio', { name: 'Українська' }))
+
+        expect(localStorage.getItem('hapi-lang')).toBe('uk')
+        expect(document.documentElement.lang).toBe('uk')
+        expect(screen.getByRole('radiogroup', { name: 'Мова' })).toBeInTheDocument()
+    })
+
     it('explains and keeps summary generation separate from chat display', async () => {
         updateHubSettings.mockImplementation(async (patch: { sessionSummaryContract?: boolean; sessionSummaryInChat?: boolean }) => ({
             sessionSummaryContract: patch.sessionSummaryContract ?? false,
@@ -538,6 +548,18 @@ describe('responsive settings pages', () => {
         expect(setComposerEnterBehavior).toHaveBeenCalledWith('newline')
         expect(screen.getByText('Combined Tool Use Background')).toBeInTheDocument()
         expect(await screen.findByRole('checkbox', { name: 'Automatically bridge transient model errors' })).toBeInTheDocument()
+    })
+
+    it('explains when each Ukrainian follow-up option sends a message', async () => {
+        localStorage.setItem('hapi-lang', 'uk')
+        renderPage(<SettingsChatPage />)
+
+        const options = await screen.findByRole('radiogroup', { name: 'Надсилання повідомлень, поки агент відповідає' })
+        expect(within(options).getByRole('radio', { name: 'Під час відповіді' })).toBeInTheDocument()
+        expect(within(options).getByRole('radio', { name: 'Після відповіді' })).toBeChecked()
+        expect(screen.getByText(/«Під час відповіді» надсилає нове повідомлення до завершення поточної відповіді/)).toHaveTextContent(
+            '«Після відповіді» залишає повідомлення в черзі, доки агент не завершить поточну відповідь.'
+        )
     })
 
     it('hides the auto-bridge setting from tenant namespaces', () => {

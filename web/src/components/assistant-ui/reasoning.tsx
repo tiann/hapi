@@ -49,7 +49,9 @@ function ShimmerDot() {
     )
 }
 
-export const Reasoning: ReasoningMessagePartComponent = ({ text, status }) => {
+export const Reasoning: ReasoningMessagePartComponent = (props) => {
+    const { text, status } = props
+    const sourceMessageId = (props as { sourceMessageId?: string }).sourceMessageId
     const previousTextRef = useRef(text)
     const runStartedWithRunningRef = useRef(status.type === 'running')
     const hasTextChangedDuringRunRef = useRef(false)
@@ -73,15 +75,22 @@ export const Reasoning: ReasoningMessagePartComponent = ({ text, status }) => {
 
     return (
         <UriConfirmProvider>
-            <MarkdownTextPrimitive
-                smooth={smooth && STREAMING_SMOOTH}
-                remarkPlugins={MARKDOWN_PLUGINS}
-                rehypePlugins={MARKDOWN_REHYPE_PLUGINS}
-                components={defaultComponents}
-                componentsByLanguage={MARKDOWN_COMPONENTS_BY_LANGUAGE}
-                urlTransform={denyOnlyTransform}
-                className={cn(MARKDOWN_CLASSNAME, 'aui-reasoning-content text-[13.5px] text-[var(--app-hint)]')}
-            />
+            {/* A joined reply is one row named after its first loaded part, so
+                window paging can rename the row out from under the reader. Carry
+                the part's source message id so the restore can still find this
+                part after the rename. It has its own attribute because a search
+                hit must resolve to the answer, not to collapsed reasoning. */}
+            <div data-hapi-reasoning-source-id={sourceMessageId}>
+                <MarkdownTextPrimitive
+                    smooth={smooth && STREAMING_SMOOTH}
+                    remarkPlugins={MARKDOWN_PLUGINS}
+                    rehypePlugins={MARKDOWN_REHYPE_PLUGINS}
+                    components={defaultComponents}
+                    componentsByLanguage={MARKDOWN_COMPONENTS_BY_LANGUAGE}
+                    urlTransform={denyOnlyTransform}
+                    className={cn(MARKDOWN_CLASSNAME, 'aui-reasoning-content text-[13.5px] text-[var(--app-hint)]')}
+                />
+            </div>
         </UriConfirmProvider>
     )
 }

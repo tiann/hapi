@@ -95,6 +95,7 @@ vi.mock('@/api/api', () => ({
 vi.mock('@/runner/controlClient', () => ({
     notifyRunnerSessionStarted: notifyRunnerSessionStartedMock,
     getInstalledCliMtimeMs: () => 1_700_000_000_000,
+    startedCliMtimeMs: 1_600_000_000_000,
 }))
 
 vi.mock('@/persistence', () => ({
@@ -789,6 +790,7 @@ describe('bootstrapExistingSession', () => {
         })
 
         expect(metadata.capabilities?.terminal).toBe(true)
+        expect(metadata.startedCliMtimeMs).toBe(1_600_000_000_000)
     })
 
     it('reports the start marker of its own process next to hostPid', () => {

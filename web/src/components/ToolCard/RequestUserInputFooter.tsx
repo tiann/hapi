@@ -303,7 +303,7 @@ function RequestUserInputForm(props: RequestUserInputFooterProps) {
     const showAddNote = !isPureTextQuestion && hasSelection && !isNoteExpanded
 
     return (
-        <div className="mt-3 rounded-lg border border-[var(--app-border)] bg-[var(--app-bg)] p-3">
+        <div data-question-request-id={permission.id} className="mt-3 rounded-lg border border-[var(--app-border)] bg-[var(--app-bg)] p-3">
             <div className="mb-2 text-xs text-[var(--app-hint)]">
                 {t('tool.waitingForReply')}
             </div>

@@ -1,4 +1,5 @@
 import { Buffer } from 'node:buffer';
+import type { RoundSegment } from '@hapi/protocol/schemas';
 import type { FetchLike } from './opencodeCompactBridge';
 
 export type OpencodeRoundSnapshot = {
@@ -21,6 +22,8 @@ export type OpencodeRoundSummary = {
     /** Assistant output + reasoning and provider-active time, excluding tools/compaction. */
     generationMs?: number;
     generationOutputTokens?: number;
+    /** Set only for a round split by a steer. */
+    segments?: RoundSegment[];
 };
 
 export type OpencodeRoundSummaryResult = {
@@ -203,6 +206,61 @@ function addUsage(total: OpencodeRoundModelUsage, next: OpencodeRoundModelUsage)
 }
 
 /**
+ * Splits the round at the native rows of its steers. A step belongs to the
+ * last message sent before it started. Null when the round was not steered or
+ * a native timestamp is missing.
+ */
+function roundSegments(delta: OpencodeMessage[], promptText: string, steerLocalIds: ReadonlyMap<string, string>): RoundSegment[] | null {
+    const time = (message: OpencodeMessage, key: 'created' | 'streamed' | 'completed'): number | null =>
+        isRecord(message.info?.time) ? safeInteger(message.info.time[key]) : null;
+    const openers: Array<{ at: number | null; steerLocalId: string | undefined }> = [];
+    for (const message of delta) {
+        if (message.info?.role !== 'user') continue;
+        const steerLocalId = steerLocalIds.get(messageId(message) ?? '');
+        if (steerLocalId === undefined && messageText(message) !== promptText) continue;
+        openers.push({ at: time(message, 'created'), steerLocalId });
+    }
+    const starts = openers.flatMap(({ at, steerLocalId }) => at === null ? [] : [{ at, steerLocalId }]).sort((a, b) => a.at - b.at);
+    if (starts.length < 2 || starts.length !== openers.length || starts[0]!.steerLocalId !== undefined) return null;
+    const steps = delta.filter((message) => message.info?.role === 'assistant');
+    const ends = steps.map((step) => time(step, 'completed'));
+    if (ends.some((end) => end === null)) return null;
+    const roundEnd = Math.max(...ends as number[]);
+
+    const segments: RoundSegment[] = [];
+    for (const [index, { at, steerLocalId }] of starts.entries()) {
+        const end = starts[index + 1]?.at ?? roundEnd;
+        if (end < at) return null;
+        let inputTokens = 0;
+        let outputTokens = 0;
+        let generationMs = 0;
+        let generationOutputTokens = 0;
+        let measured = true;
+        for (const step of steps) {
+            const created = time(step, 'created');
+            const parsed = parseAssistantUsage(step, true);
+            if (created === null || !parsed) return null;
+            if (created < at || (index + 1 < starts.length && created >= end)) continue;
+            inputTokens += parsed.usage.inputTokens + parsed.usage.cacheReadInputTokens + parsed.usage.cacheCreationInputTokens;
+            outputTokens += parsed.usage.outputTokens;
+            if (step.info?.isCompaction) continue;
+            const streamed = time(step, 'streamed');
+            if (streamed === null || streamed <= created) measured = false;
+            else generationMs += streamed - created;
+            generationOutputTokens += parsed.usage.outputTokens;
+        }
+        segments.push({
+            ...(steerLocalId !== undefined ? { steer_local_id: steerLocalId } : {}),
+            duration_ms: end - at,
+            ...(inputTokens + outputTokens > 0 ? { input_tokens: inputTokens, output_tokens: outputTokens } : {}),
+            ...(measured && generationMs > 0 && generationOutputTokens > 0
+                ? { generation_ms: generationMs, generation_output_tokens: generationOutputTokens } : {})
+        });
+    }
+    return segments;
+}
+
+/**
  * Loads the post-prompt message list and aggregates every new assistant row.
  * The prompt text anchors the original user row; assistant parent IDs are
  * deliberately ignored because auto-compaction creates synthetic parents.
@@ -211,6 +269,8 @@ export async function fetchOpencodeRoundSummary(options: RoundFetchOptions & {
     promptText: string;
     snapshot: OpencodeRoundSnapshot;
     durationMs: number;
+    /** HAPI message per native user row steered into this round. */
+    steerLocalIds?: ReadonlyMap<string, string>;
 }): Promise<OpencodeRoundSummaryResult | null> {
     if (finiteNonNegative(options.durationMs) === null) return null;
     const messages = await fetchMessages(options);
@@ -279,6 +339,9 @@ export async function fetchOpencodeRoundSummary(options: RoundFetchOptions & {
         return { snapshot, summary: null };
     }
 
+    const segments = options.api?.version === 'v2' && options.steerLocalIds?.size
+        ? roundSegments(delta, options.promptText, options.steerLocalIds) : null;
+
     return {
         snapshot,
         summary: {
@@ -289,7 +352,8 @@ export async function fetchOpencodeRoundSummary(options: RoundFetchOptions & {
             durationMs: options.durationMs,
             ...(hasCompleteGeneration && Number.isSafeInteger(generationMs) && generationMs > 0
                 && Number.isSafeInteger(generationOutputTokens) && generationOutputTokens > 0
-                ? { generationMs, generationOutputTokens } : {})
+                ? { generationMs, generationOutputTokens } : {}),
+            ...(segments ? { segments } : {})
         }
     };
 }

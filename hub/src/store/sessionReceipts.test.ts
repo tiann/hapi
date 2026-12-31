@@ -45,10 +45,10 @@ describe('SessionReceiptStore', () => {
     it('persists a settled outcome first-write-wins so delivery survives a hub restart', () => {
         const store = makeStore()
         const receipt = makeReceipt(store)
-        expect(store.sessionReceipts.recordOutcome(receipt.id, { type: 'replied', text: 'all green' })).toBe(true)
+        expect(store.sessionReceipts.recordOutcome(receipt.id, { type: 'replied', text: 'all green' }, 1_500)).toBe(true)
         expect(store.sessionReceipts.get(receipt.id)?.outcome).toEqual({ type: 'replied', text: 'all green' })
         // A later turn cannot overwrite an already-settled outcome.
-        expect(store.sessionReceipts.recordOutcome(receipt.id, { type: 'no-reply' })).toBe(false)
+        expect(store.sessionReceipts.recordOutcome(receipt.id, { type: 'no-reply' }, 1_500)).toBe(false)
         expect(store.sessionReceipts.get(receipt.id)?.outcome).toEqual({ type: 'replied', text: 'all green' })
     })
 

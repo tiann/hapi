@@ -18,6 +18,7 @@ import type { PermissionModeOf, Flavors } from "@hapi/protocol/types";
 import { RPC_METHODS } from "@hapi/protocol/rpcMethods";
 import { getClaudeNativeSlashCommand, parseSpecialCommand } from "@/parsers/specialCommands";
 import { deriveSpawnArgs, isSessionMaterialized } from './conversationHistory';
+import { ClaudePluginStatus } from './pluginStatus';
 import { ClaudeToolResultImages } from './utils/toolResultImages';
 import { applySessionTitleFallback, readNativeSessionTitle, stripAttachmentReferences } from './utils/sessionTitleFallback';
 import {
@@ -265,6 +266,7 @@ class ClaudeRemoteLauncher extends RemoteLauncherBase {
                         // Agent output preceding the pickup is already in the
                         // outgoing queue; send it first so the steered row is
                         // stamped after it, not above it.
+                        sdkToLogConverter.noteSteer(localId);
                         await messageQueue.flush();
                         session.queue.commitReservation(taken);
                         messageBuffer.addMessage(taken.item.message, 'user');
@@ -311,9 +313,17 @@ class ClaudeRemoteLauncher extends RemoteLauncherBase {
         let planModeToolCalls = new Set<string>();
         let ongoingToolCalls = new Map<string, { parentToolCallId: string | null }>();
         const backgroundWork = new ClaudeBackgroundWorkTracker();
+        /** The Claude process exited and its background tasks with it; the next one reports only its own. */
+        const reportTasksGone = async () => {
+            await messageQueue.flush();
+            const closed = backgroundWork.closeSnapshot();
+            if (closed) session.client.sendClaudeSessionMessage(closed);
+        };
         const handledNoticeUuids = new Set<string>();
+        const pluginStatus = new ClaudePluginStatus(session.client);
 
         function onMessage(message: SDKMessage) {
+            if (pluginStatus.onMessage(message)) return;
             formatClaudeMessageForInk(message, messageBuffer);
             permissionHandler.onMessage(message);
 
@@ -852,6 +862,7 @@ class ClaudeRemoteLauncher extends RemoteLauncherBase {
                         onMessage,
                         onDroppedResult: (message) => sdkToLogConverter.consumeResultForAccounting(message),
                         onSpawn: (fresh) => {
+                            sdkToLogConverter.discardOpenRound();
                             if (fresh) sdkToLogConverter.startFreshProcessBaseline();
                         },
                         onContextUsage: (usage) => sdkToLogConverter.applyContextUsage(usage.model, usage.maxTokens),
@@ -1075,6 +1086,7 @@ class ClaudeRemoteLauncher extends RemoteLauncherBase {
                         } else {
                             restoreInFlightMessage();
                             session.client.sendSessionEvent({ type: 'message', message: `Process exited unexpectedly: ${detail}` });
+                            await reportTasksGone();
                             await this.respawnBackoff(getRespawnBackoffMs(), controller.signal);
                             continue;
                         }
@@ -1087,6 +1099,7 @@ class ClaudeRemoteLauncher extends RemoteLauncherBase {
                     }
                 } finally {
                     session.handleRemoteClearHook = null;
+                    pluginStatus.onProcessEnd();
                     logger.debug('[remote]: launch finally');
 
                     for (let [toolCallId, { parentToolCallId }] of ongoingToolCalls) {
@@ -1099,7 +1112,7 @@ class ClaudeRemoteLauncher extends RemoteLauncherBase {
                     ongoingToolCalls.clear();
 
                     logger.debug('[remote]: flushing message queue');
-                    await messageQueue.flush();
+                    await reportTasksGone();
                     messageQueue.destroy();
                     logger.debug('[remote]: message queue flushed');
 
@@ -1124,6 +1137,7 @@ class ClaudeRemoteLauncher extends RemoteLauncherBase {
                 pending = null;
             }
         } finally {
+            pluginStatus.clear();
             if (this.permissionHandler) {
                 this.permissionHandler.reset();
             }

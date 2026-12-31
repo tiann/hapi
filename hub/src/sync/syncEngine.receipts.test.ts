@@ -18,6 +18,7 @@ type FakeSession = {
     active: boolean
     thinking: boolean
     name: string
+    metadata?: { name?: string; flavor?: string }
     agentState: { requests?: Record<string, { tool: string; arguments: unknown; createdAt?: number }> } | null
 }
 
@@ -159,6 +160,27 @@ describe('SyncEngine: receipts wiring', () => {
         expect(h.receipts('home')[0]!.text).not.toContain('Working.')
         expect(h.store.sessionReceipts.listUnsettled()).toEqual([])
         expect(h.resumes).toEqual([])
+    })
+
+    it('a message steered into the turn of a Codex worker is answered together with the task, by the final reply', async () => {
+        const h = harness()
+        h.addSession('home')
+        h.addSession('worker', { metadata: { flavor: 'codex' } })
+        for (const taskLocalId of ['task-1', 'task-2']) {
+            h.engine.sessionReceipts.register('worker', { parentSessionId: 'home', taskLocalId, kind: 'turn_end' })
+        }
+        workerTakes(h.store, 'worker', 'task-1', ['Working.'])
+        h.engine.handleSessionAlive({ sid: 'worker', time: Date.now(), thinking: true })
+        h.store.messages.addMessage('worker', { role: 'user', content: { type: 'text', text: 'also this' } }, 'task-2', null, 200)
+        h.store.messages.markMessagesInvoked('worker', ['task-2'], 200)
+        h.store.messages.addMessage('worker', { role: 'agent', content: { type: 'text', text: 'Both done.' } }, undefined, null, 201)
+        h.engine.handleSessionAlive({ sid: 'worker', time: Date.now(), thinking: false })
+        await settle()
+
+        expect(h.receipts('home')).toHaveLength(1)
+        expect(h.receipts('home')[0]!.text).toContain('Both done.')
+        expect(h.receipts('home')[0]!.text).not.toContain('Working.')
+        expect(h.store.sessionReceipts.listUnsettled()).toEqual([])
     })
 
     it('a worker session ending settles its receipt from what it wrote', async () => {

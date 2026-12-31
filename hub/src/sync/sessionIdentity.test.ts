@@ -216,6 +216,21 @@ describe('SyncEngine.prepareLocalResume', () => {
         }
     })
 
+    it('ignores the background tasks a hub-archived session repeats when it reconnects', () => {
+        const { engine } = setup()
+        try {
+            const tasks = [{ id: 't', type: 'local_bash', description: 'build' }]
+            const archived = engine.getOrCreateSession('archived-tasks', claudeMetadata({ lifecycleState: 'archived', archivedBy: 'hub' }), null, 'default')
+            const live = engine.getOrCreateSession('live-tasks', claudeMetadata({}), null, 'default')
+            engine.handleBackgroundTasks(archived.id, tasks)
+            engine.handleBackgroundTasks(live.id, tasks)
+            expect(engine.getSession(archived.id)?.backgroundTasks ?? []).toEqual([])
+            expect(engine.getSession(live.id)?.backgroundTasks).toEqual(tasks)
+        } finally {
+            engine.stop()
+        }
+    })
+
     it('leaves CLI-archived and live-lifecycle rows alone', async () => {
         const { engine } = setup()
         try {
