@@ -137,6 +137,20 @@ describe('buildAgyPromptContent', () => {
         ]);
     });
 
+    it('keeps only the text reference and asks for a new upload when a reopened CLI lacks the file identity', async () => {
+        const path = join(uploadDir, 'shot.png');
+        await writeFile(path, 'image');
+        authState.authorized = false;
+        const notices: string[] = [];
+        const text = `@${path}\n\nlook`;
+        const prompt = await buildAgyPromptContent(fakeBackend(true), text, [
+            { path, mimeType: 'image/png', filename: 'shot.png' }
+        ], { sessionId: 'session-1', onNotice: (message) => notices.push(message) });
+
+        expect(prompt).toEqual([{ type: 'text', text }]);
+        expect(notices).toEqual(['Could not attach image shot.png: this CLI cannot verify the upload. Please reattach the image and resend.']);
+    });
+
     it('notifies and skips unauthorized or missing images without failing the turn', async () => {
         authState.withinUploadDir = false;
         const notices: string[] = [];
@@ -146,7 +160,7 @@ describe('buildAgyPromptContent', () => {
         ], { sessionId: 'session-1', onNotice: (message) => notices.push(message) });
 
         expect(prompt).toEqual([{ type: 'text', text: 'look' }]);
-        expect(notices).toEqual(['Could not attach image shot.png: invalid upload path']);
+        expect(notices).toEqual(['Could not attach image shot.png: this CLI cannot verify the upload. Please reattach the image and resend.']);
     });
 
     it('strips encoded @imagePath refs from queued text while keeping captions, non-image refs, and unreadable @imagePath refs', async () => {

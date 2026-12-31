@@ -183,7 +183,10 @@ export async function buildAgyPromptContent(
             attachedPaths.push(image.path);
         } catch (error) {
             const detail = error instanceof Error ? error.message : String(error);
-            opts.onNotice(`Could not attach image ${image.filename ?? image.path}: ${detail}`);
+            const reason = detail === 'invalid upload path'
+                ? 'this CLI cannot verify the upload. Please reattach the image and resend.'
+                : detail;
+            opts.onNotice(`Could not attach image ${image.filename ?? image.path}: ${reason}`);
         }
     }
 
