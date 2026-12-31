@@ -14,6 +14,12 @@ describe('parseAgyCommandOptions', () => {
         expect(parseAgyCommandOptions(['--permission-mode', mode]).permissionMode).toBe(mode)
     })
 
+    it('rejects auto as a launch permission mode (session-advertised only)', () => {
+        expect(() => parseAgyCommandOptions(['--permission-mode', 'auto'])).toThrow(
+            'Invalid --permission-mode value: auto'
+        )
+    })
+
     it.each(['local', 'pty'])('rejects unsupported %s mode', (mode) => {
         expect(() => parseAgyCommandOptions(['--hapi-starting-mode', mode])).toThrow(
             'Invalid --hapi-starting-mode'

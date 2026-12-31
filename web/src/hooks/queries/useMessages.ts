@@ -1,4 +1,4 @@
-import { useCallback, useLayoutEffect, useState, useSyncExternalStore } from 'react'
+import { useCallback, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
 import type { ApiClient } from '@/api/client'
 import type { DecryptedMessage } from '@/types/api'
 import {
@@ -67,7 +67,7 @@ export function useMessages(
     tailRevision: number
     loadMore: (onBeforeApply?: (historyVersion: number) => boolean) => Promise<OlderLoadOutcome>
     loadNewer: (resolvePreserveMessageId?: () => string | null) => Promise<NewerLoadOutcome>
-    loadMessageContext: (messageId: string) => Promise<boolean>
+    loadMessageContext: (messageId: string, options?: { isCurrent?: () => boolean }) => Promise<boolean>
     cancelLoadMore: () => void
     refetch: () => Promise<void>
     setViewMode: (mode: MessageViewMode) => void
@@ -88,6 +88,12 @@ export function useMessages(
             activateMessageWindow(sessionId)
         }
     }, [options.skipInitialTailSync, sessionId])
+
+    const mountedSessionRef = useRef<string | null>(null)
+    useLayoutEffect(() => {
+        mountedSessionRef.current = sessionId
+        return () => { mountedSessionRef.current = null }
+    }, [sessionId])
 
     // Start the initial tail reconciliation in the layout phase so a search
     // target cannot begin a context load in the gap before the tail request
@@ -139,9 +145,18 @@ export function useMessages(
         }
     }, [sessionId])
 
-    const loadMessageContextForSession = useCallback(async (messageId: string) => {
+    const loadMessageContextForSession = useCallback(async (
+        messageId: string,
+        loadOptions?: { isCurrent?: () => boolean }
+    ) => {
         if (!api || !sessionId) return false
-        return await loadMessageContext(api, sessionId, messageId)
+        const loaded = await loadMessageContext(api, sessionId, messageId, loadOptions)
+        // Background resyncs would replace the context with the latest page.
+        // Returning to the tail or leaving the session releases the lock.
+        if (loaded && mountedSessionRef.current === sessionId) {
+            setMessageWindowTargetLock(sessionId, true)
+        }
+        return loaded
     }, [api, sessionId])
 
     const refetch = useCallback(async () => {
