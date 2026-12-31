@@ -382,6 +382,7 @@ export class SyncEngine {
     private inactivityTimer: NodeJS.Timeout | null = null
     private freePagesTimer: NodeJS.Timeout | null = null
     private releasingFreePages = false
+    private checkpointPending = false
     /** Sessions that emitted `session-ready` (Cursor ACP or validated Pi get_state). */
     private readonly sessionReadyIds = new Set<string>()
     /** Same-ID PTY rows with a resume currently in flight. */
@@ -586,18 +587,19 @@ export class SyncEngine {
         if (this.releasingFreePages) return
         this.releasingFreePages = true
         try {
-            if (this.store.freePageCount() < FREE_PAGES_MIN) return
+            if (!this.checkpointPending && this.store.freePageCount() < FREE_PAGES_MIN) return
             // A page costs more the longer the free list is, so size the steps by time.
             let pages = 100
             while (this.freePagesTimer) {
                 const startedAt = performance.now()
                 if (!this.store.releaseFreePages(pages)) break
+                this.checkpointPending = true
                 const elapsed = performance.now() - startedAt
                 pages = elapsed > FREE_PAGES_STEP_MS ? Math.max(1, pages >> 1) : Math.min(500, pages * 2)
                 // Pause for as long as the step took, so other work gets half the time.
                 await delay(elapsed)
             }
-            this.store.checkpoint()
+            if (this.freePagesTimer && this.checkpointPending) this.checkpointPending = !this.store.checkpoint()
         } catch (error) {
             console.warn('[Hub] Failed to release free database pages', error)
         } finally {

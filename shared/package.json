@@ -33,7 +33,6 @@
         "./voice-personality": "./src/voicePersonality.ts",
         "./usage": "./src/usage.ts",
         "./usageQuery": "./src/usageQuery.ts",
-        "./databaseRewrite": "./src/databaseRewrite.ts",
         "./settingsFileLock": "./src/settingsFileLock.ts",
         "./agentCliSpawnLease": "./src/agentCliSpawnLease.ts"
     },

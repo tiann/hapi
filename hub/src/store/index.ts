@@ -407,8 +407,11 @@ export class Store {
     }
 
     /** The file only gets smaller when the WAL is written back to it. */
-    checkpoint(): void {
-        this.db.exec('PRAGMA wal_checkpoint(PASSIVE)')
+    checkpoint(): boolean {
+        const result = this.db.query('PRAGMA wal_checkpoint(PASSIVE)').get() as {
+            busy: number; log: number; checkpointed: number
+        }
+        return !result.busy && result.log === result.checkpointed
     }
 
     close(): void {
