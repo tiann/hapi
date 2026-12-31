@@ -1311,6 +1311,8 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
     ): Promise<'stopped' | 'already_gone' | 'still_alive' | 'unknown'> => {
       logger.debug(`[RUNNER RUN] Attempting to stop session ${sessionId}`);
       const signalDeadlines = new Map<number, number>();
+      const stopTree = (pid: number, startMarker?: string) =>
+        killProcessTreeByPid(pid, false, undefined, signalDeadlines.get(pid), undefined, startMarker);
       const prepareSessionStop = async (id: string, pid: number, expectedMarker?: string): Promise<boolean> => {
         if (!isProcessAlive(pid)) return true;
         const flavor = pidToTrackedSession.get(pid)?.happySessionMetadataFromLocalWebhook?.flavor
@@ -1417,7 +1419,7 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
           sessionId
         );
         const orphanStatus = await reapRunnerSpawnedOrphans(sessionId, {
-          killTree: (pid) => killProcessTreeByPid(pid, false, undefined, signalDeadlines.get(pid)),
+          killTree: stopTree,
           prepare: (target) => target.needsPublicationDrain === false ? Promise.resolve(true)
             : prepareSessionStop(sessionId, target.pid, target.startMarker ?? undefined),
           findTargets: (id) => findStopSessionOrphanTargets(
@@ -1521,7 +1523,7 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
           // await before signalling a raw PID that the OS may have reused.
           if (!isProcessAlive(pid)) return await finishWithOrphanSweep('already_gone');
           if (getProcessStartMarker(pid) !== opts?.processStartMarker) return 'unknown';
-          if (!(await killProcessTreeByPid(pid, false, undefined, signalDeadlines.get(pid)))) return 'still_alive';
+          if (!(await stopTree(pid, opts?.processStartMarker))) return 'still_alive';
           terminated.add(pid);
           rememberVerifiedExit(sessionId);
           return await finishWithOrphanSweep('stopped');
@@ -1629,9 +1631,7 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
               const reportStop: Parameters<typeof killProcessTreeByPid>[2] = report => {
                 logger.debug('[RUNNER RUN] Windows tree stop confirmation', { sessionId, pid, ...report });
               };
-              const treeStopped = session.childProcess
-                ? await killProcessByChildProcess(session.childProcess, false, reportStop, signalDeadlines.get(pid))
-                : await killProcessTreeByPid(pid, false, reportStop, signalDeadlines.get(pid));
+              const treeStopped = await killProcessTreeByPid(pid, false, reportStop, signalDeadlines.get(pid), undefined, trackedMarker);
               if (!treeStopped) {
                 logger.debug(`[RUNNER RUN] Process tree for session ${sessionId} is still alive after stop request`);
                 return 'still_alive';
@@ -1734,7 +1734,7 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
           // the raw-PID path): never signal a dead or recycled PID.
           if (!isProcessAlive(pid)) return await finishWithOrphanSweep('already_gone');
           if (persisted.processStartMarker && getProcessStartMarker(pid) !== persisted.processStartMarker) return 'unknown';
-          if (!(await killProcessTreeByPid(pid, false, undefined, signalDeadlines.get(pid)))) return 'still_alive';
+          if (!(await stopTree(pid, persisted.processStartMarker))) return 'still_alive';
           terminated.add(pid);
           if (requestedSessionId) rememberVerifiedExit(requestedSessionId);
           if (confirmedSessionId) rememberVerifiedExit(confirmedSessionId);
@@ -1768,7 +1768,7 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
           sessionId
         );
         const orphanStatus = await reapRunnerSpawnedOrphans(sessionId, {
-          killTree: (pid) => killProcessTreeByPid(pid, false, undefined, signalDeadlines.get(pid)),
+          killTree: stopTree,
           prepare: (target) => target.needsPublicationDrain === false ? Promise.resolve(true)
             : prepareSessionStop(sessionId, target.pid, target.startMarker ?? undefined),
           findTargets: (id) => findStopSessionOrphanTargets(

@@ -103,6 +103,26 @@ describe('runner stop of recovered persisted sessions while the Hub is unavailab
         expect(mocks.kill).toHaveBeenCalled()
     })
 
+    it.each(['claude-session', 'PID-4242'])('passes the verified start marker to the kill (%s)', async id => {
+        await startWith([{
+            requestedSessionId: 'claude-session', confirmedSessionId: 'claude-session',
+            pid: 4242, processStartMarker: 'generation', flavor: 'claude',
+        }])
+        const stop: (id: string, opts: { processStartMarker: string }) => Promise<string> = stopSession
+        await expect(stop(id, { processStartMarker: 'generation' })).resolves.toBe('stopped')
+        expect(mocks.kill).toHaveBeenCalledExactlyOnceWith(4242, false, undefined, undefined, undefined, 'generation')
+    })
+
+    it.each(['claude-session', 'other-session'])('passes the verified start marker to the kill of an orphan (%s)', async id => {
+        await startWith([{
+            requestedSessionId: 'claude-session', confirmedSessionId: 'claude-session',
+            pid: 4242, processStartMarker: 'generation', flavor: 'claude',
+        }])
+        mocks.reapOrphans.mockImplementation(async (_sessionId, deps) => await deps?.killTree?.(4343, 'orphan') ? 'stopped' : 'still_alive')
+        await expect(stopSession(id)).resolves.toBe('stopped')
+        expect(mocks.kill).toHaveBeenLastCalledWith(4343, false, undefined, undefined, undefined, 'orphan')
+    })
+
     it('keeps the mandatory Hub preparation for a recovered OpenCode process', async () => {
         await startWith([{
             requestedSessionId: 'opencode-session', confirmedSessionId: 'opencode-session',

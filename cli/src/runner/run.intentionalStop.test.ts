@@ -194,7 +194,7 @@ describe('runner intentional-stop marker cleanup', () => {
         await expect(spawnPromise).resolves.toEqual({ type: 'success', sessionId: 'sess-live' })
 
         await expect(handlers.stopSession('sess-live')).resolves.toBe('stopped')
-        expect(mocks.kill).toHaveBeenCalled()
+        expect(mocks.kill).toHaveBeenCalledExactlyOnceWith(6100, false, expect.any(Function), undefined, undefined, 'generation')
 
         // The killed child's own exit event must not reach the hub as an
         // unexpected death: the stop flow already ends the session.

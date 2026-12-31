@@ -128,7 +128,8 @@ describe('process of an earlier runner that ends without an exit event', () => {
     const replaceDuringKill = (sessionId: SessionId) => {
         const kill = Promise.withResolvers<boolean>()
         mocks.killTree.mockReturnValue(kill.promise)
-        return replaceDuringStop(sessionId, () => expect(mocks.killTree).toHaveBeenCalled(), () => kill.resolve(true))
+        // The Windows helper needs the marker to leave a new process alone.
+        return replaceDuringStop(sessionId, () => expect(mocks.killTree.mock.lastCall?.at(-1)).toBe('generation'), () => kill.resolve(true))
     }
     const endProcessOf = (sessionId: SessionId) => mocks.isProcessAlive.mockImplementation(pid => pid !== OLD_PIDS[sessionId])
 

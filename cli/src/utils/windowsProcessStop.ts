@@ -79,7 +79,7 @@ export function windowsGenerationMayBeAlive(table: WindowsProcessTable | null, p
 
 export type WindowsStopReport = { confirmed: boolean; phase: string; elapsedMs: number; snapshots: number }
 export async function stopWindowsProcessTree(rootPid: number, force: boolean, report?: (result: WindowsStopReport) => void,
-    callerDeadlineMs?: number): Promise<boolean> {
+    callerDeadlineMs?: number, startMarker?: string): Promise<boolean> {
     // Includes command startup, queries, signalling and verification, independent
     // of tree size. Each async child is killed when its remaining budget expires.
     const started = performance.now()
@@ -99,6 +99,9 @@ export async function stopWindowsProcessTree(rootPid: number, force: boolean, re
             ...(hard ? ['/F'] : []), ...(tree ? ['/T'] : []), '/PID', String(pid),
         ], Math.min(5_000, remaining()))
     }
+    // Another process may have got the PID since the caller checked the marker.
+    const isReplaced = (table: WindowsProcessTable) =>
+        Boolean(startMarker && table.has(rootPid) && table.get(rootPid)?.marker !== startMarker)
     if (!remaining()) return finish(false)
     const initial = await readWindowsProcessTable(Math.min(15_000, remaining()))
     if (!initial) {
@@ -108,9 +111,11 @@ export async function stopWindowsProcessTree(rootPid: number, force: boolean, re
         // unverified, so the result stays unconfirmed.
         phase = 'root-fallback-probe'; snapshots++
         const rootProbe = await readWindowsProcessTable(Math.min(5_000, remaining()), [rootPid])
-        if (rootProbe?.get(rootPid)) await signal(rootPid, force, true)
+        if (rootProbe?.get(rootPid) && !isReplaced(rootProbe)) await signal(rootPid, force, true)
         return finish(false)
     }
+    // Children of both have the same parent PID, so it stays unconfirmed whether those of the old root are gone.
+    if (isReplaced(initial)) return finish(false)
     const members = new Map<number, string | null>()
     const queue = [rootPid]
     while (queue.length) {

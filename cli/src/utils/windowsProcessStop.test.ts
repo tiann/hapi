@@ -283,6 +283,37 @@ describe('Windows asynchronous tree stop', () => {
         expect(kills).toEqual([])
     })
 
+    describe.each(['snapshot', 'fallback probe'])('with the start marker of the root, checked in the first %s', source => {
+        const stop = () => killProcessTreeByPid(100, true, undefined, undefined, undefined, 'gen-100')
+
+        beforeEach(() => {
+            if (source === 'snapshot') return
+            const implementation = execFileMock.getMockImplementation()!
+            execFileMock.mockImplementation((file, args, options, callback) => {
+                if (!String(args.at(-1)).includes('Get-CimInstance')) return implementation(file, args, options, callback)
+                queueMicrotask(() => callback(new Error('CIM failed'), '', ''))
+                return { kill: vi.fn() }
+            })
+        })
+
+        it('stops the root', async () => {
+            await stop()
+            expect(kills[0]).toEqual({ pid: 100, force: true, tree: true })
+        })
+
+        it('leaves a new process alone that got its PID', async () => {
+            rows = [row(0, 0, null), row(100, 0, 'new-root'), row(200, 100)]
+            await expect(stop()).resolves.toBe(false)
+            expect(kills).toEqual([])
+        })
+    })
+
+    it('still stops the children of a root that exited before the first snapshot', async () => {
+        rows = [row(0, 0, null), row(200, 100)]
+        await expect(killProcessTreeByPid(100, true, undefined, undefined, undefined, 'gen-100')).resolves.toBe(true)
+        expect(kills.map(k => k.pid)).toEqual([200])
+    })
+
     it('keeps the Runner event loop responsive while OS probes are pending', async () => {
         const callbacks: Array<() => void> = []
         execFileMock.mockImplementation((_file, _args, _options, callback) => {
