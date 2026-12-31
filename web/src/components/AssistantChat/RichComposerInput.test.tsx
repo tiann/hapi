@@ -1,6 +1,6 @@
 import { fireEvent, render, screen } from '@testing-library/react'
 import { flushSync } from 'react-dom'
-import { useRef, useState } from 'react'
+import { createRef, useRef, useState } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
     fitSingleLineFontSize,
@@ -331,13 +331,15 @@ describe('RichComposerInput controlled synchronization', () => {
     ])('adds text appended while composing on %j after the IME text', (base, composed, appended, expected) => {
         const onValueChange = vi.fn()
         const props = { onValueChange, onMirrorChange: () => {} }
-        const { rerender } = render(<RichComposerInput {...props} value={base} />)
+        const ref = createRef<RichComposerInputHandle>()
+        const { rerender } = render(<RichComposerInput ref={ref} {...props} value={base} />)
         const editor = screen.getByTestId('rich-composer-input')
 
         fireEvent.compositionStart(editor)
         editor.textContent = base + composed
         fireEvent.input(editor)
-        rerender(<RichComposerInput {...props} value={appended} />)
+        ref.current!.expectAppend(appended)
+        rerender(<RichComposerInput ref={ref} {...props} value={appended} />)
         expect(editor.textContent).toBe(base + composed)
 
         fireEvent.compositionEnd(editor)
@@ -351,8 +353,8 @@ describe('RichComposerInput controlled synchronization', () => {
         const editor = screen.getByTestId('rich-composer-input')
         fireEvent.compositionStart(editor)
         editor.textContent = 'typed你'
-        rerender(<RichComposerInput {...props} value="replacement" />)
-        expect(editor.textContent).toBe('replacement')
+        rerender(<RichComposerInput {...props} value="typed queued message" />)
+        expect(editor.textContent).toBe('typed queued message')
     })
 
     it('does not forward Enter while composition is active', () => {

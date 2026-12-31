@@ -45,6 +45,8 @@ export type RichComposerInputHandle = {
      * send so the agent prompt never gets chip-visible `@title` alone.
      */
     flushSerializedText: () => string
+    /** `next`, about to become the value, only appends to it, so it can wait for an open IME composition. */
+    expectAppend: (next: string) => void
     insertSessionMention: (
         mention: { id: string; title: string },
         prefixes?: string[]
@@ -706,6 +708,7 @@ export const RichComposerInput = forwardRef<RichComposerInputHandle, Props>(func
     // Text appended to `value` during an IME composition. Rebuilding the editor
     // then would discard the IME text, so it is added when the composition ends.
     const heldAppendRef = useRef('')
+    const expectedAppendRef = useRef<string | null>(null)
     const tooltipTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
     const hoveredChipRef = useRef<HTMLElement | null>(null)
     const [mentionTooltip, setMentionTooltip] = useState<MentionTooltipState | null>(null)
@@ -842,7 +845,9 @@ export const RichComposerInput = forwardRef<RichComposerInputHandle, Props>(func
 
     useLayoutEffect(() => {
         const last = lastEmittedRef.current
-        heldAppendRef.current = composingRef.current && last !== null && value.startsWith(last)
+        const isAppend = value === expectedAppendRef.current
+        expectedAppendRef.current = null
+        heldAppendRef.current = isAppend && composingRef.current && last !== null && value.startsWith(last)
             ? value.slice(last.length)
             : ''
         if (value === last || heldAppendRef.current) return
@@ -890,6 +895,7 @@ export const RichComposerInput = forwardRef<RichComposerInputHandle, Props>(func
         focus: () => {
             rootRef.current?.focus()
         },
+        expectAppend: (next) => { expectedAppendRef.current = next },
         flushSerializedText: () => {
             const root = rootRef.current
             if (!root) return value
