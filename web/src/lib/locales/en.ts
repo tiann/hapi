@@ -917,6 +917,8 @@ export default {
   'file.page.htmlOpenInNewWindow': 'Open in new window',
   'file.page.missingPath': 'No file path provided.',
   'file.page.binary': 'This looks like a binary file. It cannot be displayed.',
+  'media.unplayable': 'This media cannot be played or shown here. You can still download it.',
+  'media.unavailable': 'This file is no longer available.',
   'file.page.imagePreviewAlt': 'Image preview for {name}',
   'file.page.empty': 'File is empty.',
   'file.page.noChanges': 'No changes to display.',

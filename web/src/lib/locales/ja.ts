@@ -811,6 +811,8 @@ export default {
   'file.page.htmlOpenInNewWindow': '新しいウィンドウで開く',
   'file.page.missingPath': 'ファイルパスが指定されていません。',
   'file.page.binary': 'バイナリファイルのようです。表示できません。',
+  'media.unplayable': 'このメディアはここでは再生・表示できません。ダウンロードは可能です。',
+  'media.unavailable': 'このファイルは利用できなくなりました。',
   'file.page.imagePreviewAlt': '{name} の画像プレビュー',
   'file.page.empty': 'ファイルは空です。',
   'file.page.noChanges': '表示する変更はありません。',

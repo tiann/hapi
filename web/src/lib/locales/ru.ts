@@ -729,6 +729,8 @@ export default {
   'file.page.htmlOpenInNewWindow': 'Открыть в новом окне',
   'file.page.missingPath': 'Путь к файлу не указан.',
   'file.page.binary': 'Похоже, это бинарный файл. Его нельзя отобразить.',
+  'media.unplayable': 'Этот медиафайл нельзя воспроизвести или показать здесь, но его можно скачать.',
+  'media.unavailable': 'Этот файл больше недоступен.',
   'file.page.imagePreviewAlt': 'Предпросмотр изображения {name}',
   'file.page.empty': 'Файл пуст.',
   'file.page.noChanges': 'Нет изменений для отображения.',

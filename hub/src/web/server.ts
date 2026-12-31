@@ -34,6 +34,7 @@ import { createStorageRoutes } from './routes/storage'
 import { createUsageRoutes } from './routes/usage'
 import { createActivityRoutes } from './routes/activity'
 import { createGitRoutes } from './routes/git'
+import { createMediaStreamRoutes, createMediaUrlRoutes } from './routes/media'
 import { createCliRoutes } from './routes/cli'
 import { createCodexDesktopRoutes } from './routes/codexDesktop'
 import { createLocalSessionRoutes } from './routes/localSessions/createLocalSessionRoutes'
@@ -490,6 +491,8 @@ export function createWebApp(options: {
     }
     app.route('/api', createPasskeyLoginRoutes(passkeyDeps))
 
+    app.route('/api', createMediaStreamRoutes(options.jwtSecret, options.getSyncEngine))
+
     app.use('/api/*', createAuthMiddleware(options.jwtSecret))
     app.route('/api', createFeaturesRoutes())
     app.route('/api', createPasskeyManagementRoutes(passkeyDeps))
@@ -506,6 +509,7 @@ export function createWebApp(options: {
     app.route('/api', createUsageRoutes(options.store, options.getSyncEngine))
     app.route('/api', createActivityRoutes(options.store))
     app.route('/api', createGitRoutes(options.getSyncEngine))
+    app.route('/api', createMediaUrlRoutes(options.jwtSecret, options.getSyncEngine))
     // 中文注释：这里提供两类 Codex 辅助能力：扫描本地 transcript 以导入到 Hapi，以及按需重启 Codex Desktop 客户端。
     app.route('/api', createCodexDesktopRoutes({
         store: options.store,

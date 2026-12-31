@@ -916,6 +916,8 @@ export default {
   'file.page.htmlOpenInNewWindow': 'Відкрити в новому вікні',
   'file.page.missingPath': 'Не вказано шлях до файлу.',
   'file.page.binary': 'Це виглядає як двійковий файл. Його не можна відобразити.',
+  'media.unplayable': 'Цей медіафайл не можна відтворити або показати тут, але його можна завантажити.',
+  'media.unavailable': 'Цей файл більше недоступний.',
   'file.page.imagePreviewAlt': 'Попередній перегляд зображення для {name}',
   'file.page.empty': 'Файл порожній.',
   'file.page.noChanges': 'Немає змін для відображення.',

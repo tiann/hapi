@@ -1,15 +1,16 @@
 import { logger } from '@/ui/logger'
-import { readFile, realpath, stat, writeFile } from 'fs/promises'
+import { lstat, readFile, realpath, stat, writeFile } from 'fs/promises'
 import { createHash } from 'crypto'
 import { isAbsolute, relative, resolve, sep } from 'path'
 import { resolveThroughDanglingLinks } from '@/api/machinePathPolicy'
-import type { FileReadResponse, GeneratedImageResponse } from '@hapi/protocol/apiTypes'
+import type { FileReadResponse, GeneratedImageResponse, ReadFileRangeRequest } from '@hapi/protocol/apiTypes'
 import { RPC_METHODS } from '@hapi/protocol/rpcMethods'
 import type { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager'
 import { validatePath } from '../pathSecurity'
-import { getGeneratedImage, readBoundedRegularFile } from '../generatedImages'
+import { getGeneratedImage, readBoundedRegularFile, readFileRange } from '../generatedImages'
 import { classifyFileReadError, FileReadFailureError } from '../fileReadFailures'
 import { getErrorMessage, rpcError } from '../rpcResponses'
+import { isPathWithinUploadDir } from './uploads'
 
 interface ReadFileRequest {
     path: string
@@ -113,6 +114,30 @@ export function registerFileHandlers(rpcHandlerManager: RpcHandlerManager, worki
             return rpcError(getErrorMessage(error, 'Failed to read file'), {
                 reason: failure.reason,
                 ...(failure.size === undefined ? {} : { size: failure.size }),
+            })
+        }
+    })
+
+    // Uploaded files live outside the workspace, so this also accepts the session's upload directory.
+    rpcHandlerManager.registerHandler<ReadFileRangeRequest & { sessionId: string }, ReadFileResponse>(RPC_METHODS.ReadFileRange, async (data) => {
+        try {
+            let path = data.path
+            if (isPathWithinUploadDir(path, data.sessionId)) {
+                if ((await lstat(path)).isSymbolicLink()) {
+                    throw new FileReadFailureError('not-regular-file', 'Path is not a regular file')
+                }
+            } else {
+                const validation = validatePath(path, workingDirectory)
+                if (!validation.valid) {
+                    throw new FileReadFailureError('outside-workspace', validation.error ?? 'Invalid file path')
+                }
+                path = await resolveReadablePath(resolve(workingDirectory, path), workingDirectory)
+            }
+            return await readFileRange(path, data.offset, data.length)
+        } catch (error) {
+            logger.debug('Failed to read file range:', error)
+            return rpcError(getErrorMessage(error, 'Failed to read file'), {
+                reason: classifyFileReadError(error).reason,
             })
         }
     })

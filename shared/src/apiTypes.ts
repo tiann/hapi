@@ -1255,6 +1255,22 @@ export type FileReadResponse = {
     reason?: FileReadFailureReason
 }
 
+/** Largest piece of a file sent in one RPC reply while streaming media. */
+export const FILE_RANGE_MAX_BYTES = 1024 * 1024
+
+/** `size` in the reply is the size of the whole file; `content` may be shorter than `length`. */
+export type ReadFileRangeRequest = {
+    path: string
+    offset: number
+    length: number
+}
+
+export type WorkspaceReadFileRangeRequest = ReadFileRangeRequest & { cwd: string }
+
+export type MediaUrlResponse =
+    | { success: true; url: string; size: number }
+    | { success: false; error: string; reason?: FileReadFailureReason }
+
 export type GeneratedImageResponse = {
     success: boolean
     content?: string

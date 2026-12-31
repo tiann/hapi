@@ -1,7 +1,12 @@
+import { useState } from 'react'
+import { getPlayableMedia } from '@hapi/protocol'
 import type { AttachmentMetadata } from '@/types/api'
+import { useHappyChatContext } from '@/components/AssistantChat/context'
 import { FileIcon } from '@/components/FileIcon'
+import { ArrowRightIcon } from '@/components/icons'
 import { isImageMimeType } from '@/lib/fileAttachments'
 import { ImagePreview } from '@/components/ImagePreview'
+import { SessionMedia } from '@/components/SessionMedia'
 
 function formatFileSize(bytes: number): string {
     if (bytes < 1024) return `${bytes} B`
@@ -32,8 +37,11 @@ function ImageAttachment(props: { attachment: AttachmentMetadata }) {
 
 function FileAttachment(props: { attachment: AttachmentMetadata }) {
     const { attachment } = props
-    return (
-        <div className="flex items-center gap-2 rounded-lg bg-[var(--app-bg)] px-3 py-2">
+    const { api, sessionId } = useHappyChatContext()
+    const [open, setOpen] = useState(false)
+    const playable = Boolean(attachment.path && getPlayableMedia(attachment.path))
+    const content = (
+        <>
             <FileIcon fileName={attachment.filename} size={24} />
             <div className="min-w-0 flex-1">
                 <div className="truncate text-base font-medium text-[var(--app-fg)]">
@@ -43,6 +51,20 @@ function FileAttachment(props: { attachment: AttachmentMetadata }) {
                     {formatFileSize(attachment.size)}
                 </div>
             </div>
+        </>
+    )
+    const className = 'flex w-full items-center gap-2 rounded-lg bg-[var(--app-bg)] px-3 py-2 text-left'
+    if (!playable) return <div className={className}>{content}</div>
+    return (
+        <div className="flex flex-col gap-2">
+            {/* Nothing is downloaded until the user opens the file. */}
+            <button type="button" className={className} aria-expanded={open} onClick={() => setOpen(!open)}>
+                {content}
+                <ArrowRightIcon className={`h-4 w-4 shrink-0 text-[var(--app-hint)] transition-transform ${open ? 'rotate-90' : ''}`} />
+            </button>
+            {open ? (
+                <SessionMedia api={api} sessionId={sessionId} path={attachment.path} fileName={attachment.filename} autoPlay />
+            ) : null}
         </div>
     )
 }
