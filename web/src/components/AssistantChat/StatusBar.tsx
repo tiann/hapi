@@ -3,6 +3,7 @@ import {
     getCopilotAgentModeLabel,
     getPermissionModeLabel,
     getPermissionModeTone,
+    getLaunchablePermissionModesForFlavor,
     isPermissionModeAllowedForFlavor
 } from '@hapi/protocol'
 import type { PermissionModeTone } from '@hapi/protocol'
@@ -364,7 +365,10 @@ export function StatusBar(props: {
     // still surface the bottom-right mode chip. Other flavors keep Codex-style
     // "hide default" parity.
     const displayPermissionMode = permissionMode
-        && isPermissionModeAllowedForFlavor(permissionMode, props.agentFlavor)
+        && (props.active
+            ? isPermissionModeAllowedForFlavor(permissionMode, props.agentFlavor)
+            // A resume starts with a launchable mode, so a session-only one is already off.
+            : getLaunchablePermissionModesForFlavor(props.agentFlavor).includes(permissionMode))
         && (permissionMode !== 'default' || props.agentFlavor === 'copilot')
         ? permissionMode
         : null

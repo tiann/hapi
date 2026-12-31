@@ -67,7 +67,7 @@ class CatalogTest {
             PermissionModes.forFlavor("opencode").map { it.wireId }
         )
         assertEquals(
-            listOf("request-review", "acceptEdits", "plan", "always-proceed"),
+            listOf("request-review", "acceptEdits", "auto", "plan", "always-proceed"),
             PermissionModes.forFlavor("agy").map { it.wireId }
         )
         assertEquals(
@@ -86,6 +86,20 @@ class CatalogTest {
         assertTrue(PermissionModes.isAllowedForFlavor(PermissionMode.Plan, "claude"))
         assertFalse(PermissionModes.isAllowedForFlavor(PermissionMode.AcceptEdits, "codex"))
         assertFalse(PermissionModes.isAllowedForFlavor(PermissionMode.Yolo, "pi"))
+    }
+
+    @Test
+    fun `agy auto is gated on the session-advertised modes in the chat sheet`() {
+        assertFalse(PermissionModes.isAllowedForSession(PermissionMode.Auto, "agy", null))
+        assertFalse(PermissionModes.isAllowedForSession(PermissionMode.Auto, "agy", listOf("default", "plan")))
+        assertTrue(PermissionModes.isAllowedForSession(PermissionMode.Auto, "agy", listOf("default", "auto")))
+        assertTrue(PermissionModes.isAllowedForSession(PermissionMode.Plan, "agy", null))
+        assertTrue(PermissionModes.isAllowedForSession(PermissionMode.Auto, "claude", null))
+        assertEquals(
+            listOf("request-review", "acceptEdits", "plan", "always-proceed"),
+            PermissionModes.forSession("agy", null).map { it.wireId },
+        )
+        assertTrue(PermissionModes.forSession("agy", listOf("auto")).contains(PermissionMode.Auto))
     }
 
     @Test

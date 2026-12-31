@@ -51,6 +51,7 @@ class ReplayTransport {
     onNotification(handler: (method: string, params: unknown) => void): void {
         this.notify = handler;
     }
+    onExit(): void {}
     onStderrError(): void {}
     registerRequestHandler(): void {}
     isAlive(): boolean {
