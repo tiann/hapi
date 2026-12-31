@@ -1029,6 +1029,24 @@ it('keeps the active round measurable when only the hub reconnects', async () =>
         await vi.waitFor(() => expect(f.native.responses).toHaveLength(2));
     });
 
+    it('does not count a YOLO selection that the owning app replaced before it completed', async () => {
+        const f = await fixture({ attached: true });
+        await f.root.activate();
+        vi.spyOn(f.root.client, 'request').mockImplementationOnce(async () => {
+            for (const type of ['dangerFullAccess', 'readOnly', 'dangerFullAccess']) {
+                f.native.notify('thread/settings/updated', { threadId: 'thread', threadSettings:
+                    { model: 'mock', approvalPolicy: 'on-request', approvalsReviewer: 'user', sandboxPolicy: { type } } });
+            }
+            await f.drain();
+            return {};
+        });
+        await f.root.applySettings({ permissionMode: 'yolo' });
+        f.native.serverRequest({ id: 1, method: 'item/commandExecution/requestApproval',
+            params: { threadId: 'thread', turnId: 'turn', itemId: 'command-1', command: 'rm -rf build' } });
+        await vi.waitFor(() => expect(Object.values(f.state().requests ?? {})).toHaveLength(1));
+        expect(f.native.responses).toHaveLength(0);
+    });
+
     it('does not count a YOLO selection that was reported as failed', async () => {
         const f = await fixture({ attached: true });
         await f.root.activate();

@@ -681,9 +681,14 @@ export class SharedCodexRoot {
             } } } : {})
         };
         let changed!: () => void;
+        let confirmed = false, replaced = false;
         let timer: ReturnType<typeof setTimeout> | undefined;
         const accepted = new Promise<void>((resolve, reject) => {
-            changed = () => { if (this.settingsRevision > revision && settingsMatch(this.settingsNative, params)) resolve(); };
+            changed = () => {
+                if (this.settingsRevision <= revision) return;
+                if (settingsMatch(this.settingsNative, params)) { confirmed = true; resolve(); }
+                else if (confirmed) replaced = true;
+            };
             this.settingsListeners.add(changed);
             timer = setTimeout(() => reject(new Error('Native settings update is not confirmed; reconnect before retrying')), 15_000);
         });
@@ -693,7 +698,7 @@ export class SharedCodexRoot {
             // The RPC only acknowledges queueing the settings operation. The
             // native notification, not our submitted candidate, establishes state.
             await accepted; this.alive();
-            if (config.permissionMode === 'yolo' && this.hasYoloSettings()) this.yoloChosenHere = true;
+            if (config.permissionMode === 'yolo' && !replaced) this.yoloChosenHere = true;
             return { applied: this.settings };
         } finally { clearTimeout(timer); this.settingsListeners.delete(changed); }
     }
