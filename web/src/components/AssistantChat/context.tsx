@@ -40,11 +40,63 @@ export type HappyChatContextValue = {
     isLoadingMoreMessages: boolean
     onNestedScrollFollowChange?: (followLatest: boolean) => void
     loadOlderMessagesPreservingScroll: () => Promise<OlderHistoryLoadResult>
+    /** Session-scoped manual open/close memory for tool groups. */
+    toolGroupOpen?: ToolGroupOpenStore
 }
 
 const HappyChatContext = createContext<HappyChatContextValue | null>(null)
 
 const NO_CONTINUED_PLAN_IDS: ReadonlySet<string> = new Set()
+
+/** How many hand-toggled tool groups one session keeps a manual state for. */
+const MAX_TOOL_GROUP_CHOICES = 64
+
+type ToolGroupChoice = {
+    readonly open: boolean
+    readonly toolIds: ReadonlySet<string>
+}
+
+/**
+ * Manual open/close choices for tool groups. Paging can remount a card or trim
+ * its run from either end, so a choice is found by any tool it still holds.
+ */
+export type ToolGroupOpenStore = {
+    /** Manual state of the group holding any of `toolIds`, or null when untouched. */
+    getOpen: (toolIds: readonly string[]) => boolean | null
+    /** Remember a manual open/close for the group holding these tools. */
+    setOpen: (toolIds: readonly string[], open: boolean) => void
+}
+
+export function createToolGroupOpenStore(): ToolGroupOpenStore {
+    const choices = new Map<string, ToolGroupChoice>()
+    const findChoice = (toolIds: readonly string[]): string | null => {
+        for (const [key, choice] of choices) {
+            for (const toolId of toolIds) {
+                if (choice.toolIds.has(toolId)) return key
+            }
+        }
+        return null
+    }
+    return {
+        getOpen(toolIds) {
+            const key = findChoice(toolIds)
+            return key === null ? null : choices.get(key)?.open ?? null
+        },
+        setOpen(toolIds, open) {
+            const key = findChoice(toolIds)
+            const nextToolIds = new Set(toolIds)
+            if (key !== null) {
+                choices.set(key, { open, toolIds: nextToolIds })
+                return
+            }
+            if (choices.size >= MAX_TOOL_GROUP_CHOICES) {
+                const oldest = choices.keys().next().value
+                if (oldest !== undefined) choices.delete(oldest)
+            }
+            choices.set(toolIds[0] ?? '', { open, toolIds: nextToolIds })
+        }
+    }
+}
 
 function equalContextValues(a: HappyChatContextValue, b: HappyChatContextValue): boolean {
     const keys = Object.keys(a) as (keyof HappyChatContextValue)[]
@@ -67,6 +119,15 @@ export function HappyChatProvider(props: {
     const ids = continued.sessionId === props.value.sessionId ? continued.ids : NO_CONTINUED_PLAN_IDS
     const latestValueRef = useRef(props.value)
     latestValueRef.current = props.value
+    // Choices belong to the session they were made in.
+    const toolGroupOpenRef = useRef<{ sessionId: string; store: ToolGroupOpenStore } | null>(null)
+    const toolGroupOpen = useMemo(() => {
+        const current = toolGroupOpenRef.current
+        if (current && current.sessionId === props.value.sessionId) return current.store
+        const store = createToolGroupOpenStore()
+        toolGroupOpenRef.current = { sessionId: props.value.sessionId, store }
+        return store
+    }, [props.value.sessionId])
 
     const onContinuePlan = useCallback((planId: string) => {
         const latest = latestValueRef.current
@@ -80,6 +141,7 @@ export function HappyChatProvider(props: {
         ...latestValueRef.current,
         continuedPlanIds: ids,
         onContinuePlan: latestValueRef.current.onContinuePlan ? onContinuePlan : undefined,
+        toolGroupOpen
     }
     // Rows subscribe to this context. A fresh object on every chat re-render
     // would re-render all of them even when only one block changed.

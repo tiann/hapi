@@ -9,6 +9,12 @@ const {
     changedLines, readDiff, renderReview, publishReview, markReviewError,
 } = require('./pr-review.cjs');
 
+// Git exports these to hooks and `git rebase --exec` children. Left in place,
+// `git` in a temporary fixture directory would act on the caller's repository.
+for (const name of execFileSync('git', ['rev-parse', '--local-env-vars'], { encoding: 'utf8' }).trim().split('\n')) {
+    delete process.env[name];
+}
+
 const HEAD = 'a'.repeat(40);
 const BASE = 'b'.repeat(40);
 const DIFF = `diff --git a/web/src/lib/sessionListSearch.ts b/web/src/lib/sessionListSearch.ts
@@ -398,7 +404,8 @@ test('prompt JSON examples satisfy the publisher contract', () => {
     validateResult(JSON.stringify(examples[0]));
 });
 
-test('reads the fixed head against its merge base, including spaces, Unicode, renames and deletions', t => {
+const FIXTURE_TEST = 'reads the fixed head against its merge base, including spaces, Unicode, renames and deletions';
+test(FIXTURE_TEST, t => {
     const temporary = fs.mkdtempSync(path.join(os.tmpdir(), 'hapi-review-diff-test-'));
     t.after(() => fs.rmSync(temporary, { recursive: true, force: true }));
     const git = (...args) => execFileSync('git', args, { cwd: temporary, encoding: 'utf8' });
@@ -431,6 +438,29 @@ test('reads the fixed head against its merge base, including spaces, Unicode, re
     }
     assert.deepEqual(files.get('deleted.ts'), { LEFT: [[1, 5]], RIGHT: [] });
     assert.equal(files.has('base-only.ts'), false);
+});
+
+test('keeps the git fixture out of a repository named by an inherited GIT_DIR', t => {
+    const temporary = fs.mkdtempSync(path.join(os.tmpdir(), 'hapi-review-git-env-test-'));
+    t.after(() => fs.rmSync(temporary, { recursive: true, force: true }));
+    const outer = path.join(temporary, 'outer');
+    fs.mkdirSync(outer);
+    // The outer repository must not depend on the cleanup under test. The test
+    // runner marks its children, and a nested run would skip its tests.
+    const env = Object.fromEntries(Object.entries(process.env)
+        .filter(([key]) => !key.startsWith('GIT_') && key !== 'NODE_TEST_CONTEXT'));
+    const git = (...args) => execFileSync('git', args, { cwd: outer, env, encoding: 'utf8' });
+    const state = () => ({ config: git('config', '--local', '--list'), refs: git('for-each-ref') });
+    git('init', '--quiet');
+    git('-c', 'user.name=Review test', '-c', 'user.email=review@example.invalid', '-c', 'commit.gpgSign=false',
+        'commit', '--quiet', '--allow-empty', '-m', 'Outer');
+    git('worktree', 'add', '--quiet', '-b', 'linked', path.join(temporary, 'linked'));
+    const before = state();
+    const output = execFileSync(process.execPath, ['--test-reporter=tap', `--test-name-pattern=^${FIXTURE_TEST}$`, __filename], {
+        env: { ...env, GIT_DIR: path.join(outer, '.git/worktrees/linked') }, encoding: 'utf8',
+    });
+    assert.match(output, /^# pass 1$/m);
+    assert.deepEqual(state(), before);
 });
 
 const label = key => VERDICT_LABELS[key].name;

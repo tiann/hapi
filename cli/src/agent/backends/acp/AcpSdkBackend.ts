@@ -64,6 +64,10 @@ export type AcpSessionModelsMetadata = {
     currentModelId: string | null;
 };
 
+export type AcpSessionModesMetadata = {
+    availableModes: string[];
+};
+
 export type AcpSessionInfoUpdate = {
     sessionId: string | null;
     title: string | null;
@@ -166,6 +170,7 @@ export class AcpSdkBackend implements AgentBackend {
     private formElicitationHandler: ((request: FormElicitationRequest) => Promise<FormElicitationResponse>) | null = null;
     private readonly pendingElicitations = new Set<PendingElicitation>();
     private readonly sessionModelsMetadata = new Map<string, AcpSessionModelsMetadata>();
+    private readonly sessionModesMetadata = new Map<string, AcpSessionModesMetadata>();
     private readonly sessionConfigOptions = new Map<string, AcpConfigOptionDescriptor[]>();
     private readonly sessionInfoRefreshTimers = new Map<string, ReturnType<typeof setTimeout>>();
     private readonly initialAvailableCommands = new Map<string, AcpAvailableCommand>();
@@ -500,12 +505,13 @@ export class AcpSdkBackend implements AgentBackend {
         else this.extensionHandlers.delete(method);
     }
 
-    async setMode(sessionId: string, modeId: string): Promise<void> {
+    /** `afterAnswer`: the agent has answered every prompt, so do not wait for its late output. */
+    async setMode(sessionId: string, modeId: string, options?: { afterAnswer?: boolean }): Promise<void> {
         if (!this.transport) {
             throw new Error('ACP transport not initialized');
         }
 
-        await this.waitForResponseComplete();
+        if (!options?.afterAnswer) await this.waitForResponseComplete();
 
         if (this.setModeSupported !== false) {
             try {
@@ -771,6 +777,14 @@ export class AcpSdkBackend implements AgentBackend {
      */
     getSessionModelsMetadata(sessionId: string): AcpSessionModelsMetadata | undefined {
         return this.sessionModelsMetadata.get(sessionId);
+    }
+
+    /**
+     * Returns the per-session ACP mode metadata captured from session/new,
+     * session/load, or session/resume (`modes.availableModes`).
+     */
+    getSessionModesMetadata(sessionId: string): AcpSessionModesMetadata | undefined {
+        return this.sessionModesMetadata.get(sessionId);
     }
 
     getThoughtLevelConfigOption(sessionId: string): AcpConfigOptionDescriptor | undefined {
@@ -1435,6 +1449,7 @@ export class AcpSdkBackend implements AgentBackend {
         this.foregroundPromptRequests = 0;
         this.isProcessingMessage = false;
         this.sessionModelsMetadata.clear();
+        this.sessionModesMetadata.clear();
         this.initialAvailableCommands.clear();
         this.sessionAvailableCommands.clear();
         this.autoPermissionModeEnabled = null;
@@ -2109,8 +2124,27 @@ export class AcpSdkBackend implements AgentBackend {
 
     private captureSessionMetadata(sessionId: string, response: unknown): void {
         this.captureSessionModelsMetadata(sessionId, response);
+        this.captureSessionModesMetadata(sessionId, response);
         this.captureSessionConfigOptions(sessionId, response);
         this.captureAvailableCommands(sessionId, response);
+    }
+
+    private captureSessionModesMetadata(sessionId: string, response: unknown): void {
+        if (!isObject(response)) return;
+
+        // Only the spec shape (`NewSessionResponse.modes.availableModes`) is
+        // captured; agy publishes the ids for the session-availability gate.
+        const nested = isObject(response.modes) ? response.modes : null;
+        const rawModes = nested && Array.isArray(nested.availableModes)
+            ? nested.availableModes
+            : null;
+        if (rawModes === null) return;
+
+        const availableModes = [...new Set(rawModes
+            .filter((entry): entry is Record<string, unknown> => isObject(entry))
+            .map((entry) => asString(entry.id)?.trim() ?? '')
+            .filter((id) => id.length > 0))];
+        this.sessionModesMetadata.set(sessionId, { availableModes });
     }
 
     private captureAvailableCommands(sessionId: string | null, source: unknown): void {

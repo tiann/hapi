@@ -125,6 +125,26 @@ describe('ToolGroupCard', () => {
         expect(view.container.innerHTML).toContain('bg-[var(--app-tool-group-bg)]')
     })
 
+    it('keeps its source marker when an older page joins more tools at its start', () => {
+        const markerOf = (block: ToolGroupBlock) => renderCard(block).container
+            .querySelector('[data-hapi-source-message-id]')?.getAttribute('data-hapi-source-message-id')
+        const group = makeGroup()
+
+        expect(markerOf(group)).toBe('tool-group:read-1')
+        cleanup()
+        expect(markerOf(makeGroup({ tools: [makeToolBlock('read-0', 'Read'), ...group.tools] }))).toBe('tool-group:read-1')
+    })
+
+    it('gives each row of an expanded group its own tool-call anchor', () => {
+        const group = makeGroup({ defaultOpen: true })
+
+        const view = renderCard(group)
+
+        const markers = [...view.container.querySelectorAll('[data-hapi-source-message-id]')]
+            .map((element) => element.getAttribute('data-hapi-source-message-id'))
+        expect(markers).toEqual(['tool-group:read-1', 'tool-call:read-1', 'tool-call:bash-1'])
+    })
+
     it('derives completed group wall-clock timing from the earliest start and latest finish', () => {
         const first = makeToolBlock('read-1', 'Read')
         first.tool.startedAt = 1_000
@@ -541,5 +561,162 @@ describe('ToolGroupCard', () => {
         await waitFor(() => {
             expect(screen.getByText('Earlier tool activity is unavailable.')).toBeInTheDocument()
         })
+    })
+})
+
+function GroupCardHarness(props: {
+    divKey: string
+    block: ToolGroupBlock
+    sessionId: string
+    loadOlder?: () => Promise<OlderHistoryLoadResult>
+}) {
+    return (
+        <I18nProvider>
+            <HappyChatProvider value={{
+                api: {} as never,
+                sessionId: props.sessionId,
+                metadata: null,
+                terminalToolDisplayMode: 'detailed',
+                showSessionSummaryInChat: false,
+                disabled: false,
+                onRefresh: vi.fn(),
+                hasMoreMessages: props.loadOlder !== undefined,
+                isSyncingTail: false,
+                isLoadingMoreMessages: false,
+                loadOlderMessagesPreservingScroll: props.loadOlder ?? (async () => 'terminal-stop' as const)
+            }}>
+                <div key={props.divKey}>
+                    <ToolGroupCard block={props.block} metadata={null} />
+                </div>
+            </HappyChatProvider>
+        </I18nProvider>
+    )
+}
+
+function groupToggleOf(view: ReturnType<typeof render>): HTMLButtonElement {
+    return view.container.querySelector<HTMLButtonElement>('[data-testid="tool-group-card-header"] button')!
+}
+
+describe('manual tool group open memory', () => {
+    afterEach(() => {
+        cleanup()
+    })
+
+    it('keeps a hand-opened group open when a page renames its reply and the card remounts', () => {
+        const view = render(<GroupCardHarness divKey="reply-a" block={makeGroup()} sessionId="session-1" />)
+        expect(groupToggleOf(view).getAttribute('aria-expanded')).toBe('false')
+
+        fireEvent.click(groupToggleOf(view))
+        expect(groupToggleOf(view).getAttribute('aria-expanded')).toBe('true')
+
+        view.rerender(<GroupCardHarness divKey="reply-b" block={makeGroup()} sessionId="session-1" />)
+        expect(groupToggleOf(view).getAttribute('aria-expanded')).toBe('true')
+    })
+
+    it('keeps a hand-opened group open when its first tools are trimmed', () => {
+        const group = makeGroup()
+        const view = render(<GroupCardHarness divKey="reply" block={group} sessionId="session-1" />)
+        fireEvent.click(groupToggleOf(view))
+        expect(groupToggleOf(view).getAttribute('aria-expanded')).toBe('true')
+
+        view.rerender(<GroupCardHarness
+            divKey="reply"
+            block={makeGroup({ id: 'tool-group:bash-1', tools: [group.tools[1]!] })}
+            sessionId="session-1"
+        />)
+
+        expect(groupToggleOf(view).getAttribute('aria-expanded')).toBe('true')
+    })
+
+    it('keeps a hand-opened group open when the head of its tools is trimmed', () => {
+        const group = makeGroup()
+        const view = render(<GroupCardHarness divKey="reply" block={group} sessionId="session-1" />)
+        fireEvent.click(groupToggleOf(view))
+        expect(groupToggleOf(view).getAttribute('aria-expanded')).toBe('true')
+
+        view.rerender(<GroupCardHarness divKey="reply" block={makeGroup({ tools: [group.tools[1]!] })} sessionId="session-1" />)
+        expect(groupToggleOf(view).getAttribute('aria-expanded')).toBe('true')
+    })
+
+    it.each([
+        ['remounts it', 'reply-renamed'],
+        ['leaves it in place', 'reply']
+    ])('does not load back what a page trimmed from a hand-opened group when the page %s', (_, divKey) => {
+        const loadOlder = vi.fn(async () => 'terminal-stop' as const)
+        const group = makeGroup()
+        const view = render(<GroupCardHarness divKey="reply" block={group} sessionId="session-1" loadOlder={loadOlder} />)
+        fireEvent.click(groupToggleOf(view))
+
+        // The group now starts at the window's oldest edge, short of its first tool.
+        view.rerender(<GroupCardHarness
+            divKey={divKey}
+            block={makeGroup({ tools: [group.tools[1]!], needsOlderHistory: true, historyState: 'needs-older-history' })}
+            sessionId="session-1"
+            loadOlder={loadOlder}
+        />)
+        expect(groupToggleOf(view).getAttribute('aria-expanded')).toBe('true')
+        expect(loadOlder).not.toHaveBeenCalled()
+
+        fireEvent.click(groupToggleOf(view))
+        fireEvent.click(groupToggleOf(view))
+        expect(loadOlder).toHaveBeenCalledTimes(1)
+    })
+
+    it.each([
+        ['remounts it', 'reply-renamed'],
+        ['leaves it in place', 'reply']
+    ])('does not load back what a page trimmed from a default-open group when the page %s', (_, divKey) => {
+        const loadOlder = vi.fn(async () => 'terminal-stop' as const)
+        const group = makeGroup({ defaultOpen: true })
+        const view = render(<GroupCardHarness divKey="reply" block={group} sessionId="session-1" loadOlder={loadOlder} />)
+
+        view.rerender(<GroupCardHarness
+            divKey={divKey}
+            block={makeGroup({
+                defaultOpen: true,
+                tools: [group.tools[1]!],
+                needsOlderHistory: true,
+                historyState: 'needs-older-history'
+            })}
+            sessionId="session-1"
+            loadOlder={loadOlder}
+        />)
+        expect(groupToggleOf(view).getAttribute('aria-expanded')).toBe('true')
+        expect(loadOlder).not.toHaveBeenCalled()
+
+        fireEvent.click(groupToggleOf(view))
+        fireEvent.click(groupToggleOf(view))
+        expect(loadOlder).toHaveBeenCalledTimes(1)
+    })
+
+    it('keeps a hand-closed group closed when a page grows it', () => {
+        const view = render(<GroupCardHarness divKey="reply" block={makeGroup({ defaultOpen: true })} sessionId="session-1" />)
+        expect(groupToggleOf(view).getAttribute('aria-expanded')).toBe('true')
+
+        fireEvent.click(groupToggleOf(view))
+        expect(groupToggleOf(view).getAttribute('aria-expanded')).toBe('false')
+
+        view.rerender(<GroupCardHarness divKey="reply-renamed" block={makeGroup({ defaultOpen: true })} sessionId="session-1" />)
+        expect(groupToggleOf(view).getAttribute('aria-expanded')).toBe('false')
+    })
+
+    it('keeps an untouched group following the fresh defaultOpen', () => {
+        const view = render(<GroupCardHarness divKey="reply" block={makeGroup({ defaultOpen: false })} sessionId="session-1" />)
+        expect(groupToggleOf(view).getAttribute('aria-expanded')).toBe('false')
+
+        view.rerender(<GroupCardHarness divKey="reply" block={makeGroup({ defaultOpen: true })} sessionId="session-1" />)
+        expect(groupToggleOf(view).getAttribute('aria-expanded')).toBe('true')
+    })
+
+    it('keeps a manual choice out of the next session', () => {
+        const view = render(<GroupCardHarness divKey="reply" block={makeGroup()} sessionId="session-1" />)
+        fireEvent.click(groupToggleOf(view))
+        expect(groupToggleOf(view).getAttribute('aria-expanded')).toBe('true')
+
+        view.rerender(<GroupCardHarness divKey="reply" block={makeGroup()} sessionId="session-2" />)
+        expect(groupToggleOf(view).getAttribute('aria-expanded')).toBe('false')
+
+        view.rerender(<GroupCardHarness divKey="reply" block={makeGroup()} sessionId="session-1" />)
+        expect(groupToggleOf(view).getAttribute('aria-expanded')).toBe('false')
     })
 })
