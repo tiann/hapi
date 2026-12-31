@@ -88,6 +88,8 @@ function createSession(clientOverrides: Record<string, unknown> = {}) {
         onCancelQueuedMessage: vi.fn(),
         emitMessagesConsumed: vi.fn(),
         emitSessionReady: vi.fn(),
+        flushMetadata: vi.fn(async () => true),
+        getMetadata: vi.fn(() => null),
         sendSessionEvent: vi.fn(),
         updateMetadata: vi.fn(),
         keepAlive: vi.fn(),
@@ -106,6 +108,16 @@ function createSession(clientOverrides: Record<string, unknown> = {}) {
         startedBy: 'runner',
     });
     return { session, queue, client, sent };
+}
+
+function storedMetadata(client: { updateMetadata: ReturnType<typeof vi.fn> }): object {
+    return client.updateMetadata.mock.calls.reduce((metadata, [update]) => (update as (m: object) => object)(metadata), {} as object);
+}
+
+/** The metadata state after each individual `updateMetadata` write. */
+function metadataWrites(client: { updateMetadata: ReturnType<typeof vi.fn> }): object[] {
+    let current: object = {};
+    return client.updateMetadata.mock.calls.map(([update]) => (current = (update as (m: object) => object)(current)));
 }
 
 const FULL_TURN = [
@@ -304,6 +316,80 @@ describe('AgyHeadlessDriver', () => {
         expect(session.sessionId).toBe('conv-1');
         expect(client.emitSessionReady).toHaveBeenCalled();
         expect(sent.length).toBeGreaterThan(0);
+        // The replacement lacks the earlier messages, so a later `agy acp`
+        // launch must not offer to fork them.
+        expect(storedMetadata(client)).toMatchObject({ agySessionId: 'conv-1', conversationHistoryDiverged: true });
+    });
+
+    it('marks a replaced conversation diverged in the same write as its new id', async () => {
+        const { session, queue, client } = createSession();
+        session.sessionId = 'stale-seed';
+        const driver = new AgyHeadlessDriver({
+            session,
+            spawnAgy: () => fakeAgyProcess(FULL_TURN),
+        });
+
+        queue.push('hello', { permissionMode: 'request-review' }, 'local-1');
+        const launchPromise = driver.launch();
+        await new Promise((r) => setTimeout(r, 500));
+        queue.close();
+        session.stopKeepAlive();
+        await launchPromise;
+
+        // The write that publishes the replacement id must already carry the
+        // divergence flag and the cleared fork points: a crash between the id
+        // write and a separate diverged write would resume the replacement
+        // with the old points on the next start.
+        const idWrite = metadataWrites(client)
+            .find((m) => (m as { agySessionId?: string }).agySessionId === 'conv-1') as Record<string, unknown> | undefined;
+        expect(idWrite).toMatchObject({ conversationHistoryDiverged: true });
+        expect(idWrite?.conversationHistoryPoints).toBeUndefined();
+        expect(idWrite?.conversationHistoryIndexes).toBeUndefined();
+    });
+
+    it('reports a replaced conversation ready only after the hub confirms the new id', async () => {
+        const { session, queue, client } = createSession({
+            flushMetadata: () => new Promise<boolean>(() => {}),
+        });
+        session.sessionId = 'stale-seed';
+        const driver = new AgyHeadlessDriver({
+            session,
+            spawnAgy: () => fakeAgyProcess(FULL_TURN),
+        });
+
+        queue.push('hello', { permissionMode: 'request-review' }, 'local-1');
+        const launchPromise = driver.launch();
+        await new Promise((r) => setTimeout(r, 500));
+        queue.close();
+        session.stopKeepAlive();
+        await launchPromise;
+
+        // The hub accepts a fork child once it is ready; it must not accept one
+        // while the session is still bound to the forked conversation.
+        expect(session.sessionId).toBe('conv-1');
+        expect(client.emitSessionReady).not.toHaveBeenCalled();
+    });
+
+    it('reports the first conversation ready without waiting for a metadata ack', async () => {
+        const { session, queue, client } = createSession({
+            flushMetadata: vi.fn(() => new Promise<boolean>(() => {})),
+        });
+        const driver = new AgyHeadlessDriver({
+            session,
+            spawnAgy: () => fakeAgyProcess(FULL_TURN),
+        });
+
+        queue.push('hello', { permissionMode: 'request-review' }, 'local-1');
+        const launchPromise = driver.launch();
+        await new Promise((r) => setTimeout(r, 500));
+        queue.close();
+        session.stopKeepAlive();
+        await launchPromise;
+
+        // A first adoption replaces nothing, so readiness needs no ack wait.
+        expect(session.sessionId).toBe('conv-1');
+        expect(client.emitSessionReady).toHaveBeenCalled();
+        expect(client.flushMetadata).not.toHaveBeenCalled();
     });
 
     it('handles NDJSON lines split across stdout chunks', async () => {

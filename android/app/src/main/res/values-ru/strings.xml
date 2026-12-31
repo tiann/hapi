@@ -425,6 +425,7 @@
 
     <!-- Conversation history: fork / rewind message actions (web message.fork.*) -->
     <string name="chat_history_fork">Форк</string>
+    <string name="chat_history_fork_before">Форк до этого сообщения</string>
     <string name="chat_history_fork_confirm_title">Форк диалога</string>
     <string name="chat_history_fork_confirm_description">Создать новую сессию с этого места?\nТекущая сессия не будет изменена.</string>
     <string name="chat_history_fork_pending">Создание форка…</string>

@@ -31,6 +31,8 @@ export default {
   'branch.source': 'この会話（表示テキスト）から分岐',
   'branch.uncertain': '起動結果が不明です。別のブランチを作成する前に、このセッションとキューに入っている指示を確認してください。',
   'message.fork': 'フォーク',
+  'message.forkBefore': 'このメッセージの前でフォーク',
+  'message.forkBefore.short': '前から',
   'message.rewind': '巻き戻し',
   'message.fork.confirmTitle': '会話をフォーク',
   'message.fork.confirmDescription': 'この時点から新しいセッションを作成しますか？現在のセッションは変更されません。',

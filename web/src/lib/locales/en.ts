@@ -31,6 +31,8 @@ export default {
   "branch.source": "Branched from this conversation (visible text)",
   "branch.uncertain": "Launch outcome is uncertain. Inspect this session and its queued instruction before creating another branch.",
   'message.fork': 'Fork',
+  'message.forkBefore': 'Fork before this message',
+  'message.forkBefore.short': 'Before',
   'message.rewind': 'Rewind',
   'message.fork.confirmTitle': 'Fork conversation',
   'message.fork.confirmDescription': 'Create a new session from this point? The current session will not be changed.',

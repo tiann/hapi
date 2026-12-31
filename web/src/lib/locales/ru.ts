@@ -12,6 +12,8 @@ export default {
   'message.copied': 'Скопировано',
   'message.info': 'Сведения о сообщении',
   'message.fork': 'Форк',
+  'message.forkBefore': 'Форк до этого сообщения',
+  'message.forkBefore.short': 'До',
   'message.rewind': 'Откат',
   'message.fork.confirmTitle': 'Форк диалога',
   'message.fork.confirmDescription': 'Создать новую сессию с этого места?\nТекущая сессия не будет изменена.',

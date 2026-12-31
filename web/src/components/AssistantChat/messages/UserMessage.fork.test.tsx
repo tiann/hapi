@@ -1,6 +1,6 @@
 import type { PropsWithChildren } from 'react'
 import { useMemo, useRef } from 'react'
-import { render, screen, within } from '@testing-library/react'
+import { fireEvent, render, screen, within } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 import {
     AssistantRuntimeProvider,
@@ -102,12 +102,17 @@ function ThreadMessages() {
 function Harness({
     boundaryProbe,
     metadataOverrides,
+    unansweredLast = false,
+    onForkConversation = async () => {},
 }: {
     boundaryProbe: { id: string | null }
     metadataOverrides?: Record<string, unknown>
+    /** The last prompt was stopped before the agent replied. */
+    unansweredLast?: boolean
+    onForkConversation?: (messageLocalId?: string) => Promise<void>
 }) {
     const blocksByIdRef = useRef<Map<string, ChatBlock>>(new Map())
-    const messages = useMemo(() => buildMessages(), [])
+    const messages = useMemo(() => unansweredLast ? buildMessages().slice(0, -1) : buildMessages(), [unansweredLast])
     const metadata = useMemo(() => ({ ...fakeMetadata, ...metadataOverrides }), [metadataOverrides])
     const session = useMemo(() => ({ ...fakeSession, metadata }) as unknown as Session, [metadata])
     const reduced = useMemo(() => reduceChatBlocks(messages, null, {}), [messages])
@@ -147,7 +152,7 @@ function Harness({
                     disabled: false,
                     onRefresh: () => {},
                     onBranchConversation,
-                    onForkConversation: async () => {},
+                    onForkConversation,
                     onRewindConversation: async () => {},
                     isLatestCompletedBoundary: (id: string) => id === boundaryId,
                     onShareTurn: () => {},
@@ -200,6 +205,33 @@ describe('UserMessage historical fork affordance', () => {
         const anchor = document.getElementById(`hapi-message-${boundaryProbe.id}`)
         expect(anchor).not.toBeNull()
         expect(anchor!.querySelectorAll('[data-testid="message-fork"]')).toHaveLength(1)
+    })
+
+    it('forks with or without a last message that nothing answered', async () => {
+        const onForkConversation = vi.fn(async () => {})
+        render(
+            <I18nProvider>
+                <Harness boundaryProbe={{ id: null }} unansweredLast onForkConversation={onForkConversation} />
+            </I18nProvider>,
+        )
+        const last = within((await screen.findByText('Fixture user message 3'))
+            .closest<HTMLElement>('[data-hapi-message-role="user"]')!)
+        fireEvent.click(last.getByRole('button', { name: 'Fork' }))
+        expect(onForkConversation).toHaveBeenLastCalledWith()
+        fireEvent.click(last.getByRole('button', { name: 'Fork before this message' }))
+        expect(onForkConversation).toHaveBeenLastCalledWith('u-local-3')
+        // Earlier messages already fork before themselves.
+        expect(screen.getAllByTestId('message-fork-before')).toHaveLength(1)
+    })
+
+    it('offers no fork before an unanswered last message that has no history point', async () => {
+        render(
+            <I18nProvider>
+                <Harness boundaryProbe={{ id: null }} unansweredLast metadataOverrides={{ conversationHistoryPoints: {} }} />
+            </I18nProvider>,
+        )
+        await screen.findByText('Fixture user message 3')
+        expect(screen.queryByTestId('message-fork-before')).toBeNull()
     })
 
     it.each([
