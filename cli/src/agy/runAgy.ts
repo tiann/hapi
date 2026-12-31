@@ -5,6 +5,7 @@ import { MessageQueue2 } from '@/utils/MessageQueue2';
 import { hashObject } from '@/utils/deterministicJson';
 import { registerKillSessionHandler } from '@/claude/registerKillSessionHandler';
 import type { AgentState } from '@/api/types';
+import { AGY_AUTO_NOT_OFFERED_MESSAGE } from './session';
 import type { AgyMode, PermissionMode } from './types';
 import { bootstrapExistingSession, bootstrapSession } from '@/agent/sessionFactory';
 import { registerLocalHandoffHandler } from '@/agent/localHandoff';
@@ -148,6 +149,9 @@ export async function runAgy(opts: {
                     selection = normalizeAgyModelSelection(model, effort, models.availableModels ?? []);
                 }
                 if (config.permissionMode !== undefined) {
+                    if (config.permissionMode === 'auto' && !sessionWrapperRef.current?.getAdvertisedAgyModes()?.includes('auto')) {
+                        throw new Error(AGY_AUTO_NOT_OFFERED_MESSAGE);
+                    }
                     currentPermissionMode = config.permissionMode;
                 }
                 if (selection) {

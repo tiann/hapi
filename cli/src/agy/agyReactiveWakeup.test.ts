@@ -133,6 +133,11 @@ class WakeupTestBackend {
     getSessionModelsMetadata() {
         return { availableModels: [], currentModelId: this.currentModelId };
     }
+    /** Empty: the launcher refuses an Auto turn unless the test advertises it. */
+    availableModes: string[] = [];
+    getSessionModesMetadata() {
+        return { availableModes: this.availableModes };
+    }
     async setMode(_sessionId: string, modeId: string): Promise<void> {
         this.setModeCalls.push(modeId);
     }
@@ -146,11 +151,17 @@ class WakeupTestBackend {
         _sessionId: string,
         content: PromptContent[],
         onUpdate: (message: AgentMessage) => void,
-        timing?: { onSent?: () => void; onAnswered?: () => void }
-    ): Promise<void> {
+        options?: {
+            shouldSend?: () => boolean
+            beforeHandlerSwap?: () => Promise<void>
+            timing?: { onSent?: () => void; onAnswered?: () => void }
+        }
+    ): Promise<boolean> {
+        await options?.beforeHandlerSwap?.();
+        if (options?.shouldSend && !options.shouldSend()) return false;
         this.prompts.push(content);
         this.promptInFlight = true;
-        timing?.onSent?.();
+        options?.timing?.onSent?.();
         try {
             const script = this.promptScripts.shift();
             if (script) {
@@ -161,8 +172,9 @@ class WakeupTestBackend {
             }
         } finally {
             this.promptInFlight = false;
-            timing?.onAnswered?.();
+            options?.timing?.onAnswered?.();
         }
+        return true;
     }
     async cancelPrompt(sessionId: string): Promise<void> {
         this.cancelCalls.push(sessionId);
@@ -1208,6 +1220,65 @@ describe('AgyAcpRemoteLauncher reactive wakeup integration', () => {
 
         queue.close();
         await runPromise;
+    });
+
+    it.each([
+        // Queued before the user selected another mode: its work keeps the mode it ran in.
+        { selected: 'always-proceed', queued: 'request-review', later: null, sent: ['default', 'default'] },
+        { selected: 'acceptEdits', queued: 'request-review', later: null, sent: ['default', 'default'] },
+        // Selected after the prompt started.
+        { selected: 'request-review', queued: 'request-review', later: 'acceptEdits', sent: ['default', 'accept-edits'] },
+        // Auto ends with the turn; the wakeup asks again.
+        { selected: 'auto', queued: 'auto', later: null, sent: ['auto', 'default', 'default'] },
+        { selected: 'request-review', queued: 'auto', later: null, sent: ['auto', 'default', 'default'] },
+        { selected: 'request-review', queued: 'request-review', later: 'auto', sent: ['default', 'default'] }
+    ] as const)('continues a parked wakeup in the mode of its prompt or a later selection, never in Auto ($queued, $selected, $later)', async ({ selected, queued, later, sent }) => {
+        const backend = new WakeupTestBackend();
+        backend.availableModes = ['default', 'auto'];
+        const { session, queue, client } = makeHarness(selected);
+        backend.promptScripts.push(async (onUpdate) => {
+            onUpdate({ type: 'text', text: 'Waiting...' });
+            onUpdate({ type: 'turn_complete', stopReason: 'end_turn' });
+            writeTranscript(tempBrainDir, backend.sessionIdToCreate, [
+                { step_index: 0, source: 'USER_EXPLICIT', type: 'USER_INPUT', content: 'audit' },
+                { step_index: 1, source: 'MODEL', type: 'PLANNER_RESPONSE', status: 'DONE', content: 'Waiting...' }
+            ]);
+        });
+        backend.promptScripts.push(async (onUpdate) => {
+            backend.permissionHandler!({
+                id: 'perm-1',
+                sessionId: backend.sessionIdToCreate,
+                toolCallId: 'call-parked-1',
+                title: 'ls',
+                options: [{ optionId: 'allow_once', name: 'Allow once', kind: 'allow_once' }]
+            });
+            await new Promise((resolve) => setTimeout(resolve, 20));
+            onUpdate({ type: 'turn_complete', stopReason: 'end_turn' });
+        });
+        const launcher = new AgyAcpRemoteLauncher(session, {
+            createBackend: () => backend as unknown as AcpSdkBackend,
+            brainDir: tempBrainDir,
+            reactivePollMs: 15,
+            reactiveSettleMs: 25,
+            reactiveToolParkMs: 40
+        });
+        const runPromise = launcher.launch();
+        queue.push('audit', { permissionMode: queued }, 'msg-1');
+        await vi.waitFor(() => expect(client.sendSessionEvent).toHaveBeenCalledWith({ type: 'ready' }));
+
+        if (later) session.setPermissionMode(later);
+
+        const { compactPath } = agyTranscriptPaths(tempBrainDir, backend.sessionIdToCreate)!;
+        appendFileSync(compactPath, [
+            { step_index: 2, source: 'SYSTEM', type: 'SYSTEM_MESSAGE', status: 'DONE', content: '<SYSTEM_MESSAGE>Report ready</SYSTEM_MESSAGE>' },
+            { step_index: 3, source: 'MODEL', type: 'PLANNER_RESPONSE', status: 'DONE', tool_calls: [{ name: 'run_command', args: { CommandLine: '"ls"' } }] }
+        ].map((row) => JSON.stringify(row)).join('\n') + '\n', 'utf8');
+        await vi.waitFor(() => expect(backend.prompts).toHaveLength(2));
+        queue.close();
+        await runPromise;
+
+        expect(backend.setModeCalls).toEqual(sent);
+        expect(backend.permissionResponses).not.toContainEqual({ outcome: 'selected', optionId: 'allow_once' });
     });
 
     it('yields immediately to a real user message queued while reactive wakeup is settling', async () => {
