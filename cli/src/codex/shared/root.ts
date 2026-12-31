@@ -223,6 +223,7 @@ export class SharedCodexRoot {
     }
 
     private yoloChosenHere = false;
+    private permissionSelection = 0;
     /** An attached thread belongs to another app: answer for its user only after HAPI itself chose YOLO. */
     private readonly autoApprove = (): boolean => this.hasYoloSettings() && (!this.host.attached || this.yoloChosenHere);
     private hasYoloSettings(): boolean {
@@ -647,6 +648,7 @@ export class SharedCodexRoot {
         const config = SettingsSchema.parse(raw);
         if (Object.keys(config).length === 0) return { applied: this.settings };
         if (config.permissionMode && config.permissionMode !== 'yolo') this.yoloChosenHere = false;
+        const selection = config.permissionMode ? ++this.permissionSelection : this.permissionSelection;
         // Already YOLO and no other change pending: Codex would never confirm a change that changes nothing.
         if (this.settingsListeners.size === 0 && config.permissionMode === 'yolo' && Object.keys(config).length === 1 && this.hasYoloSettings()
             && this.settingsNative.approvalsReviewer !== 'auto_review') {
@@ -698,7 +700,7 @@ export class SharedCodexRoot {
             // The RPC only acknowledges queueing the settings operation. The
             // native notification, not our submitted candidate, establishes state.
             await accepted; this.alive();
-            if (config.permissionMode === 'yolo' && !replaced) this.yoloChosenHere = true;
+            if (config.permissionMode === 'yolo' && !replaced && selection === this.permissionSelection) this.yoloChosenHere = true;
             return { applied: this.settings };
         } finally { clearTimeout(timer); this.settingsListeners.delete(changed); }
     }

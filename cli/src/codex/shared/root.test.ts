@@ -1047,6 +1047,27 @@ it('keeps the active round measurable when only the hub reconnects', async () =>
         expect(f.native.responses).toHaveLength(0);
     });
 
+    it('does not count a YOLO selection once HAPI has selected another mode', async () => {
+        const f = await fixture({ attached: true });
+        await f.root.activate();
+        let finishYolo!: () => void;
+        vi.spyOn(f.root.client, 'request').mockImplementationOnce(async () => {
+            f.native.notify('thread/settings/updated', { threadId: 'thread', threadSettings:
+                { model: 'mock', approvalPolicy: 'on-request', approvalsReviewer: 'user', sandboxPolicy: { type: 'dangerFullAccess' } } });
+            await new Promise<void>(resolve => { finishYolo = resolve; });
+            return {};
+        }).mockImplementationOnce(() => new Promise(() => {}));
+        const yolo = f.root.applySettings({ permissionMode: 'yolo' });
+        await f.drain();
+        void f.root.applySettings({ permissionMode: 'default' }).catch(() => {});
+        finishYolo();
+        await yolo;
+        f.native.serverRequest({ id: 1, method: 'item/commandExecution/requestApproval',
+            params: { threadId: 'thread', turnId: 'turn', itemId: 'command-1', command: 'rm -rf build' } });
+        await vi.waitFor(() => expect(Object.values(f.state().requests ?? {})).toHaveLength(1));
+        expect(f.native.responses).toHaveLength(0);
+    });
+
     it('does not count a YOLO selection that was reported as failed', async () => {
         const f = await fixture({ attached: true });
         await f.root.activate();
