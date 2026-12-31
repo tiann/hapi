@@ -8,7 +8,7 @@ import { z } from 'zod'
 import { ApiClient } from '@/api/api'
 import type { ApiSessionClient } from '@/api/apiSession'
 import type { AgentState, MachineMetadata, Metadata, Session } from '@/api/types'
-import { getInstalledCliMtimeMs, notifyRunnerSessionStarted } from '@/runner/controlClient'
+import { getInstalledCliMtimeMs, notifyRunnerSessionStarted, startedCliMtimeMs as processStartedCliMtimeMs } from '@/runner/controlClient'
 import { readSettings } from '@/persistence'
 import { configuration } from '@/configuration'
 import { logger } from '@/ui/logger'
@@ -199,6 +199,7 @@ export function buildSessionMetadata(options: {
         path: options.workingDirectory,
         host: process.env.HAPI_HOSTNAME || os.hostname(),
         version: packageJson.version,
+        startedCliMtimeMs: processStartedCliMtimeMs,
         os: os.platform(),
         machineId: options.machineId,
         homeDir: os.homedir(),
@@ -259,6 +260,18 @@ function pickExistingSessionMetadata(metadata: Metadata | null | undefined): Par
         if (metadata[field] !== undefined) preserved[field] = metadata[field]
     }
     if (metadata.claudeSessionIdHistory !== undefined) preserved.claudeSessionIdHistory = metadata.claudeSessionIdHistory
+    // Fresh SessionStart can persist an id before the first transcript exists.
+    // Dropping this on reopen would make the hub treat that id as a missing
+    // resume target and refuse to spawn.
+    if (metadata.claudeAwaitingTranscript !== undefined) {
+        preserved.claudeAwaitingTranscript = metadata.claudeAwaitingTranscript
+    }
+    if (metadata.claudePendingForkSourceId !== undefined) {
+        preserved.claudePendingForkSourceId = metadata.claudePendingForkSourceId
+    }
+    if (metadata.claudePendingForkResumeAt !== undefined) {
+        preserved.claudePendingForkResumeAt = metadata.claudePendingForkResumeAt
+    }
     if (metadata.codexRuntime !== undefined) preserved.codexRuntime = metadata.codexRuntime
     if (metadata.codexSourceSessionId !== undefined) preserved.codexSourceSessionId = metadata.codexSourceSessionId
     if (metadata.grokCommand !== undefined) preserved.grokCommand = metadata.grokCommand

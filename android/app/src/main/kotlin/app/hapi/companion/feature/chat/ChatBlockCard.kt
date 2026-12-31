@@ -1,6 +1,7 @@
 package app.hapi.companion.feature.chat
 
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
 import app.hapi.companion.feature.chat.blocks.AgentEventBlockView
@@ -10,6 +11,7 @@ import app.hapi.companion.feature.chat.blocks.CliOutputBlockView
 import app.hapi.companion.feature.chat.blocks.CodexReviewBlockView
 import app.hapi.companion.feature.chat.blocks.DisplayLinksBlockView
 import app.hapi.companion.feature.chat.blocks.GeneratedImageBlockView
+import app.hapi.companion.feature.chat.blocks.SessionReceiptBlockView
 import app.hapi.companion.feature.chat.blocks.ToolCallBlockView
 import app.hapi.companion.feature.chat.blocks.ToolGroupBlockView
 import app.hapi.companion.feature.chat.blocks.UserTextBlockView
@@ -25,6 +27,7 @@ import app.hapi.protocol.chat.ToolCallBlock
 import app.hapi.protocol.chat.ToolGroupBlock
 import app.hapi.protocol.chat.UserTextBlock
 import app.hapi.protocol.chat.VisibleChatBlock
+import app.hapi.protocol.chat.sessionReceipt
 import coil.ImageLoader
 import java.io.File
 
@@ -56,6 +59,8 @@ data class ChatMedia(
      * containment-checked against it, exactly like the web's `workspacePath`.
      */
     val workspacePath: () -> String? = { null },
+    /** Workspace root of another session, for images in a peer's quoted reply; may arrive after the card. */
+    val peerWorkspacePath: @Composable (sessionId: String) -> String? = { null },
 )
 
 val LocalChatMedia = staticCompositionLocalOf {
@@ -93,7 +98,11 @@ fun ChatBlockCard(
     processSteps: Int? = null,
 ) {
     when (block) {
-        is UserTextBlock -> UserTextBlockView(block, modifier)
+        is UserTextBlock -> {
+            val receipt = remember(block.text, block.meta) { block.sessionReceipt }
+            if (receipt == null) UserTextBlockView(block, modifier)
+            else SessionReceiptBlockView(block.id, receipt, modifier)
+        }
         is AgentTextBlock -> AgentTextBlockView(block, modifier)
         is AgentReasoningBlock -> AgentReasoningBlockView(block, modifier)
         is AgentEventBlock -> AgentEventBlockView(block, modifier)

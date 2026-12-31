@@ -1,6 +1,7 @@
 import type { AttachmentMetadata, MessageStatus } from '@/types/api'
 import type { ThreadGoal } from '@/types/api'
 import type { BackgroundWorkRef } from '@hapi/protocol/backgroundWork'
+import type { RoundSegment } from '@hapi/protocol/schemas'
 import type { InlineMediaSource } from '@/chat/inlineMediaSource'
 
 export type UsageData = {
@@ -37,6 +38,10 @@ export type RoundSummary = {
     durationMs?: number
     generationMs?: number
     generationOutputTokens?: number
+    /** Every segment of a turn split by a steer, as reported at its end. */
+    segments?: RoundSegment[]
+    /** The segment this response group shows; the other totals are the turn's. */
+    segment?: RoundSegment & { last: boolean }
 }
 
 export type AgentEvent =
@@ -48,7 +53,7 @@ export type AgentEvent =
     | { type: 'limit-warning'; /** 0–1 ratio (e.g. 0.9 = 90%), integer-precision via CLI pipe format */ utilization: number; endsAt: number; limitType: string }
     | { type: 'ready' }
     | { type: 'api-error'; retryAttempt: number; maxRetries: number; error: unknown }
-    | { type: 'turn-duration'; durationMs: number; targetMessageId?: string; provider?: 'codex'; turnId?: string; generationMs?: number; generationOutputTokens?: number }
+    | { type: 'turn-duration'; durationMs: number; targetMessageId?: string; provider?: 'codex'; turnId?: string; generationMs?: number; generationOutputTokens?: number; segments?: RoundSegment[] }
     | { type: 'turn-summary'; summary: RoundSummary }
     | { type: 'token-count'; info: unknown; provider?: 'codex'; turnId?: string; model?: string | null }
     | { type: 'microcompact'; trigger: string; preTokens: number; tokensSaved: number }
@@ -202,11 +207,13 @@ export type NormalizedMessage = ({
 
 export type ToolPermission = {
     id: string
+    instanceId?: string
     status: 'pending' | 'approved' | 'denied' | 'canceled' | 'resolved'
     reason?: string
     mode?: string
     allowedTools?: string[]
     decision?: 'approved' | 'approved_for_session' | 'denied' | 'abort'
+    answerSubmitted?: boolean
     answers?: Record<string, string[]> | Record<string, { answers: string[] }>
     date?: number
     createdAt?: number | null

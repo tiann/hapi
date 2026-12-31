@@ -132,7 +132,7 @@ export class NotificationHub {
 
         if (event.type === 'message-received' && event.sessionId) {
             const eventType = extractMessageEventType(event)
-            if (eventType === 'ready') {
+            if (eventType === 'ready' && !this.runsQueuedPromptNext(event.sessionId)) {
                 this.sendReadyNotification(event.sessionId).catch((error) => {
                     console.error('[NotificationHub] Failed to send ready notification:', error)
                 })
@@ -402,6 +402,16 @@ export class NotificationHub {
                 console.error('[NotificationHub] Failed to send ready notification:', error)
             })
         }
+    }
+
+    /**
+     * Codex ends every turn with a `ready` row, also when it goes straight on
+     * to a queued prompt. The row still marks that turn's end for titles and
+     * peer receipts; only the push waits for the last one.
+     */
+    private runsQueuedPromptNext(sessionId: string): boolean {
+        return this.syncEngine.getSession(sessionId)?.metadata?.flavor === 'codex'
+            && this.syncEngine.hasQueuedPrompt(sessionId)
     }
 
     private async sendReadyNotification(sessionId: string): Promise<void> {

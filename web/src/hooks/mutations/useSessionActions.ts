@@ -1,12 +1,13 @@
 import { useCallback } from 'react'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
-import { isPermissionModeAllowedForFlavor } from '@hapi/protocol'
+import { isPermissionModeAvailableForSession } from '@hapi/protocol'
 import type { ApiClient } from '@/api/client'
 import type { CodexCollaborationMode, CopilotAgentMode, PermissionMode, SessionResponse, SessionsResponse } from '@/types/api'
 import { ReopenSessionResponseSchema, type ReopenSessionResponse } from '@hapi/protocol/apiTypes'
 import { useOptionalRemoveToast } from '@/lib/toast-context'
 import { queryKeys } from '@/lib/query-keys'
 import { clearMessageWindow } from '@/lib/message-window-store'
+import { clearCodexQuestionReceipts } from '@/components/ToolCard/CodexQuestionSubmission'
 import { isKnownFlavor } from '@hapi/protocol'
 
 export const sessionModelMutationKey = (sessionId: string) => ['session-model', sessionId] as const
@@ -22,7 +23,8 @@ export function useSessionActions(
     api: ApiClient | null,
     sessionId: string | null,
     agentFlavor?: string | null,
-    codexCollaborationModeSupported?: boolean
+    codexCollaborationModeSupported?: boolean,
+    agyAvailableModes?: readonly string[] | null
 ): {
     abortSession: () => Promise<void>
     isAborting: boolean
@@ -181,7 +183,7 @@ export function useSessionActions(
             if (!api || !sessionId) {
                 throw new Error('Session unavailable')
             }
-            if (isKnownFlavor(agentFlavor) && !isPermissionModeAllowedForFlavor(mode, agentFlavor)) {
+            if (isKnownFlavor(agentFlavor) && !isPermissionModeAvailableForSession(mode, { flavor: agentFlavor, agyAvailableModes })) {
                 throw new Error('Invalid permission mode for session flavor')
             }
             await api.setPermissionMode(sessionId, mode)
@@ -371,6 +373,7 @@ export function useSessionActions(
         },
         onSuccess: async () => {
             if (!sessionId) return
+            clearCodexQuestionReceipts(sessionId)
             queryClient.removeQueries({ queryKey: queryKeys.session(sessionId) })
             clearMessageWindow(sessionId)
             await queryClient.invalidateQueries({ queryKey: queryKeys.sessions })

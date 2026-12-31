@@ -185,6 +185,7 @@
                 "os": "linux",
                 "path": "<tmp>/project",
                 "startedBy": "runner",
+                "startedCliMtimeMs": "<build>",
                 "startedFromRunner": true,
                 "version": "<version>"
               },
@@ -218,6 +219,7 @@
               "os": "linux",
               "path": "<tmp>/project",
               "startedBy": "runner",
+              "startedCliMtimeMs": "<build>",
               "startedFromRunner": true,
               "version": "<version>"
             },
@@ -251,6 +253,7 @@
               "os": "linux",
               "path": "<tmp>/project",
               "startedBy": "runner",
+              "startedCliMtimeMs": "<build>",
               "startedFromRunner": true,
               "version": "<version>"
             },
@@ -281,6 +284,7 @@
               "os": "linux",
               "path": "<tmp>/project",
               "startedBy": "runner",
+              "startedCliMtimeMs": "<build>",
               "startedFromRunner": true,
               "version": "<version>"
             },
@@ -318,6 +322,7 @@
               "os": "linux",
               "path": "<tmp>/project",
               "startedBy": "runner",
+              "startedCliMtimeMs": "<build>",
               "startedFromRunner": true,
               "version": "<version>"
             },
@@ -354,6 +359,7 @@
               "os": "linux",
               "path": "<tmp>/project",
               "startedBy": "runner",
+              "startedCliMtimeMs": "<build>",
               "startedFromRunner": true,
               "version": "<version>"
             },
@@ -391,6 +397,7 @@
               "os": "linux",
               "path": "<tmp>/project",
               "startedBy": "runner",
+              "startedCliMtimeMs": "<build>",
               "startedFromRunner": true,
               "startingMode": "remote",
               "version": "<version>"
@@ -428,6 +435,7 @@
               "os": "linux",
               "path": "<tmp>/project",
               "startedBy": "runner",
+              "startedCliMtimeMs": "<build>",
               "startedFromRunner": true,
               "startingMode": "remote",
               "version": "<version>"
@@ -469,6 +477,7 @@
                 "compact"
               ],
               "startedBy": "runner",
+              "startedCliMtimeMs": "<build>",
               "startedFromRunner": true,
               "startingMode": "remote",
               "tools": [
@@ -512,6 +521,7 @@
                 "compact"
               ],
               "startedBy": "runner",
+              "startedCliMtimeMs": "<build>",
               "startedFromRunner": true,
               "startingMode": "remote",
               "tools": [
@@ -759,6 +769,7 @@
                 "compact"
               ],
               "startedBy": "runner",
+              "startedCliMtimeMs": "<build>",
               "startedFromRunner": true,
               "startingMode": "remote",
               "tools": [
@@ -808,6 +819,7 @@
                 "compact"
               ],
               "startedBy": "runner",
+              "startedCliMtimeMs": "<build>",
               "startedFromRunner": true,
               "startingMode": "remote",
               "tools": [
@@ -834,6 +846,7 @@
                 },
                 "terminal": true
               },
+              "claudeAwaitingTranscript": true,
               "claudeSessionId": "<uuid:4>",
               "conversationHistoryEntryIds": {
                 "local-1": "<uuid:8>"
@@ -859,6 +872,7 @@
                 "compact"
               ],
               "startedBy": "runner",
+              "startedCliMtimeMs": "<build>",
               "startedFromRunner": true,
               "startingMode": "remote",
               "tools": [
@@ -884,6 +898,7 @@
                 },
                 "terminal": true
               },
+              "claudeAwaitingTranscript": true,
               "claudeSessionId": "<uuid:4>",
               "conversationHistoryEntryIds": {
                 "local-1": "<uuid:8>"
@@ -909,6 +924,7 @@
                 "compact"
               ],
               "startedBy": "runner",
+              "startedCliMtimeMs": "<build>",
               "startedFromRunner": true,
               "startingMode": "remote",
               "tools": [
@@ -960,12 +976,9 @@
                 "compact"
               ],
               "startedBy": "runner",
+              "startedCliMtimeMs": "<build>",
               "startedFromRunner": true,
               "startingMode": "remote",
-              "summary": {
-                "text": "hello",
-                "updatedAt": "<ts>"
-              },
               "tools": [
                 "Bash"
               ],
@@ -1014,6 +1027,114 @@
                 "compact"
               ],
               "startedBy": "runner",
+              "startedCliMtimeMs": "<build>",
+              "startedFromRunner": true,
+              "startingMode": "remote",
+              "tools": [
+                "Bash"
+              ],
+              "version": "<version>"
+            },
+            "sid": "<uuid:1>"
+          }
+        ]
+      },
+      {
+        "event": "update-metadata",
+        "connection": 1,
+        "ack": [
+          {
+            "metadata": {
+              "capabilities": {
+                "automaticSteer": true,
+                "conversationHistory": {
+                  "forkAtMessage": true,
+                  "forkCurrent": true,
+                  "rewindToMessage": true
+                },
+                "terminal": true
+              },
+              "claudeSessionId": "<uuid:4>",
+              "conversationHistoryEntryIds": {
+                "local-1": "<uuid:8>"
+              },
+              "conversationHistoryPoints": {
+                "local-1": true
+              },
+              "flavor": "claude",
+              "hapiMcpUrl": "http://127.0.0.1:<port:1>/",
+              "happyHomeDir": "<tmp>/hapi",
+              "happyLibDir": "<lib>",
+              "happyToolsDir": "<tools>",
+              "homeDir": "<tmp>",
+              "host": "parity",
+              "hostPid": "<pid>",
+              "hostStartMarker": "<marker>",
+              "lifecycleState": "running",
+              "lifecycleStateSince": "<ts>",
+              "machineId": "parity-machine",
+              "os": "linux",
+              "path": "<tmp>/project",
+              "slashCommands": [
+                "compact"
+              ],
+              "startedBy": "runner",
+              "startedCliMtimeMs": "<build>",
+              "startedFromRunner": true,
+              "startingMode": "remote",
+              "summary": {
+                "text": "hello",
+                "updatedAt": "<ts>"
+              },
+              "tools": [
+                "Bash"
+              ],
+              "version": "<version>"
+            },
+            "result": "success",
+            "version": 10
+          }
+        ],
+        "ackRequested": true,
+        "args": [
+          {
+            "expectedVersion": 9,
+            "metadata": {
+              "capabilities": {
+                "automaticSteer": true,
+                "conversationHistory": {
+                  "forkAtMessage": true,
+                  "forkCurrent": true,
+                  "rewindToMessage": true
+                },
+                "terminal": true
+              },
+              "claudeSessionId": "<uuid:4>",
+              "conversationHistoryEntryIds": {
+                "local-1": "<uuid:8>"
+              },
+              "conversationHistoryPoints": {
+                "local-1": true
+              },
+              "flavor": "claude",
+              "hapiMcpUrl": "http://127.0.0.1:<port:1>/",
+              "happyHomeDir": "<tmp>/hapi",
+              "happyLibDir": "<lib>",
+              "happyToolsDir": "<tools>",
+              "homeDir": "<tmp>",
+              "host": "parity",
+              "hostPid": "<pid>",
+              "hostStartMarker": "<marker>",
+              "lifecycleState": "running",
+              "lifecycleStateSince": "<ts>",
+              "machineId": "parity-machine",
+              "os": "linux",
+              "path": "<tmp>/project",
+              "slashCommands": [
+                "compact"
+              ],
+              "startedBy": "runner",
+              "startedCliMtimeMs": "<build>",
               "startedFromRunner": true,
               "startingMode": "remote",
               "summary": {
@@ -1335,6 +1456,7 @@
                 "compact"
               ],
               "startedBy": "runner",
+              "startedCliMtimeMs": "<build>",
               "startedFromRunner": true,
               "startingMode": "remote",
               "summary": {
@@ -1347,13 +1469,13 @@
               "version": "<version>"
             },
             "result": "success",
-            "version": 10
+            "version": 11
           }
         ],
         "ackRequested": true,
         "args": [
           {
-            "expectedVersion": 9,
+            "expectedVersion": 10,
             "metadata": {
               "capabilities": {
                 "automaticSteer": true,
@@ -1391,6 +1513,7 @@
                 "compact"
               ],
               "startedBy": "runner",
+              "startedCliMtimeMs": "<build>",
               "startedFromRunner": true,
               "startingMode": "remote",
               "summary": {
@@ -1555,6 +1678,7 @@
                 "compact"
               ],
               "startedBy": "runner",
+              "startedCliMtimeMs": "<build>",
               "startedFromRunner": true,
               "startingMode": "remote",
               "summary": {
@@ -1567,13 +1691,13 @@
               "version": "<version>"
             },
             "result": "success",
-            "version": 11
+            "version": 12
           }
         ],
         "ackRequested": true,
         "args": [
           {
-            "expectedVersion": 10,
+            "expectedVersion": 11,
             "metadata": {
               "archiveReason": "Hub restart",
               "archivedBy": "cli",
@@ -1613,6 +1737,7 @@
                 "compact"
               ],
               "startedBy": "runner",
+              "startedCliMtimeMs": "<build>",
               "startedFromRunner": true,
               "startingMode": "remote",
               "summary": {

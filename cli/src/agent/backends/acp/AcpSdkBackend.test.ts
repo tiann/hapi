@@ -463,6 +463,57 @@ describe('AcpSdkBackend', () => {
         });
     });
 
+    it('captures ACP advertised modes from the spec modes shape of session/new only', async () => {
+        const backend = new AcpSdkBackend({ command: 'agy', args: ['acp'] });
+        const backendInternal = backend as unknown as {
+            transport: { sendRequest: (method: string, params: unknown) => Promise<unknown>; close: () => Promise<void> } | null;
+        };
+        let topLevelShape = false;
+        backendInternal.transport = {
+            sendRequest: async (method) => {
+                if (method === 'session/new') {
+                    if (topLevelShape) {
+                        // Not the spec shape; only `modes.availableModes` is captured.
+                        return {
+                            sessionId: 'agy-session-10',
+                            availableModes: [{ id: 'auto' }],
+                            currentModeId: 'auto'
+                        };
+                    }
+                    return {
+                        sessionId: 'agy-session-9',
+                        modes: {
+                            availableModes: [
+                                { id: 'default', name: 'Default' },
+                                { id: 'accept-edits' },
+                                { id: 'auto', name: 'Auto' },
+                                { id: 'plan' }
+                            ],
+                            currentModeId: 'default'
+                        }
+                    };
+                }
+                return null;
+            },
+            close: async () => {}
+        };
+
+        const sessionId = await backend.newSession({ cwd: '/tmp/x', mcpServers: [] });
+
+        expect(backend.getSessionModesMetadata(sessionId)).toEqual({
+            availableModes: ['default', 'accept-edits', 'auto', 'plan']
+        });
+
+        topLevelShape = true;
+        const otherSession = await backend.newSession({ cwd: '/tmp/x', mcpServers: [] });
+
+        expect(backend.getSessionModesMetadata(otherSession)).toBeUndefined();
+
+        await backend.disconnect();
+
+        expect(backend.getSessionModesMetadata(sessionId)).toBeUndefined();
+    });
+
     it('captures Grok reasoning efforts from x.ai session metadata and switches with set_mode', async () => {
         const backend = new AcpSdkBackend({ command: 'grok' });
         const calls: Array<{ method: string; params: unknown }> = [];
@@ -1223,6 +1274,44 @@ describe('AcpSdkBackend', () => {
         expect(turnCompleteIdx).toBeGreaterThan(lateIdx);
     });
 
+    it('keeps received output and ends the prompt when it is disconnected while late output drains', async () => {
+        backendStatics.PRE_PROMPT_UPDATE_QUIET_PERIOD_MS = 1;
+        backendStatics.UPDATE_QUIET_PERIOD_MS = 200;
+        backendStatics.UPDATE_DRAIN_TIMEOUT_MS = 400;
+        backendStatics.LATE_FLUSH_WINDOW_MS = 1;
+
+        const backend = new AcpSdkBackend({ command: 'agy' });
+        const backendInternal = backend as unknown as {
+            transport: { sendRequest: () => Promise<unknown>; close: () => Promise<void> } | null;
+            handleSessionUpdate: (params: unknown) => void;
+        };
+        const messages: AgentMessage[] = [];
+        let closed = false;
+        backendInternal.transport = {
+            sendRequest: async () => {
+                backendInternal.handleSessionUpdate({
+                    sessionId: 'session-1',
+                    update: {
+                        sessionUpdate: ACP_SESSION_UPDATE_TYPES.agentMessageChunk,
+                        content: { type: 'text', text: 'the answer' }
+                    }
+                });
+                return { stopReason: 'end_turn' };
+            },
+            close: async () => { closed = true; }
+        };
+
+        let disconnected!: Promise<void>;
+        await backend.prompt('session-1', [{ type: 'text', text: 'hi' }], (m) => messages.push(m), {
+            timing: { onAnswered: () => { disconnected = backend.disconnect({ waitForTransport: true }); } }
+        });
+        await disconnected;
+
+        expect(closed).toBe(true);
+        expect(messages.filter((m) => m.type === 'text')).toEqual([expect.objectContaining({ text: 'the answer' })]);
+        expect(messages.at(-1)).toMatchObject({ type: 'turn_complete', stopReason: 'end_turn' });
+    });
+
     it('skips session/prompt when shouldSend is false after pre-prompt drain', async () => {
         backendStatics.PRE_PROMPT_UPDATE_QUIET_PERIOD_MS = 1;
         backendStatics.PRE_PROMPT_UPDATE_DRAIN_TIMEOUT_MS = 50;
@@ -1963,13 +2052,65 @@ describe('AcpSdkBackend', () => {
 
         const steer = backend.beginSoftSteerPrompt('session-1', [{ type: 'text', text: 'pivot now' }]);
         void steer.completed.then(() => events.push('completed'));
-        await steer.answered;
+        expect(await steer.answered).toBe('answered');
         events.push('answered');
         await vi.waitFor(() => expect(releaseDrain).toBeTypeOf('function'));
         expect(events).toEqual(['answered']);
         releaseDrain();
         await steer.completed;
         expect(events).toEqual(['answered', 'completed']);
+    });
+
+    it('beginSoftSteerPrompt tells a refusal from a lost answer before it drains late output', async () => {
+        const backend = new AcpSdkBackend({ command: 'agent' });
+        const backendInternal = backend as unknown as {
+            transport: {
+                sendRequestWithDispatch: () => { dispatched: Promise<void>; completed: Promise<unknown> };
+                close: () => Promise<void>;
+            } | null;
+            isProcessingMessage: boolean;
+            waitForSessionUpdateQuiet: (quietMs: number, timeoutMs: number) => Promise<void>;
+            drainLateBuffers: () => Promise<void>;
+        };
+        backendInternal.isProcessingMessage = true;
+        const drains: Array<() => void> = [];
+        backendInternal.waitForSessionUpdateQuiet = () => new Promise((resolve) => { drains.push(resolve); });
+        backendInternal.drainLateBuffers = async () => {};
+        const refusal = Object.assign(new Error('waiting for a permission answer'), { code: -32603 });
+        const lost = new Error('ACP transport closed');
+        Object.defineProperty(lost, ACP_INDETERMINATE_SYMBOL, { value: true });
+        let failure: Error = refusal;
+        backendInternal.transport = {
+            sendRequestWithDispatch: () => ({ dispatched: Promise.resolve(), completed: Promise.reject(failure) }),
+            close: async () => {}
+        };
+        const warn = vi.spyOn(logger, 'warn').mockImplementation(() => {});
+
+        const refused = backend.beginSoftSteerPrompt('session-1', [{ type: 'text', text: 'pivot now' }]);
+        expect(await refused.answered).toBe('refused');
+        await vi.waitFor(() => expect(drains).toHaveLength(1));
+        drains[0]!();
+        await expect(refused.completed).rejects.toBe(refusal);
+
+        failure = lost;
+        backendInternal.isProcessingMessage = true;
+        const unknown = backend.beginSoftSteerPrompt('session-1', [{ type: 'text', text: 'pivot now' }]);
+        expect(await unknown.answered).toBe('lost');
+        await vi.waitFor(() => expect(drains).toHaveLength(2));
+        drains[1]!();
+        await expect(unknown.completed).rejects.toBe(lost);
+
+        backendInternal.isProcessingMessage = true;
+        backendInternal.transport = {
+            sendRequestWithDispatch: () => ({ dispatched: Promise.resolve(), completed: Promise.resolve({ stopReason: 'cancelled' }) }),
+            close: async () => {}
+        };
+        const cancelled = backend.beginSoftSteerPrompt('session-1', [{ type: 'text', text: 'pivot now' }]);
+        expect(await cancelled.answered).toBe('cancelled');
+        await vi.waitFor(() => expect(drains).toHaveLength(3));
+        drains[2]!();
+        await expect(cancelled.completed).resolves.toBe('cancelled');
+        warn.mockRestore();
     });
 
     it('beginSoftSteerPrompt drains buffered output after completion', async () => {
@@ -2125,6 +2266,31 @@ describe('AcpSdkBackend', () => {
         await responseWait;
         expect(backend.processingMessage).toBe(false);
         expect(responseComplete).toBe(true);
+    });
+
+    it('setMode waits for late output unless the agent has answered', async () => {
+        const backend = new AcpSdkBackend({ command: 'agent' });
+        const sent: unknown[] = [];
+        const backendInternal = backend as unknown as {
+            transport: { sendRequest: (method: string, params: unknown) => Promise<unknown>; close: () => Promise<void> } | null;
+            activePromptRequests: number;
+            finishPromptRequest: (epoch: number) => void;
+        };
+        backendInternal.activePromptRequests = 1;
+        backendInternal.transport = {
+            sendRequest: async (method, params) => { sent.push([method, params]); return {}; },
+            close: async () => {}
+        };
+
+        await backend.setMode('session-1', 'default', { afterAnswer: true });
+        expect(sent).toEqual([['session/set_mode', { sessionId: 'session-1', modeId: 'default' }]]);
+
+        const waiting = backend.setMode('session-1', 'plan');
+        await Promise.resolve();
+        expect(sent).toHaveLength(1);
+        backendInternal.finishPromptRequest(0);
+        await waiting;
+        expect(sent).toHaveLength(2);
     });
 
     it('softSteerPrompt awaits session/prompt completion', async () => {

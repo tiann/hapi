@@ -461,7 +461,7 @@ export function clearAbandonedProvisionalWakeClaims(db: Database): number {
  * current run. Provisional `pending:*` rows are included (caller should clear
  * abandoned markers first on hub start).
  */
-export function listPendingTerminalWakes(db: Database): StoredSessionJob[] {
+export function listPendingTerminalWakes(db: Database, sessionId?: string): StoredSessionJob[] {
     const rows = db.prepare(
         `SELECT ${JOB_COLUMNS}
          FROM session_jobs
@@ -472,8 +472,9 @@ export function listPendingTerminalWakes(db: Database): StoredSessionJob[] {
              OR wake_emitted_run_id LIKE 'pending:%'
              OR wake_emitted_run_id != COALESCE(run_id, 'norun:' || CAST(started_at AS TEXT))
            )
+           ${sessionId === undefined ? '' : 'AND session_id = ?'}
          ORDER BY updated_at ASC, job_key ASC`
-    ).all() as DbJobRow[]
+    ).all(...(sessionId === undefined ? [] : [sessionId])) as DbJobRow[]
     return rows.map(toStored)
 }
 

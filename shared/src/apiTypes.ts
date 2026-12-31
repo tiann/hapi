@@ -190,6 +190,20 @@ export type SessionContentMatchesResponse = {
     /** True when this query may miss content omitted by an indexing optimization. */
     hasPotentiallyIncompleteResults: boolean
 }
+const PermissionDecisionResponseSchema = z.object({
+    ok: z.literal(true),
+    acknowledgement: z.object({ requestId: z.string(), instanceId: z.string() }).optional()
+})
+export type PermissionDecisionResponse = z.infer<typeof PermissionDecisionResponseSchema>
+
+export function getPermissionDecisionAcknowledgement(response: unknown, requestId: string, instanceId: string | undefined) {
+    if (!instanceId) return undefined
+    const parsed = PermissionDecisionResponseSchema.safeParse(response)
+    const acknowledgement = parsed.success ? parsed.data.acknowledgement : undefined
+    return acknowledgement?.requestId === requestId && acknowledgement.instanceId === instanceId
+        ? acknowledgement : undefined
+}
+
 export type SessionResponse = { session: Session }
 export type MessagesResponse = {
     messages: DecryptedMessage[]
@@ -199,6 +213,8 @@ export type MessagesResponse = {
         direction: 'latest' | 'before' | 'after'
         limit: number
         epoch: number
+        /** Oldest epoch since which rows were only added behind the head, so its cursors still hold. Absent when that is `epoch`. */
+        rewriteEpoch?: number
         reset: boolean
         nextBeforeSeq: number | null
         nextBeforeAt: number | null
@@ -207,6 +223,8 @@ export type MessagesResponse = {
         snapshotHeadSeq: number | null
         snapshotHeadAt: number | null
         hasMore: boolean
+        /** Total durable message rows for the session (all pages). */
+        totalCount?: number
     }
 }
 
@@ -270,6 +288,13 @@ export const CursorChatStoreStatusSchema = z.object({
 })
 
 export type CursorChatStoreStatus = z.infer<typeof CursorChatStoreStatusSchema>
+
+/** Claude Code transcript probe (Cursor #841 spirit; tiann/hapi#1933). */
+export const ClaudeTranscriptStatusSchema = z.object({
+    onDisk: z.boolean()
+})
+
+export type ClaudeTranscriptStatus = z.infer<typeof ClaudeTranscriptStatusSchema>
 
 /** CLI-authored import/projection meta. Closed Zod object — declare fields or they strip. */
 export const CliImportedMessageMetaSchema = z.object({

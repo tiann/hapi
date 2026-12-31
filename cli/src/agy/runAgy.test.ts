@@ -44,7 +44,7 @@ const catalog = [
 
 function getConfigHandler() {
     return mocks.registerHandler.mock.calls.find(([method]) => method === RPC_METHODS.SetSessionConfig)![1] as
-        (config: { model?: string | null; effort?: string | null }) => Promise<unknown>
+        (config: { model?: string | null; effort?: string | null; permissionMode?: string }) => Promise<unknown>
 }
 
 describe('runAgy model and effort config', () => {
@@ -166,6 +166,70 @@ describe('runAgy model and effort config', () => {
         })
         await runAgy({ permissionMode: 'plan', workingDirectory: '/tmp' })
         expect(mocks.loop).toHaveBeenCalledWith(expect.objectContaining({ permissionMode: 'plan' }))
+    })
+
+    it('refuses selecting auto without a live advertising backend', async () => {
+        const instance = {
+            setPermissionMode: vi.fn(), setModel: vi.fn(), setEffort: vi.fn(), pushKeepAlive: vi.fn(),
+            getAdvertisedAgyModes: vi.fn(() => null),
+        }
+        mocks.loop.mockImplementation(async ({ messageQueue, onSessionReady }: {
+            messageQueue: MessageQueue2<AgyMode>
+            onSessionReady: (session: typeof instance) => void
+        }) => {
+            onSessionReady(instance)
+            await expect(getConfigHandler()({ permissionMode: 'auto' })).rejects.toThrow(
+                'Auto mode is not available in this Antigravity session. Choose another permission mode.'
+            )
+            expect(instance.setPermissionMode).not.toHaveBeenCalledWith('auto')
+            mocks.onUserMessage.mock.calls[0]![0]({ content: { text: 'go' } }, 'first')
+            expect((await messageQueue.waitForMessagesAndGetAsString())?.mode)
+                .toMatchObject({ permissionMode: 'request-review' })
+        })
+        await runAgy({ workingDirectory: '/tmp' })
+    })
+
+    it('accepts auto only when the running agy session advertises it', async () => {
+        const instance = {
+            setPermissionMode: vi.fn(), setModel: vi.fn(), setEffort: vi.fn(), pushKeepAlive: vi.fn(),
+            getAdvertisedAgyModes: vi.fn(() => ['default', 'auto']),
+        }
+        mocks.loop.mockImplementation(async ({ messageQueue, onSessionReady }: {
+            messageQueue: MessageQueue2<AgyMode>
+            onSessionReady: (session: typeof instance) => void
+        }) => {
+            onSessionReady(instance)
+            await expect(getConfigHandler()({ permissionMode: 'auto' })).resolves.toEqual({
+                applied: { permissionMode: 'auto' },
+            })
+            expect(instance.setPermissionMode).toHaveBeenCalledWith('auto')
+            mocks.onUserMessage.mock.calls[0]![0]({ content: { text: 'go' } }, 'first')
+            expect((await messageQueue.waitForMessagesAndGetAsString())?.mode)
+                .toMatchObject({ permissionMode: 'auto' })
+        })
+        await runAgy({ workingDirectory: '/tmp' })
+    })
+
+    it('stores a non-auto mode selection without writing to agy and uses it for the next prompt', async () => {
+        const instance = {
+            setPermissionMode: vi.fn(), setModel: vi.fn(), setEffort: vi.fn(), pushKeepAlive: vi.fn(),
+            getAdvertisedAgyModes: vi.fn(() => ['default', 'auto']),
+        }
+        mocks.loop.mockImplementation(async ({ messageQueue, onSessionReady }: {
+            messageQueue: MessageQueue2<AgyMode>
+            onSessionReady: (session: typeof instance) => void
+        }) => {
+            onSessionReady(instance)
+            await expect(getConfigHandler()({ permissionMode: 'acceptEdits' })).resolves.toEqual({
+                applied: { permissionMode: 'acceptEdits' },
+            })
+            expect(instance.setPermissionMode).toHaveBeenCalledWith('acceptEdits')
+            expect((instance as Record<string, unknown>).applyPermissionMode).toBeUndefined()
+            mocks.onUserMessage.mock.calls[0]![0]({ content: { text: 'go' } }, 'first')
+            expect((await messageQueue.waitForMessagesAndGetAsString())?.mode)
+                .toMatchObject({ permissionMode: 'acceptEdits' })
+        })
+        await runAgy({ workingDirectory: '/tmp' })
     })
 
     it('cleans up a bootstrapped session if catalog initialization rejects', async () => {
