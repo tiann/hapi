@@ -41,6 +41,13 @@ class AttachmentPolicyTest {
     }
 
     @Test
+    fun `heic reported with a generic type is recognized by its extension`() {
+        assertEquals("image/heic", AttachmentPolicy.mimeTypeFor("IMG_0001.HEIC", "application/octet-stream"))
+        assertEquals("image/png", AttachmentPolicy.mimeTypeFor("photo.heic", "image/png"))
+        assertEquals("application/octet-stream", AttachmentPolicy.mimeTypeFor("data.bin", "application/octet-stream"))
+    }
+
+    @Test
     fun `oversized recompressible images are still compressed, not rejected`() {
         // Downscaling brings any camera photo far under the cap; the preparer
         // re-checks the compressed size against the 50 MB contract.

@@ -62,10 +62,11 @@ class AttachmentPreparer(
 
     /** Trusted, app-private shared payload. Preserve provider metadata, not the random disk name. */
     suspend fun prepare(file: File, filename: String, mimeType: String, id: String): PrepareResult = withContext(ioDispatcher) {
+        val resolvedMimeType = AttachmentPolicy.mimeTypeFor(filename, mimeType)
         try {
-            val read = file.inputStream().use { readUpTo(it, AttachmentPolicy.readCapFor(mimeType)) }
+            val read = file.inputStream().use { readUpTo(it, AttachmentPolicy.readCapFor(resolvedMimeType)) }
             if (read.overflowed) PrepareResult.TooLarge(filename, file.length())
-            else prepareBytes(filename, mimeType, read.bytes, id)
+            else prepareBytes(filename, resolvedMimeType, read.bytes, id)
         } catch (_: Exception) {
             PrepareResult.Unreadable(filename)
         } catch (_: OutOfMemoryError) {
@@ -89,10 +90,11 @@ class AttachmentPreparer(
             }
         }
 
-        val mimeType = resolver.getType(uri)
+        val reportedMimeType = resolver.getType(uri)
             ?: displayName?.let { guessMimeFromName(it) }
             ?: "application/octet-stream"
-        val filename = displayName ?: fallbackFilename(mimeType)
+        val filename = displayName ?: fallbackFilename(reportedMimeType)
+        val mimeType = AttachmentPolicy.mimeTypeFor(filename, reportedMimeType)
 
         // Reject before reading when the provider already told us it's hopeless.
         statedSize?.let { size ->

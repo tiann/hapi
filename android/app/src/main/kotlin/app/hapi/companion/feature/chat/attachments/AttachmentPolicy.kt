@@ -96,6 +96,13 @@ object AttachmentPolicy {
     fun isRecompressibleImageMime(mimeType: String): Boolean =
         mimeType.lowercase() in RECOMPRESSIBLE_IMAGE_MIMES
 
+    /** Some providers report HEIC with a generic type; trust the file extension then. */
+    fun mimeTypeFor(filename: String, reported: String): String {
+        val extension = filename.substringAfterLast('.', "").lowercase()
+        val isGeneric = reported.isBlank() || reported.equals("application/octet-stream", ignoreCase = true)
+        return if (isGeneric && (extension == "heic" || extension == "heif")) "image/heic" else reported
+    }
+
     private fun isHeicMime(mimeType: String): Boolean =
         mimeType.lowercase() in setOf("image/heic", "image/heif")
 
