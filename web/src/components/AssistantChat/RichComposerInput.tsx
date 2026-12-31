@@ -703,6 +703,9 @@ export const RichComposerInput = forwardRef<RichComposerInputHandle, Props>(func
     // null until first sync/emit so mount-time `value` always paints into the DOM.
     const lastEmittedRef = useRef<string | null>(null)
     const composingRef = useRef(false)
+    // Text appended to `value` during an IME composition. Rebuilding the editor
+    // then would discard the IME text, so it is added when the composition ends.
+    const heldAppendRef = useRef('')
     const tooltipTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
     const hoveredChipRef = useRef<HTMLElement | null>(null)
     const [mentionTooltip, setMentionTooltip] = useState<MentionTooltipState | null>(null)
@@ -829,14 +832,33 @@ export const RichComposerInput = forwardRef<RichComposerInputHandle, Props>(func
         onMirrorChange({ text: mirror, selection: sel })
     }, [clearMentionTooltip, onMirrorChange, renderEditorSegments])
 
-    useLayoutEffect(() => {
-        if (value === lastEmittedRef.current) return
+    const applyExternalValue = useCallback((next: string, selection?: ComposerSelection) => {
         // An external value (draft restore, send, queue edit) starts a new history.
         undoStackRef.current = []
         redoStackRef.current = []
         typingRunRef.current = null
-        syncFromValue(value)
-    }, [value, syncFromValue])
+        syncFromValue(next, selection)
+    }, [syncFromValue])
+
+    useLayoutEffect(() => {
+        const last = lastEmittedRef.current
+        heldAppendRef.current = composingRef.current && last !== null && value.startsWith(last)
+            ? value.slice(last.length)
+            : ''
+        if (value === last || heldAppendRef.current) return
+        applyExternalValue(value)
+    }, [value, applyExternalValue])
+
+    /** Add the held text after what the editor now contains. */
+    const commitHeldAppend = useCallback((root: HTMLElement): string => {
+        const held = heldAppendRef.current
+        heldAppendRef.current = ''
+        const text = serializeComposerSegments(segmentsFromEditor(root))
+        const next = `${text}${!text || /\s$/.test(text) || /^\s/.test(held) ? '' : ' '}${held}`
+        applyExternalValue(next, root.contains(document.activeElement) ? getMirrorSelection(root) : undefined)
+        onValueChange(next)
+        return next
+    }, [applyExternalValue, onValueChange])
 
     const onFocusRef = useRef(onFocus)
     onFocusRef.current = onFocus
@@ -871,6 +893,7 @@ export const RichComposerInput = forwardRef<RichComposerInputHandle, Props>(func
         flushSerializedText: () => {
             const root = rootRef.current
             if (!root) return value
+            if (heldAppendRef.current) return commitHeldAppend(root)
             const segments = segmentsFromEditor(root)
             const serialized = serializeComposerSegments(segments)
             lastEmittedRef.current = serialized
@@ -905,7 +928,7 @@ export const RichComposerInput = forwardRef<RichComposerInputHandle, Props>(func
             const serialized = commitSegments(root, result.segments, result.selection)
             return { text: serialized, selection: result.selection }
         },
-    }), [commitSegments, onMirrorChange, onValueChange, recordUndo, value])
+    }), [commitHeldAppend, commitSegments, onMirrorChange, onValueChange, recordUndo, value])
 
     useEffect(() => () => {
         if (tooltipTimerRef.current) clearTimeout(tooltipTimerRef.current)
@@ -1247,7 +1270,8 @@ export const RichComposerInput = forwardRef<RichComposerInputHandle, Props>(func
                 onCompositionEnd={() => {
                     composingRef.current = false
                     onEdit?.()
-                    emitFromDom()
+                    if (rootRef.current && heldAppendRef.current) commitHeldAppend(rootRef.current)
+                    else emitFromDom()
                 }}
                 onKeyUp={() => {
                     const root = rootRef.current

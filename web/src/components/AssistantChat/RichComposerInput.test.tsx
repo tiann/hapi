@@ -325,6 +325,36 @@ describe('RichComposerInput controlled synchronization', () => {
         expect(event.defaultPrevented).toBe(false)
     })
 
+    it.each([
+        ['typed', '你好', 'typed spoken', 'typed你好 spoken'],
+        ['', '你好', 'spoken', '你好 spoken'],
+    ])('adds text appended while composing on %j after the IME text', (base, composed, appended, expected) => {
+        const onValueChange = vi.fn()
+        const props = { onValueChange, onMirrorChange: () => {} }
+        const { rerender } = render(<RichComposerInput {...props} value={base} />)
+        const editor = screen.getByTestId('rich-composer-input')
+
+        fireEvent.compositionStart(editor)
+        editor.textContent = base + composed
+        fireEvent.input(editor)
+        rerender(<RichComposerInput {...props} value={appended} />)
+        expect(editor.textContent).toBe(base + composed)
+
+        fireEvent.compositionEnd(editor)
+        expect(onValueChange).toHaveBeenLastCalledWith(expected)
+        expect(editor.textContent).toBe(expected)
+    })
+
+    it('applies a replaced value immediately during composition', () => {
+        const props = { onValueChange: () => {}, onMirrorChange: () => {} }
+        const { rerender } = render(<RichComposerInput {...props} value="typed" />)
+        const editor = screen.getByTestId('rich-composer-input')
+        fireEvent.compositionStart(editor)
+        editor.textContent = 'typed你'
+        rerender(<RichComposerInput {...props} value="replacement" />)
+        expect(editor.textContent).toBe('replacement')
+    })
+
     it('does not forward Enter while composition is active', () => {
         const onKeyDown = vi.fn()
         render(
