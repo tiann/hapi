@@ -112,7 +112,11 @@ export class StorageUsageService {
     }
 
     private newestMessageAt(sessionId: string): number {
-        return this.store.messages.getNewestMessagePosition(sessionId)?.at ?? 0
+        // A CLI that was offline can deliver old output now, with its old time.
+        return Math.max(
+            this.store.messages.getNewestMessagePosition(sessionId)?.at ?? 0,
+            this.store.messages.getLastReceivedAt(sessionId)
+        )
     }
 
     private listSessions(engine: SyncEngine, namespace: string): StorageUsageSession[] | null {

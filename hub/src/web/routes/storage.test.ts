@@ -85,7 +85,7 @@ describe('storage usage and clean-up', () => {
             // Sessions can only be created now, so move them into the past.
             const usedAt = Date.now() - daysAgo * DAY
             db.prepare('UPDATE sessions SET updated_at = ?, last_user_message_at = ? WHERE id = ?').run(usedAt, usedAt, id)
-            db.prepare('UPDATE messages SET created_at = ?, invoked_at = ? WHERE session_id = ?').run(usedAt, usedAt, id)
+            db.prepare('UPDATE messages SET created_at = ?, invoked_at = ?, received_at = ? WHERE session_id = ?').run(usedAt, usedAt, usedAt, id)
             engine.getSession(id)!.updatedAt = usedAt
             engine.getSession(id)!.lastUserMessageAt = usedAt
             engine.getSession(id)!.activeAt = usedAt
@@ -140,13 +140,15 @@ describe('storage usage and clean-up', () => {
             hub.addSession('active', 100),
             hub.addSession('job', 100),
             hub.addSession('ran today', 100),
-            hub.addSession('agent wrote today', 100)
+            hub.addSession('agent wrote today', 100),
+            hub.addSession('old output arrived today', 100)
         ]
         hub.engine.getSession(kept[6])!.activeAt = Date.now()
         hub.engine.getSession(kept[3])!.globalPinned = true
         hub.engine.getSession(kept[4])!.active = true
         hub.store.sessionJobs.upsert(kept[5], 'import', { label: 'Import', status: 'running' })
         hub.store.messages.addMessage(kept[7], { role: 'agent', content: 'still working' })
+        hub.db.prepare('UPDATE messages SET received_at = ? WHERE session_id = ?').run(Date.now(), kept[8])
         const tenant = hub.engine.getOrCreateSession('tenant', {
             path: '/tmp/project', host: 'localhost', lifecycleState: 'archived'
         }, null, 'tenant')
@@ -169,7 +171,7 @@ describe('storage usage and clean-up', () => {
 
         const { cleanup } = await hub.poll((usage) => !usage.cleanup!.running && usage.scan === 'done')
         expect(cleanup).toEqual({
-            running: false, total: 9, deleted: 1, failed: [{ id: stuck, title: 'stuck', error: 'Fork is pending' }]
+            running: false, total: 10, deleted: 1, failed: [{ id: stuck, title: 'stuck', error: 'Fork is pending' }]
         })
         expect(hub.store.sessions.getSession(old)).toBeNull()
         for (const id of [stuck, tenant.id, ...kept]) expect(hub.store.sessions.getSession(id)).not.toBeNull()
