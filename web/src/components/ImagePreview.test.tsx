@@ -321,4 +321,34 @@ describe('ImagePreview HEIC fallback', () => {
         createObjectURL.mockRestore()
         revokeObjectURL.mockRestore()
     })
+
+    it('releases every converted URL after leaving and returning to an image mid-conversion', async () => {
+        let created = 0
+        const createObjectURL = vi.spyOn(URL, 'createObjectURL').mockImplementation(() => `blob:converted-${created++}`)
+        const revokeObjectURL = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {})
+        let finish: (blob: Blob) => void = () => {}
+        heicTo.mockReset().mockReturnValue(new Promise<Blob>((resolve) => { finish = resolve }))
+        const view = render(
+            <>
+                <ImagePreview src={heicSource('leave')} fileName="leave.heic" label="Leave" />
+                <ImagePreview src="/other.png" fileName="other.png" label="Other" />
+            </>
+        )
+
+        fireEvent.click(screen.getByRole('button', { name: /leave/i }))
+        const dialog = within(screen.getByRole('dialog'))
+        fireEvent.error(dialog.getByRole('img', { name: 'Leave' }))
+        await waitFor(() => expect(heicTo).toHaveBeenCalledTimes(1))
+        fireEvent.click(screen.getByRole('button', { name: 'Next image' }))
+        fireEvent.click(screen.getByRole('button', { name: 'Previous image' }))
+        fireEvent.error(dialog.getByRole('img', { name: 'Leave' }))
+        finish(new Blob(['jpeg'], { type: 'image/jpeg' }))
+        await waitFor(() => expect(dialog.getByRole('img', { name: 'Leave' })).toHaveAttribute('src', expect.stringContaining('blob:converted')))
+
+        view.unmount()
+        const urls = createObjectURL.mock.results.map((result) => result.value)
+        expect(revokeObjectURL.mock.calls.map(([url]) => url)).toEqual(urls)
+        createObjectURL.mockRestore()
+        revokeObjectURL.mockRestore()
+    })
 })

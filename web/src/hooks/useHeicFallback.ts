@@ -47,7 +47,8 @@ function convertHeic(src: string): Promise<Blob | null> {
  * `onError` runs only when the image cannot be shown at all.
  */
 export function useHeicFallback(src: string, onError?: ImageErrorHandler) {
-    const [converted, setConverted] = useState<{ src: string; url: string } | null>(null)
+    const [converted, setConverted] = useState<{ src: string; blob: Blob } | null>(null)
+    const [objectUrl, setObjectUrl] = useState<{ src: string; url: string } | null>(null)
     const [convertingSrc, setConvertingSrc] = useState<string | null>(null)
     const srcRef = useRef(src)
     const onErrorRef = useRef(onError)
@@ -63,10 +64,12 @@ export function useHeicFallback(src: string, onError?: ImageErrorHandler) {
 
     useEffect(() => {
         if (!converted) return
-        return () => URL.revokeObjectURL(converted.url)
+        const url = URL.createObjectURL(converted.blob)
+        setObjectUrl({ src: converted.src, url })
+        return () => URL.revokeObjectURL(url)
     }, [converted])
 
-    const url = converted?.src === src ? converted.url : null
+    const url = objectUrl?.src === src ? objectUrl.url : null
 
     const handleError = useCallback<ImageErrorHandler>((event) => {
         if (url || !/^(?:data|blob):/i.test(src)) {
@@ -78,7 +81,7 @@ export function useHeicFallback(src: string, onError?: ImageErrorHandler) {
             if (srcRef.current !== src) return
             setConvertingSrc(null)
             if (blob) {
-                setConverted({ src, url: URL.createObjectURL(blob) })
+                setConverted({ src, blob })
             } else {
                 onErrorRef.current?.(event)
             }

@@ -1,3 +1,4 @@
+import { getFileMimeType } from './fileAttachments'
 import { randomId } from './randomId'
 import { shareTargetPathname } from './sharePath'
 
@@ -349,7 +350,7 @@ export async function buildSharePayloadFromFormData(
     const fileEntries = formData.getAll('files').filter((entry): entry is File => entry instanceof File)
     const files: ShareTransferFile[] = fileEntries.map((file) => ({
         name: file.name,
-        type: file.type || 'application/octet-stream',
+        type: getFileMimeType(file),
         blob: file
     }))
     return { title, text, url, files, createdAt: now }

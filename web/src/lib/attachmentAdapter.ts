@@ -7,7 +7,7 @@ import {
 } from '@hapi/protocol/apiTypes'
 import { ApiError, type ApiClient } from '@/api/client'
 import type { AttachmentMetadata } from '@/types/api'
-import { isImageMimeType } from '@/lib/fileAttachments'
+import { getFileMimeType, isImageMimeType } from '@/lib/fileAttachments'
 import { randomId } from '@/lib/randomId'
 import { getRestoredUploadMetadata } from '@/lib/composer-attachment-drafts'
 import type { AttachmentDraftHandoff } from '@/lib/composer-draft-transfer'
@@ -99,7 +99,7 @@ export function createAttachmentAdapter(
                     id: restored.id,
                     type: 'file',
                     name: file.name,
-                    contentType: file.type || 'application/octet-stream',
+                    contentType: getFileMimeType(file),
                     file,
                     status: { type: 'requires-action', reason: 'composer-send' },
                     path: restored.path,
@@ -110,7 +110,7 @@ export function createAttachmentAdapter(
             }
 
             const id = restored?.id ?? randomId()
-            const contentType = file.type || 'application/octet-stream'
+            const contentType = getFileMimeType(file)
             const makeIncomplete = (retryable: boolean): PendingUploadAttachment => ({
                 id,
                 type: 'file',
