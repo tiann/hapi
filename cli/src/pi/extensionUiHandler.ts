@@ -1,6 +1,13 @@
 import { z } from 'zod';
 import type { ApiSessionClient } from '@/api/apiSession';
 import type { AgentState } from '@/api/types';
+import {
+    AgentStateDisplayWriter,
+    MAX_DISPLAY_KEYS,
+    sanitizeDisplayKey,
+    sanitizeDisplayLine,
+    withStatusLine,
+} from '@/agent/agentStateDisplay';
 import { applySessionDisplayRename } from '@/agent/sessionDisplayRename';
 import { RPC_METHODS } from '@hapi/protocol/rpcMethods';
 import { logger } from '@/ui/logger';
@@ -63,32 +70,8 @@ export function getExtensionUiCleanupTimeout(timeout: number | undefined): numbe
 type PiWidgetPlacement = 'aboveEditor' | 'belowEditor';
 type PiExtensionUiState = NonNullable<AgentState['piExtensionUi']>;
 
-// Caps keep a runaway extension from flooding the session state.
-const EXT_UI_MAX_KEYS = 16;
-const EXT_UI_MAX_KEY = 64;
 const EXT_UI_MAX_LINE = 200;
 const EXT_UI_MAX_WIDGET_LINES = 10;
-
-// OSC/CSI escape sequences, then any remaining control characters. Extensions
-// often pass themed (ANSI-colored) text, which is meaningless in the web UI.
-const ANSI_SEQUENCE = /\u001b\][^\u0007\u001b]*(?:\u0007|\u001b\\)|\u001b\[[0-?]*[ -/]*[@-~]|\u001b[@-Z\\-_]/g;
-const CONTROL_CHARS = /[\u0000-\u001f\u007f-\u009f]+/g;
-
-function sanitizeLine(value: string, max: number, keepIndent = false): string {
-    const clean = value.replace(ANSI_SEQUENCE, '').replace(CONTROL_CHARS, ' ');
-    return (keepIndent ? clean.trimEnd() : clean.trim()).slice(0, max);
-}
-
-// Keys identify entries and are never rendered, so use them verbatim; an
-// over-long key is rejected rather than truncated or normalized (either could
-// merge two different keys).
-function sanitizeKey(value: string): string {
-    return value.length <= EXT_UI_MAX_KEY && value !== '__proto__' ? value : '';
-}
-
-// Display updates can arrive faster than the hub acknowledges writes, and the
-// agent-state lock is shared with dialog requests. Coalesce them.
-const EXT_UI_PUBLISH_DELAY_MS = 1000;
 
 function requestToolName(request: PendingExtensionRequest): string {
     return request.method === 'confirm' ? 'PiExtensionConfirm' : 'request_user_input';
@@ -167,10 +150,10 @@ export class PiExtensionUiHandler {
     private readonly pending = new Map<string, PendingEntry>();
     private readonly tombstonedIds = new Set<string>();
     private ui: PiExtensionUiState = {};
-    private publishTimer: ReturnType<typeof setTimeout> | null = null;
-    private publishQueued = false;
+    private readonly display: AgentStateDisplayWriter<'piExtensionUi'>;
 
     constructor(private readonly options: PiExtensionUiHandlerOptions) {
+        this.display = new AgentStateDisplayWriter(options.session, 'piExtensionUi');
         // A new handler means a new Pi process: drop status/widgets the previous
         // one left in the persisted state. Only touches state when stale data exists.
         if (options.session.getAgentStateSnapshot?.()?.piExtensionUi) this.publish({});
@@ -218,25 +201,14 @@ export class PiExtensionUiHandler {
     }
 
     private setStatus(rawKey: string, rawText: string | undefined): void {
-        const key = sanitizeKey(rawKey);
-        if (!key) return;
-        const text = rawText === undefined ? '' : sanitizeLine(rawText, EXT_UI_MAX_LINE);
-        const status = { ...this.ui.status };
-        if (!text) {
-            if (!Object.hasOwn(status, key)) return;
-            delete status[key];
-        } else {
-            if (status[key] === text) return;
-            if (!Object.hasOwn(status, key) && Object.keys(status).length >= EXT_UI_MAX_KEYS) return;
-            status[key] = text;
-        }
-        this.publish({ ...this.ui, status });
+        const status = withStatusLine(this.ui.status ?? {}, rawKey, rawText, EXT_UI_MAX_LINE);
+        if (status) this.publish({ ...this.ui, status });
     }
 
     private setWidget(rawKey: string, rawLines: string[] | undefined, placement: PiWidgetPlacement = 'aboveEditor'): void {
-        const key = sanitizeKey(rawKey);
+        const key = sanitizeDisplayKey(rawKey);
         if (!key) return;
-        const lines = (rawLines ?? []).slice(0, EXT_UI_MAX_WIDGET_LINES).map((line) => sanitizeLine(line, EXT_UI_MAX_LINE, true));
+        const lines = (rawLines ?? []).slice(0, EXT_UI_MAX_WIDGET_LINES).map((line) => sanitizeDisplayLine(line, EXT_UI_MAX_LINE, true));
         const widgets = { ...this.ui.widgets };
         const prev = Object.hasOwn(widgets, key) ? widgets[key] : undefined;
         if (lines.every((line) => !line.trim())) {
@@ -244,7 +216,7 @@ export class PiExtensionUiHandler {
             delete widgets[key];
         } else {
             if (prev && prev.placement === placement && prev.lines.join('\n') === lines.join('\n')) return;
-            if (!prev && Object.keys(widgets).length >= EXT_UI_MAX_KEYS) return;
+            if (!prev && Object.keys(widgets).length >= MAX_DISPLAY_KEYS) return;
             widgets[key] = { lines, placement };
         }
         this.publish({ ...this.ui, widgets });
@@ -255,26 +227,7 @@ export class PiExtensionUiHandler {
         const status = next.status && Object.keys(next.status).length ? next.status : undefined;
         const widgets = next.widgets && Object.keys(next.widgets).length ? next.widgets : undefined;
         this.ui = { status, widgets };
-        if (this.publishTimer) return;
-        this.publishTimer = setTimeout(() => {
-            this.publishTimer = null;
-            // The updater runs when the state lock is free and reads the latest
-            // display then, so one waiting write is enough. More would hold up
-            // dialog requests, which share the lock.
-            if (this.publishQueued) return;
-            this.publishQueued = true;
-            let started = false;
-            this.options.session.updateAgentState((currentState) => {
-                // A version mismatch runs this again; by then the flag may
-                // belong to the next write.
-                if (!started) this.publishQueued = false;
-                started = true;
-                const value = this.ui.status || this.ui.widgets ? this.ui : undefined;
-                const { piExtensionUi: _old, ...rest } = currentState;
-                return (value ? { ...rest, piExtensionUi: value } : rest) satisfies AgentState;
-            });
-        }, EXT_UI_PUBLISH_DELAY_MS);
-        this.publishTimer.unref?.();
+        this.display.write(status || widgets ? this.ui : undefined);
     }
 
     cancelAll(reason: string, options: { sendResponse?: boolean } = {}): void {

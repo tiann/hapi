@@ -1,0 +1,18 @@
+{
+    "description": "The peer ended first; the reason is kept.",
+    "expected": {
+        "childName": "worker: fix the parser",
+        "childSessionId": "f3b1c2d4-0000-4000-8000-000000000001",
+        "covers": 1,
+        "replies": [],
+        "unanswered": [
+            {
+                "reason": "it stopped before replying",
+                "type": "died"
+            }
+        ]
+    },
+    "fixtureVersion": 2,
+    "name": "died",
+    "text": "[hapi receipt] Worker \"[worker: fix the parser](/sessions/f3b1c2d4-0000-4000-8000-000000000001)\" ended before finishing (it stopped before replying). Check it with inspect_peer."
+}
