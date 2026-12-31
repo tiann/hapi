@@ -112,6 +112,7 @@ const FREE_PAGES_CHECK_INTERVAL_MS = 60_000
 /** Fewer free pages (about 10 MB) are left for new messages to reuse. */
 const FREE_PAGES_MIN = 2_500
 const FREE_PAGES_STEP_MS = 20
+const FREE_PAGES_PER_CHECKPOINT = 500
 
 /** Startup notify backfill bounds (#1717) — see `backfillRecentNotifySignals`. */
 const NOTIFY_BACKFILL_MAX_SESSIONS = 200
@@ -586,34 +587,39 @@ export class SyncEngine {
     /** Gives the space of deleted rows back to the disk, in steps that do not block other work. */
     async releaseFreePages(): Promise<void> {
         if (this.releasingFreePages) return
+        this.releasingFreePages = true
         try {
-            // Do not grow a pinned WAL before retrying the previous checkpoint.
+            // Never start a second group while a reader still pins the first.
             if (this.checkpointPending) {
                 if (!this.store.checkpoint()) return
                 this.checkpointPending = false
+            } else if (this.store.freePageCount() < FREE_PAGES_MIN) {
+                return
             }
-            if (this.store.freePageCount() < FREE_PAGES_MIN) return
-            this.releasingFreePages = true
-            // A page costs more the longer the free list is, so size the steps by time.
             let pages = 100
             while (this.freePagesTimer) {
-                const startedAt = performance.now()
-                if (!this.store.releaseFreePages(pages)) break
-                this.checkpointPending = true
-                const elapsed = performance.now() - startedAt
-                pages = elapsed > FREE_PAGES_STEP_MS ? Math.max(1, pages >> 1) : Math.min(500, pages * 2)
-                // Pause for as long as the step took, so other work gets half the time.
-                await delay(elapsed)
+                let remaining = FREE_PAGES_PER_CHECKPOINT
+                try {
+                    while (remaining > 0 && this.freePagesTimer) {
+                        const step = Math.min(pages, remaining)
+                        const startedAt = performance.now()
+                        if (!this.store.releaseFreePages(step)) return
+                        this.checkpointPending = true
+                        remaining -= step
+                        const elapsed = performance.now() - startedAt
+                        pages = elapsed > FREE_PAGES_STEP_MS
+                            ? Math.max(1, pages >> 1)
+                            : Math.min(FREE_PAGES_PER_CHECKPOINT, pages * 2)
+                        await delay(elapsed)
+                    }
+                } finally {
+                    // Also flush partial groups on exhaustion or SQLITE_FULL.
+                    if (this.freePagesTimer && this.checkpointPending) this.checkpointPending = !this.store.checkpoint()
+                }
+                if (this.checkpointPending) return
             }
         } catch (error) {
             console.warn('[Hub] Failed to release free database pages', error)
-        }
-        // Even a failed batch can follow completed steps that filled the disk.
-        // Checkpoint those steps before attempting any further writes.
-        try {
-            if (this.freePagesTimer && this.checkpointPending) this.checkpointPending = !this.store.checkpoint()
-        } catch (error) {
-            console.warn('[Hub] Failed to checkpoint released database pages', error)
         } finally {
             this.releasingFreePages = false
         }

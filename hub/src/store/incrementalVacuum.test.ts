@@ -58,8 +58,14 @@ describe('incremental vacuum', () => {
         // A reader can prevent the first checkpoint from truncating the file.
         const reader = new Database(path, { readonly: true })
         reader.exec('BEGIN; SELECT COUNT(*) FROM messages')
+        const free = store.freePageCount()
         try {
             await engine.releaseFreePages()
+            const remaining = store.freePageCount()
+            expect(remaining).toBeLessThan(free)
+            expect(free - remaining).toBeLessThanOrEqual(500)
+            await engine.releaseFreePages()
+            expect(store.freePageCount()).toBe(remaining)
             expect(fs.statSync(`${path}-wal`).size).toBeGreaterThan(0)
         } finally {
             reader.close(true)
