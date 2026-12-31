@@ -21,7 +21,6 @@ import {
 
 // ElevenLabs commits by itself after about 36 seconds of audio.
 const ELEVENLABS_AUTO_COMMIT_MIN_MS = 30_000
-const ELEVENLABS_DRAIN_MS = 1_000
 
 function realtimeBrowserSupport(provider: TranscriptionProvider | null): boolean {
     if (typeof navigator === 'undefined') return false
@@ -229,11 +228,9 @@ export function useRealtimeDictation(config: {
                     const segmentMs = Date.now() - segmentStartedAt
                     segmentStartedAt = Date.now()
                     // After stop(), a commit that ends a long segment may still be
-                    // the service's own. Ours then follows; stop() waits for it.
+                    // the service's own. Ours then follows; stop() waits for it until its deadline.
                     if (!stopping || segmentMs >= ELEVENLABS_AUTO_COMMIT_MIN_MS) {
                         updatePartial(committedText)
-                        const resolveStop = resolveElevenLabsCommitRef.current
-                        if (resolveStop) setTimeout(resolveStop, ELEVENLABS_DRAIN_MS)
                         return
                     }
                     elevenLabsFinalizedRef.current = true

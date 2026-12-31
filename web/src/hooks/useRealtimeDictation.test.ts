@@ -219,8 +219,10 @@ describe('useRealtimeDictation', () => {
             act(() => { stopped = result.current.toggle() })
             act(() => callbacks.onCommittedTranscript({ text: 'automatic' }))
             expect(onFinalTranscript).not.toHaveBeenCalled()
+            await act(() => vi.advanceTimersByTimeAsync(1_200))
+            expect(onFinalTranscript).not.toHaveBeenCalled()
             if (secondCommit) act(() => callbacks.onCommittedTranscript({ text: 'ours' }))
-            await act(async () => { await vi.advanceTimersByTimeAsync(1_000); await stopped })
+            await act(async () => { await vi.advanceTimersByTimeAsync(1_300); await stopped })
             expect(onFinalTranscript).toHaveBeenCalledExactlyOnceWith(secondCommit ? 'automatic ours' : 'automatic')
             expect(result.current.status).toBe('disconnected')
         } finally { vi.useRealTimers() }
