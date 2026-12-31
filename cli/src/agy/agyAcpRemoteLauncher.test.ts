@@ -512,6 +512,7 @@ describe('AgyAcpRemoteLauncher', () => {
             message: 'Failed to start agy acp (requires Antigravity CLI 1.5.0 or newer): unknown command "acp"'
         });
         expect(client.emitMessagesConsumed).not.toHaveBeenCalled();
+        expect(sessionEvents(client)).toContainEqual({ type: 'abort-restore', text: 'hello' });
         queue.close();
     });
 
