@@ -347,6 +347,33 @@ describe('RichComposerInput controlled synchronization', () => {
         expect(editor.textContent).toBe(expected)
     })
 
+    it('keeps the IME text and the held append when only a callback changes', () => {
+        const ref = createRef<RichComposerInputHandle>()
+        const props = { onValueChange: vi.fn(), onMirrorChange: () => {} }
+        const { rerender } = render(<RichComposerInput ref={ref} {...props} value="typed" />)
+        const editor = screen.getByTestId('rich-composer-input')
+        fireEvent.compositionStart(editor)
+        editor.textContent = 'typed你'
+        ref.current!.expectAppend('typed spoken')
+        rerender(<RichComposerInput ref={ref} {...props} value="typed spoken" />)
+        rerender(<RichComposerInput ref={ref} {...props} value="typed spoken" resolveSessionMentionTooltip={() => null} />)
+        fireEvent.compositionEnd(editor)
+        expect(props.onValueChange).toHaveBeenLastCalledWith('typed你 spoken')
+    })
+
+    it('applies a replacement that equals the text from before the held append', () => {
+        const ref = createRef<RichComposerInputHandle>()
+        const props = { onValueChange: vi.fn(), onMirrorChange: () => {} }
+        const { rerender } = render(<RichComposerInput ref={ref} {...props} value="typed" />)
+        const editor = screen.getByTestId('rich-composer-input')
+        fireEvent.compositionStart(editor)
+        editor.textContent = 'typed你'
+        ref.current!.expectAppend('typed spoken')
+        rerender(<RichComposerInput ref={ref} {...props} value="typed spoken" />)
+        rerender(<RichComposerInput ref={ref} {...props} value="typed" />)
+        expect(editor.textContent).toBe('typed')
+    })
+
     it('applies a replaced value immediately during composition', () => {
         const props = { onValueChange: () => {}, onMirrorChange: () => {} }
         const { rerender } = render(<RichComposerInput {...props} value="typed" />)
