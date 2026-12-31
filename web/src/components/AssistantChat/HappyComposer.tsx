@@ -608,6 +608,7 @@ export function HappyComposer(props: {
         if (pending && composerTextRef.current === pending.text && text !== pending.text) {
             pending.submitText = text
         }
+        richInputRef.current?.expectAppend(text)
         api.composer().setText(text)
     }, [api])
     const voiceInput = useVoiceInputPreferences(props.voiceTranscriptionApi ?? null)
@@ -1292,7 +1293,7 @@ export function HappyComposer(props: {
                 } else {
                     await dictation.toggle()
                 }
-            } else if (dictation.status === 'connected') {
+            } else if (dictation.status === 'connected' && !richInputRef.current?.isComposing()) {
                 // Attachments, schedules and scratchlist parks need the regular
                 // send path: insert the transcript first, then submit the draft.
                 submitAfterDictationRef.current = {
@@ -1306,6 +1307,7 @@ export function HappyComposer(props: {
                 }
                 await dictation.stopAndInsert(props.sessionId ?? '')
             } else {
+                // An open IME composition is not final text: add the transcript, then wait for a fresh Send.
                 await dictation.toggle()
             }
             return

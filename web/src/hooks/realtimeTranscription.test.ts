@@ -63,6 +63,22 @@ describe('browser-local realtime transcription', () => {
         session.cancel()
     })
 
+    it.each([true, false])('marks the text as incomplete when recognition aborts after stop (%s)', async (aborts) => {
+        const { constructor } = installBrowserLocalSpeechRecognition(() => 'available')
+        let recognition!: InstanceType<typeof constructor>
+        vi.stubGlobal('SpeechRecognition', class extends constructor {
+            constructor() { super(); recognition = this }
+        })
+        const callbacks = browserLocalCallbacks()
+        const session = await startBrowserLocalTranscription({ language: 'en-US', callbacks })
+        recognition.onresult!({ results: [[{ transcript: 'words' }]] } as unknown as Event)
+        const stopped = session.stop()
+        if (aborts) recognition.onerror!({ error: 'aborted' } as unknown as Event)
+        recognition.onend!()
+        await stopped
+        expect(callbacks.onFinal).toHaveBeenCalledExactlyOnceWith('words', aborts)
+    })
+
     it('shares one successful native probe across concurrent browser-local starts', async () => {
         let resolveAvailable!: (status: string) => void
         const available = vi.fn(() => new Promise<string>((resolve) => { resolveAvailable = resolve }))
