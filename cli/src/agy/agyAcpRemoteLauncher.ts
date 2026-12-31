@@ -1830,14 +1830,25 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
     }
 
     /** Runs right before the prompt goes out, so work agy starts by itself until then does not get Auto. */
-    private async enableAutoMode(backend: AcpSdkBackend, acpSessionId: string): Promise<boolean> {
+    private async enableAutoMode(turn: AgyTurn, backend: AcpSdkBackend, acpSessionId: string): Promise<boolean> {
         this.autoModeArmed = true;
         try {
             await this.sendAcpModeWithTimeout(backend, acpSessionId, 'auto', 10_000);
             return true;
         } catch (error) {
             this.reportTurnError(`Failed to switch Antigravity mode: ${errorMessage(error)}`);
+            // agy may still apply the request, even after a reset, so its mode is unknown.
+            this.autoModeArmed = false;
+            turn.autoReset = this.stopAgy(backend).then(() => 'lost');
             return false;
+        }
+    }
+
+    private async stopAgy(backend: AcpSdkBackend): Promise<void> {
+        try {
+            await this.retireBackend(backend);
+        } catch (error) {
+            logger.debug('[agy-acp] Failed to retire backend of an Auto turn', error);
         }
     }
 
@@ -1867,11 +1878,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
         // Stopped before late output ends, because agy could start work in Auto
         // until then. Output that has arrived is still shown. A closed transport
         // does not prove the process is gone.
-        try {
-            await this.retireBackend(backend);
-        } catch (error) {
-            logger.debug('[agy-acp] Failed to retire backend after an Auto turn', error);
-        }
+        await this.stopAgy(backend);
         return outcome;
     }
 
@@ -2103,7 +2110,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
             let autoReady = false;
             const prepareForPrompt = async (): Promise<void> => {
                 if (live) await beginWindow();
-                if (autoTurn && !turn.aborted) autoReady = await this.enableAutoMode(backend, acpSessionId);
+                if (autoTurn && !turn.aborted) autoReady = await this.enableAutoMode(turn, backend, acpSessionId);
             };
             const prompt: PromptContent[] = await buildAgyPromptContent(backend, message, mode.imageAttachments, {
                 sessionId: session.client.sessionId,

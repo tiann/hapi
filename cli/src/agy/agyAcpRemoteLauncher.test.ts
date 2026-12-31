@@ -1321,7 +1321,8 @@ describe('AgyAcpRemoteLauncher', () => {
         await launch(session, [backend]).run;
 
         expect(backend.prompts).toEqual([]);
-        expect(backend.setModeCalls).toEqual(['auto', 'default']);
+        expect(backend.setModeCalls).toEqual(['auto']);
+        expect(backend.disconnected).toBe(true);
         expect(sessionEvents(session.client as never)).toContainEqual({
             type: 'error',
             message: 'Failed to switch Antigravity mode: switch refused'
@@ -6280,7 +6281,7 @@ describe('AgyAcpRemoteLauncher Auto reset timing', () => {
         await run;
     });
 
-    it('fails a hung Auto enable after 10 s and still resets Auto', async () => {
+    it('stops agy after a hung Auto enable, which it could still apply later', async () => {
         vi.useFakeTimers();
         try {
             const { session, queue, client } = makeSession();
@@ -6293,13 +6294,16 @@ describe('AgyAcpRemoteLauncher Auto reset timing', () => {
                     await new Promise<void>(() => {});
                 }
             };
+            const replacement = new FakeAgyBackend();
+            replacement.availableModes = ['default', 'auto'];
             queue.push('auto-turn', { permissionMode: 'auto' }, 'a');
 
-            const { run } = launch(session, [backend]);
+            const { run } = launch(session, [backend, replacement]);
             await vi.advanceTimersByTimeAsync(0);
             await vi.advanceTimersByTimeAsync(0);
             expect(backend.setModeCalls).toEqual(['auto']);
             expect(backend.prompts).toEqual([]);
+            expect(backend.disconnected).toBe(false);
 
             await vi.advanceTimersByTimeAsync(10_000);
 
@@ -6310,9 +6314,13 @@ describe('AgyAcpRemoteLauncher Auto reset timing', () => {
                 });
             });
             expect(backend.prompts).toEqual([]);
-            await vi.waitFor(() => {
-                expect(backend.setModeCalls).toEqual(['auto', 'default']);
-            });
+            await vi.waitFor(() => expect(backend.disconnected).toBe(true));
+            expect(backend.setModeCalls).toEqual(['auto']);
+
+            queue.push('plain turn', { permissionMode: 'request-review' }, 'b');
+            await vi.waitFor(() => expect(replacement.prompts).toHaveLength(1));
+            expect(backend.prompts).toEqual([]);
+            expect(replacement.setModeCalls).toEqual(['default']);
 
             queue.close();
             await run;
