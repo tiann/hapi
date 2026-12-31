@@ -1028,6 +1028,22 @@ it('keeps the active round measurable when only the hub reconnects', async () =>
         command(4);
         await vi.waitFor(() => expect(f.native.responses).toHaveLength(2));
     });
+
+    it('does not count a YOLO selection that was reported as failed', async () => {
+        const f = await fixture({ attached: true });
+        await f.root.activate();
+        const threadSettings = { model: 'mock', approvalPolicy: 'on-request', approvalsReviewer: 'user', sandboxPolicy: { type: 'dangerFullAccess' } };
+        vi.spyOn(f.root.client, 'request').mockImplementationOnce(async () => {
+            f.native.notify('thread/settings/updated', { threadId: 'thread', threadSettings });
+            await f.drain();
+            throw new Error('connection lost');
+        });
+        await expect(f.root.applySettings({ permissionMode: 'yolo' })).rejects.toThrow('connection lost');
+        f.native.serverRequest({ id: 1, method: 'item/commandExecution/requestApproval',
+            params: { threadId: 'thread', turnId: 'turn', itemId: 'command-1', command: 'rm -rf build' } });
+        await vi.waitFor(() => expect(Object.values(f.state().requests ?? {})).toHaveLength(1));
+        expect(f.native.responses).toHaveLength(0);
+    });
 });
 
 describe('shared plan actions', () => {
