@@ -17,6 +17,44 @@ import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node
 import { join, delimiter as pathDelimiter } from 'node:path'
 import { tmpdir } from 'node:os'
 
+/**
+ * Quote one argv element using the CommandLineToArgvW escaping convention.
+ * Duplicated from cli/src/modules/common/shellQuote.ts's
+ * windowsWorkspacePathQuote (hub cannot import cli's path-aliased internals;
+ * this file is already duplicated byte-for-byte between cli and hub per the
+ * file-level comment above). Needed because this probe spawns with
+ * `shell: true` on win32, where Node joins [command, ...args] into one
+ * string with no per-argument quoting — a cwd containing a space would
+ * otherwise split into multiple argv tokens and truncate --workspace's
+ * value. % and ! are permitted (ordinary in real Windows directory names,
+ * e.g. "100% done"), unlike shellQuote.ts's windowsCommandQuote, which
+ * rejects them for its different use case (arbitrary hook command text,
+ * where cmd.exe's %VAR%/delayed-expansion is a real injection risk). CR/LF
+ * are still rejected — not valid in real Windows paths, and worth closing
+ * as an injection vector for free. If this algorithm changes, update
+ * shellQuote.ts's copy too (and vice versa).
+ */
+export function windowsWorkspacePathQuote(value: string): string {
+    if (/[\r\n]/.test(value)) {
+        throw new Error('Windows ACP probe workspace path cannot contain CR or LF')
+    }
+    if (value.length > 0 && !/[\s"&|<>^()]/.test(value)) return value
+    let result = '"'
+    let backslashes = 0
+    for (const char of value) {
+        if (char === '\\') {
+            backslashes += 1
+        } else if (char === '"') {
+            result += '\\'.repeat(backslashes * 2 + 1) + '"'
+            backslashes = 0
+        } else {
+            result += '\\'.repeat(backslashes) + char
+            backslashes = 0
+        }
+    }
+    return result + '\\'.repeat(backslashes * 2) + '"'
+}
+
 export interface AcpProbeOptions {
     /** Path to the `agent` binary. Default 'agent'. */
     agentBinary?: string
@@ -55,6 +93,18 @@ export interface AcpProbeOptions {
      * isolation, not its binary lookup).
      */
     agentLookupHome?: string
+    /**
+     * Workspace directory to trust for this `agent acp` spawn. Cursor CLI
+     * >= 2026.12 refuses `session/new` AND `session/load` with a
+     * "Workspace Trust Required" error unless the workspace is pre-trusted
+     * via --trust/--workspace — this is enforced per-request against the
+     * `cwd` param of the ACP call, NOT against the spawned process's own
+     * cwd. Must match the `cwd` the caller later passes to loadSession()/
+     * prompt(). When omitted, the probe spawns without --trust/--workspace
+     * (matches pre-2026.12 behavior; existing lock-dance unit tests don't
+     * set this).
+     */
+    cwd?: string
 }
 
 /**
@@ -287,7 +337,13 @@ export class AcpVerifyProbe {
         const existingPath = baseEnv.PATH ?? ''
         const augmentedPath = [existingPath, ...cursorBins].filter(Boolean).join(pathDelimiter)
         const spawnEnv = { ...baseEnv, PATH: augmentedPath }
-        const proc = spawn(this.options.agentBinary ?? 'agent', ['acp'], {
+        // Cursor CLI >= 2026.12 workspace-trust gate (tiann/hapi#401):
+        // --workspace must equal the `cwd` the caller will pass to
+        // loadSession()/prompt() — the CLI checks ACP request `cwd` params
+        // against --workspace, not this spawn's own process cwd.
+        const workspaceArg = this.options.cwd && isWin ? windowsWorkspacePathQuote(this.options.cwd) : this.options.cwd
+        const acpArgs = workspaceArg ? ['--trust', '--workspace', workspaceArg, 'acp'] : ['acp']
+        const proc = spawn(this.options.agentBinary ?? 'agent', acpArgs, {
             stdio: ['pipe', 'pipe', 'pipe'],
             env: spawnEnv,
             shell: isWin,
