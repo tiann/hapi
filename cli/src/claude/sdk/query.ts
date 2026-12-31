@@ -131,7 +131,9 @@ export class Query implements AsyncIterableIterator<SDKMessage> {
                             }
                             continue
                         } else if (message.type === 'control_request') {
-                            await this.handleControlRequest(message as unknown as CanUseToolControlRequest)
+                            // Not awaited, like the official SDK: an unanswered approval must not
+                            // hold back later requests, cancellations or control responses.
+                            void this.handleControlRequest(message as unknown as CanUseToolControlRequest)
                             continue
                         } else if (message.type === 'control_cancel_request') {
                             this.handleControlCancelRequest(message as unknown as ControlCancelRequest)

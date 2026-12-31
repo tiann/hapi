@@ -288,6 +288,8 @@ export const MetadataSchema = z.object({
     agySessionId: z.string().optional(),
     /** Set while an agy session runs on `agy acp`; absent otherwise. */
     agyProtocol: z.literal('acp').optional(),
+    /** Mode ids advertised by agy ACP `session/new`/`session/load`/`session/resume`; gates agy-only modes such as `auto`. */
+    agyAvailableModes: z.array(z.string()).optional(),
     cursorSessionId: z.string().optional(),
     cursorSessionProtocol: z.enum(['acp', 'stream-json']).optional(),
     // Drives the web `CursorMigrationBanner`:
@@ -606,6 +608,9 @@ export const AgentStateSchema = z.object({
             placement: z.enum(['aboveEditor', 'belowEditor'])
         })).nullish()
     }).nullish(),
+    // Status lines of Claude Code plugins, keyed by plugin name. Absent unless
+    // a plugin shows one.
+    claudePluginStatus: z.record(z.string(), z.string()).nullish(),
     requests: z.record(z.string(), AgentStateRequestSchema).nullish(),
     completedRequests: z.record(z.string(), AgentStateCompletedRequestSchema).nullish()
 })
