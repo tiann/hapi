@@ -480,6 +480,7 @@ export async function startBrowserLocalTranscription(options: {
     let finished = false
     let stopping = false
     let aborted = false
+    let hasInterim = false
 
     const finish = (incomplete = false) => {
         if (finished) return
@@ -496,6 +497,7 @@ export async function startBrowserLocalTranscription(options: {
             else interimParts.push(transcript)
         }
         current = joinTranscriptParts(...finalParts, ...interimParts)
+        hasInterim = interimParts.some((part) => part.trim())
         options.callbacks.onPartial(current)
     }
     recognition.onerror = (event) => {
@@ -507,7 +509,7 @@ export async function startBrowserLocalTranscription(options: {
         options.callbacks.onError(new Error(event.error ? `On-device transcription failed: ${event.error}` : 'On-device transcription failed'))
     }
     recognition.onend = () => {
-        if (stopping) finish(aborted)
+        if (stopping) finish(aborted || hasInterim)
         else if (!finished) {
             finished = true
             options.callbacks.onError(new Error('On-device transcription stopped'))
