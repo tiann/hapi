@@ -22,6 +22,8 @@ vi.mock('./utils/permissionHandler', () => ({
         handleModeChange(): void {}
         denyPendingForSteer(): void {}
         hasPendingRequests = () => false
+        forgetGrants(): void {}
+        getGrantedRules = () => []
     }
 }))
 
