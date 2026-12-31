@@ -1662,6 +1662,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
                     autoApprovalRules: { alwaysToolNameHints: [], alwaysToolIdHints: [], exactToolNames: [] },
                     autoApproveOnce: true,
                     sessionGrants: this.sessionGrants,
+                    sessionPermissionMode: () => session.getPermissionMode(),
                     requiresUser: isAgyQuestionRequest,
                     resolveAutoApproval: (request, mode) =>
                         resolveAgyHapiMcpAutoApproval(request, mode, this.nativeToolNames.get(request.toolCallId)),

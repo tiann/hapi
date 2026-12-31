@@ -56,7 +56,9 @@ function grantFor(request: PermissionRequest, workingDirectory: string): Grant |
         const command = text(input, ['CommandLine'])
         if (!command) return null
         // Not every agy version has these: a named directory, and leaving the sandbox.
-        const parts = ['execute', command, text(input, ['Cwd']), input.BypassSandbox === true]
+        const directory = realLocation(text(input, ['Cwd']) ?? workingDirectory)
+        if (!directory) return null
+        const parts = ['execute', command, directory, input.BypassSandbox === true]
         return { action: 'allow_same_request', key: JSON.stringify(parts) }
     }
     const isFetch = request.kind === 'fetch' && text(input, ['url', 'Url'])

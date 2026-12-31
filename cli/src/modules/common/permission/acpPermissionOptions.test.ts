@@ -207,6 +207,17 @@ describe.each(grantHandlers)('%s HAPI session approval', (name, create) => {
     })
 })
 
+it('stops using approvals as soon as the session switches to plan mode, even during a turn', async () => {
+    let sessionMode = 'default'
+    const { ask, answer, state } = setup((session, backend) => new AcpPermissionHandler(
+        session, backend, () => 'default', { sessionGrants: grants(), sessionPermissionMode: () => sessionMode }
+    ), 'default')
+    ask({ ...agyCommand('make test'), id: 'late' })
+    sessionMode = 'plan'
+    await answer({ id: 'late', approved: true, optionId: 'hapi:allow_same_request' })
+    expect(state().completedRequests?.late).toMatchObject({ status: 'denied' })
+})
+
 it('follows links before it decides that an edit is inside the working directory', () => {
     const root = mkdtempSync(join(tmpdir(), 'hapi-session-grants-'))
     try {

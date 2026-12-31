@@ -108,6 +108,8 @@ export class AcpPermissionHandler extends BasePermissionHandler<PermissionRespon
             // Offer HAPI's own session approval. The launcher owns the grants,
             // because an agent process can be replaced within a conversation.
             sessionGrants?: AcpSessionGrants
+            // The session's mode when it can already differ from the running turn's.
+            sessionPermissionMode?: () => string | undefined
             // Agents that title requests with free text (agy: the command
             // line) turn off the HAPI tool-name hints, which could match it.
             autoApprovalRules?: AutoApprovalRuleSet
@@ -263,7 +265,9 @@ export class AcpPermissionHandler extends BasePermissionHandler<PermissionRespon
     }
 
     private usableGrants(): AcpSessionGrants | undefined {
-        return this.getPermissionMode() === 'plan' ? undefined : this.options.sessionGrants
+        return this.getPermissionMode() === 'plan' || this.options.sessionPermissionMode?.() === 'plan'
+            ? undefined
+            : this.options.sessionGrants
     }
 
     private startUserWait(id: string): void {
