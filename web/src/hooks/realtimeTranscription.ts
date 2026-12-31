@@ -10,7 +10,8 @@ import {
 export interface RealtimeTranscriptionCallbacks {
     onConnected: () => void
     onPartial: (text: string) => void
-    onFinal: (text: string) => void
+    /** `incomplete`: the provider did not confirm the end, so the last words may be missing. */
+    onFinal: (text: string, incomplete?: boolean) => void
     onError: (error: Error) => void
 }
 
@@ -64,11 +65,11 @@ export async function startOpenAIRealtimeTranscription(options: {
         channel.close()
         peer.close()
     }
-    const finish = (text: string) => {
+    const finish = (text: string, incomplete = false) => {
         if (finished) return
         finished = true
         cleanup()
-        options.callbacks.onFinal(text)
+        options.callbacks.onFinal(text, incomplete)
     }
     const fail = (value: unknown) => {
         if (finished) return
@@ -154,12 +155,12 @@ export async function startOpenAIRealtimeTranscription(options: {
             if (finished || stopping) return
             stopping = true
             stream.getTracks().forEach((track) => track.stop())
-            if (channel.readyState !== 'open') return finish(partial)
+            if (channel.readyState !== 'open') return finish(partial, true)
             channel.send(JSON.stringify({ type: 'input_audio_buffer.commit' }))
             await new Promise<void>((resolve) => {
                 stopTimer = setTimeout(() => {
                     clearInterval(check)
-                    finish(partial)
+                    finish(partial, true)
                     resolve()
                 }, 2_500)
                 const check = setInterval(() => {
@@ -236,11 +237,11 @@ export async function startDeepgramRealtimeTranscription(options: {
         if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ type: 'CloseStream' }))
         socket.close()
     }
-    const finish = (text: string) => {
+    const finish = (text: string, incomplete = false) => {
         if (finished) return
         finished = true
         cleanup()
-        options.callbacks.onFinal(text)
+        options.callbacks.onFinal(text, incomplete)
     }
     const fail = (value: unknown) => {
         if (finished) return
@@ -319,7 +320,7 @@ export async function startDeepgramRealtimeTranscription(options: {
             await new Promise<void>((resolve) => {
                 stopTimer = setTimeout(() => {
                     clearInterval(check)
-                    finish(joinTranscriptParts(committed, interim))
+                    finish(joinTranscriptParts(committed, interim), true)
                     resolve()
                 }, 2_500)
                 const check = setInterval(() => {
@@ -479,10 +480,10 @@ export async function startBrowserLocalTranscription(options: {
     let finished = false
     let stopping = false
 
-    const finish = () => {
+    const finish = (incomplete = false) => {
         if (finished) return
         finished = true
-        options.callbacks.onFinal(current)
+        options.callbacks.onFinal(current, incomplete)
     }
     recognition.onresult = (event) => {
         const finalParts: string[] = []
@@ -519,7 +520,7 @@ export async function startBrowserLocalTranscription(options: {
             await new Promise<void>((resolve) => {
                 const timeout = setTimeout(() => {
                     clearInterval(check)
-                    finish()
+                    finish(true)
                     resolve()
                 }, 2_500)
                 const check = setInterval(() => {

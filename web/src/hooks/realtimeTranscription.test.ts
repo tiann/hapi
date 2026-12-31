@@ -247,7 +247,7 @@ describe('OpenAI realtime transcription', () => {
         })), 0)
         await stopping
 
-        expect(callbacks.onFinal).toHaveBeenCalledWith('final text')
+        expect(callbacks.onFinal).toHaveBeenCalledWith('final text', false)
         expect(callbacks.onError).not.toHaveBeenCalled()
         expect(stopTrack).toHaveBeenCalled()
     })
@@ -384,7 +384,7 @@ describe('Deepgram realtime transcription', () => {
         await stopping
 
         expect(callbacks.onPartial).toHaveBeenCalledWith('live')
-        expect(callbacks.onFinal).toHaveBeenCalledWith('final text')
+        expect(callbacks.onFinal).toHaveBeenCalledWith('final text', false)
         expect(callbacks.onError).not.toHaveBeenCalled()
         expect(stopTrack).toHaveBeenCalled()
     })

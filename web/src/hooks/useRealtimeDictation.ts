@@ -67,7 +67,7 @@ export function useRealtimeDictation(config: {
 
     const insertSessionIdRef = useRef<string | null>(null)
 
-    const finish = useCallback(async (text: string) => {
+    const finish = useCallback(async (text: string, incomplete = false) => {
         const pendingSend = sendOnFinishRef.current
         sendOnFinishRef.current = null
         updatePartial('')
@@ -132,6 +132,12 @@ export function useRealtimeDictation(config: {
             }
         } else if (mountedRef.current) {
             onFinalTranscriptRef.current(text)
+            // Send with an attachment submits only a finished transcript.
+            if (incomplete && insertSessionIdRef.current) {
+                setError('The transcript may be incomplete. Check it, then send.')
+                setStatus('error')
+                return
+            }
             setStatus('disconnected')
         } else if (insertSessionIdRef.current) {
             appendTranscriptToDraft(insertSessionIdRef.current, text)
@@ -186,8 +192,8 @@ export function useRealtimeDictation(config: {
             onPartial: (text) => {
                 if (operationRef.current === operation) updatePartial(text)
             },
-            onFinal: (text) => {
-                if (operationRef.current === operation) finish(text)
+            onFinal: (text, incomplete) => {
+                if (operationRef.current === operation) finish(text, incomplete)
             },
             onError: (realtimeError) => {
                 if (operationRef.current === operation) fail(realtimeError)
@@ -253,7 +259,7 @@ export function useRealtimeDictation(config: {
                                 new Promise<void>((resolve) => setTimeout(resolve, 2_500))
                             ])
                         } finally {
-                            if (elevenLabsActiveRef.current && !elevenLabsFinalizedRef.current) finish(partialRef.current)
+                            if (elevenLabsActiveRef.current && !elevenLabsFinalizedRef.current) finish(partialRef.current, true)
                             elevenLabsActiveRef.current = false
                             resolveElevenLabsCommitRef.current = null
                             elevenLabs.close()
