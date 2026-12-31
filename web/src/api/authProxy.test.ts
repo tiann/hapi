@@ -168,6 +168,10 @@ describe('AuthProxyGate', () => {
         await gate.probe()
         expect(gate.isRedirected()).toBe(true)
 
+        fetchMock.mockResolvedValueOnce(new Response('', { status: 502 }))
+        await gate.probe()
+        expect(gate.isRedirected()).toBe(true)
+
         fetchMock.mockImplementation(forwarded)
         await gate.probe()
         expect(gate.isRedirected()).toBe(false)

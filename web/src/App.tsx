@@ -391,6 +391,18 @@ function AppInner() {
         })
     }, [api, selectedSessionId])
 
+    // A chat opened while requests were redirected has no messages yet, and a stream that resumes
+    // without a gap doesn't load them.
+    useEffect(() => {
+        if (!isRedirected || !api || !selectedSessionId) return
+        return () => {
+            if (api.redirectGate?.isRedirected()) return
+            recoverWindowAfterGapResume(api, selectedSessionId).catch((error) => {
+                console.error('Failed to recover the message window after redirected requests:', error)
+            })
+        }
+    }, [api, isRedirected, selectedSessionId])
+
     const translateIncomingToast = useCallback((title: string, body: string): { title: string; body: string } => {
         const normalizedTitle = title.trim()
         const normalizedBody = body.trim()

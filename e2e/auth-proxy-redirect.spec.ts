@@ -50,7 +50,9 @@ function hub(req: IncomingMessage, res: ServerResponse, path: string) {
     }
     if (path === '/api/events') {
         res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache' })
-        res.write(`data: ${JSON.stringify({ type: 'connection-changed', data: { subscriptionId: 'fixture', resume: 'ok' } })}\n\n`)
+        // Like the hub: only a stream that names its last event has missed nothing.
+        const resume = req.url?.includes('lastEventId=') ? 'ok' : 'gap'
+        res.write(`id: fixture:1:ns\ndata: ${JSON.stringify({ type: 'connection-changed', data: { subscriptionId: 'fixture', resume } })}\n\n`)
         streams.add(res)
         const timer = setInterval(() => res.write('data: {"type":"heartbeat"}\n\n'), 200)
         res.on('close', () => { clearInterval(timer); streams.delete(res) })
@@ -63,7 +65,7 @@ function hub(req: IncomingMessage, res: ServerResponse, path: string) {
     if (path === `/api/sessions/${otherSession.id}`) return json({ session: otherSession })
     if (path.endsWith('/messages')) {
         return json({ messages: [{ id: 'message', seq: 1, createdAt: now, invokedAt: now,
-            content: { role: 'user', content: { type: 'text', text: 'Message behind the gateway' } } }], page: {
+            content: { role: 'user', content: { type: 'text', text: path.includes(otherSession.id) ? 'Message in the other chat' : 'Message behind the gateway' } } }], page: {
             direction: 'latest', limit: 20, epoch: 1, reset: false, hasMore: false,
             nextBeforeSeq: null, nextBeforeAt: null, nextAfterSeq: null, nextAfterAt: null,
             snapshotHeadSeq: 1, snapshotHeadAt: now, readThroughRevision: 1,
@@ -151,7 +153,7 @@ for (const stream of ['open', 'lost']) {
     })
 }
 
-test('switching chats opens no stream while requests are redirected', async ({ page }) => {
+test('a chat opened while requests are redirected opens no stream and loads afterwards', async ({ page }) => {
     await openChat(page)
     signedIn = false
     await advance(page, 60)
@@ -164,6 +166,22 @@ test('switching chats opens no stream while requests are redirected', async ({ p
     }
     await advance(page, 10)
     expect(redirects.filter(request => request.endsWith('/api/events'))).toEqual([])
+
+    signedIn = true
+    await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')))
+    await expect(banner(page)).toBeHidden()
+    await expect(page.getByText('Message in the other chat').last()).toBeVisible()
+
+    // Reopening the same chat resumes its stream without a gap.
+    signedIn = false
+    await advance(page, 60)
+    await page.getByText('Gateway fixture').first().click()
+    await page.waitForURL(`**/sessions/${session.id}`)
+    await page.getByText('Other fixture').first().click()
+    await expect(page.getByText('Request was redirected')).toBeVisible()
+    signedIn = true
+    await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')))
+    await expect(page.getByText('Request was redirected')).toBeHidden()
 })
 
 test('the chat resumes after signing in from another tab, also with an expired token', async ({ page }) => {

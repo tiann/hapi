@@ -1,12 +1,18 @@
 import { useCallback, useEffect, useSyncExternalStore } from 'react'
+import { useQueryClient } from '@tanstack/react-query'
+import { AuthProxyRedirectError } from '@/api/authProxy'
 import type { ApiClient } from '@/api/client'
 
 const REDIRECT_PROBE_INTERVAL_MS = 60_000
 
 const unsubscribed = () => {}
 
-/** True while something in front of the hub redirects this client's requests. Probes for the end of it. */
+/**
+ * True while something in front of the hub redirects this client's requests. Probes for the end of
+ * it, and then loads what failed in the meantime.
+ */
 export function useRequestsRedirected(api: ApiClient | null): boolean {
+    const queryClient = useQueryClient()
     const gate = api?.redirectGate
     const isRedirected = useSyncExternalStore(
         useCallback((listener: () => void) => gate?.subscribe(listener) ?? unsubscribed, [gate]),
@@ -26,8 +32,10 @@ export function useRequestsRedirected(api: ApiClient | null): boolean {
             clearInterval(timer)
             document.removeEventListener('visibilitychange', probe)
             window.removeEventListener('focus', probe)
+            if (gate.isRedirected()) return
+            void queryClient.invalidateQueries({ predicate: query => query.state.error instanceof AuthProxyRedirectError })
         }
-    }, [gate, isRedirected])
+    }, [gate, isRedirected, queryClient])
 
     return isRedirected
 }

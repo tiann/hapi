@@ -111,10 +111,12 @@ export class AuthProxyGate {
     private async runProbe(): Promise<void> {
         if (!this.held) return
         try {
-            await fetchThroughAuthProxy(this.options.probeUrl, {
+            const response = await fetchThroughAuthProxy(this.options.probeUrl, {
                 cache: 'no-store',
                 signal: AbortSignal.timeout(PROBE_TIMEOUT_MS)
             })
+            // The gateway may have failed before it looked at the sign-in.
+            if (response.status >= 500) return
         } catch {
             return
         }
