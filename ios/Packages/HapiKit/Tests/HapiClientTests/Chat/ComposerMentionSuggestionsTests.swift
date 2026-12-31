@@ -11,21 +11,23 @@ struct ComposerMentionSuggestionsTests {
 
     private func session(_ id: String, title: String? = nil, active: Bool = false,
                          updated: Int = 1, content: Bool? = true, archived: Bool = false,
-                         agentId: String? = nil, flavor: String = "claude") -> SessionSummary {
+                         agentId: String? = nil, flavor: String = "claude",
+                         machineId: String = "machine-1") -> SessionSummary {
         SessionSummary(hasConversationContent: content, id: id, active: active, thinking: false,
             activeAt: 0, updatedAt: updated,
-            metadata: .init(name: title, path: "/work/project", machineId: "machine-1", flavor: flavor,
-                agentSessionId: agentId, nativeIdDedup: hubIdentity(flavor: flavor, nativeId: agentId),
+            metadata: .init(name: title, path: "/work/project", machineId: machineId, flavor: flavor,
+                agentSessionId: agentId, nativeIdDedup: hubIdentity(flavor: flavor, nativeId: agentId, machineId: machineId),
                 lifecycleState: archived ? "archived" : nil),
             metadataVersion: 1, agentStateVersion: 1, todosUpdatedAt: 0, pendingRequestsCount: 0)
     }
 
     /// The identity the hub resolves for a row holding `nativeId` in its flavor's field.
-    private func hubIdentity(flavor: String, nativeId: String?) -> NativeIdDedupIdentity? {
+    private func hubIdentity(flavor: String, nativeId: String?, machineId: String = "machine-1") -> NativeIdDedupIdentity? {
         guard let nativeId else { return nil }
-        var metadata = SessionMetadata(path: "/work/project", host: "h", machineId: "machine-1", flavor: flavor)
+        var metadata = SessionMetadata(path: "/work/project", host: "h", machineId: machineId, flavor: flavor)
         switch flavor {
         case "codex": metadata.codexSessionId = nativeId
+        case "hermes": metadata.hermesSessionId = nativeId
         case "kimi": metadata.kimiSessionId = nativeId
         case "dsh": metadata.dshSessionId = nativeId
         default: metadata.claudeSessionId = nativeId
@@ -104,6 +106,13 @@ struct ComposerMentionSuggestionsTests {
         #expect(ComposerMentionSuggestions.sessions(pool, query: "desktop missing", excluding: "current", machineLabel: { _ in "Desktop" }).isEmpty)
         #expect(ComposerMentionSuggestions.sessions(pool, query: "Fix*", excluding: "current").map(\.id) == ["session:prefix", "session:exact", "session:fix-id"])
         #expect(ComposerMentionSuggestions.sessions(pool, query: "", excluding: "current", limit: 2).count == 2)
+    }
+
+    @Test func hermesMentionsKeepCopiesOnSeparateMachinesSearchable() {
+        let first = session("first", title: "First", agentId: "shared", flavor: "hermes", machineId: "machine-1")
+        let second = session("second", title: "Second", agentId: "shared", flavor: "hermes", machineId: "machine-2")
+        let hits = ComposerMentionSuggestions.sessions([first, second], query: "Second", excluding: "current")
+        #expect(hits.map(\.id) == ["session:second"])
     }
 
     private func piSession(_ id: String, updated: Int, content: Bool, flavor: String?) -> SessionSummary {

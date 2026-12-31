@@ -181,6 +181,17 @@ describe('SessionEnumerationCache', () => {
         expect(h.fetches.length).toBe(2)
     })
 
+    it('detaches an in-flight fetch when a catalog changes revision', async () => {
+        const harness = createHarness()
+        const old = harness.cache.get('same|hermes', deferredFetch(harness, okCommands(1)), isCacheable, 'old')
+        const current = () => harness.cache.get('same|hermes', immediateFetch(harness, () => okCommands(2)), isCacheable, 'new')
+        expect(await current()).toEqual(okCommands(2))
+        harness.fetches[0].resolve()
+        await old
+        expect(await current()).toEqual(okCommands(2))
+        expect(harness.fetches).toHaveLength(2)
+    })
+
     it('release() drops machine-scoped keys without touching same-prefixed sessions', async () => {
         const h = createHarness()
         // A machine id prefix must not sweep session entries that merely

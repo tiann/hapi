@@ -28,6 +28,12 @@ export function isInputRequestTool(tool: string): boolean {
     return INPUT_REQUEST_TOOLS.has(name)
 }
 
+export function requiresChatResponse(request: AgentStateRequest): boolean {
+    const options = request.approvalOptions
+    return isInputRequestTool(request.tool)
+        || (options !== undefined && (!options.includes('approved') || !options.includes('denied')))
+}
+
 function oneLine(value: unknown): string {
     return typeof value === 'string' ? value.replace(/\s+/gu, ' ').trim() : ''
 }
@@ -66,11 +72,13 @@ export function composeInputRequestNotification(
     session: Session,
     pending: PendingNotificationRequest | null = getFirstPendingRequest(session)
 ) {
-    if (!pending || !isInputRequestTool(pending.request.tool)) return null
+    if (!pending || !requiresChatResponse(pending.request)) return null
 
     const sessionName = truncate(oneLine(getSessionName(session)), SESSION_NAME_LIMIT)
     const context = sessionName ? `\n${sessionName}` : ''
-    const preview = formatInputRequestPreview(pending.request.arguments, BODY_LIMIT - Array.from(context).length)
+    const preview = isInputRequestTool(pending.request.tool)
+        ? formatInputRequestPreview(pending.request.arguments, BODY_LIMIT - Array.from(context).length)
+        : 'Open the session to review this permission request.'
     return {
         type: 'input-request' as const,
         title: `${getAgentName(session)} needs your input`,

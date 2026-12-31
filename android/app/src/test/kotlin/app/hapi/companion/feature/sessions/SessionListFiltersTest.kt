@@ -56,6 +56,7 @@ class SessionListFiltersTest {
             "claude" -> base.copy(claudeSessionId = nativeId)
             "cursor" -> base.copy(cursorSessionId = nativeId)
             "gemini" -> base.copy(geminiSessionId = nativeId)
+            "hermes" -> base.copy(hermesSessionId = nativeId)
             "kimi" -> base.copy(kimiSessionId = nativeId)
             "dsh" -> base.copy(dshSessionId = nativeId)
             else -> base.copy(codexSessionId = nativeId)
@@ -77,6 +78,16 @@ class SessionListFiltersTest {
         assertNull(key(summary("s", agentSessionId = null)))
         // A row without the hub identity never collapses, whatever its flattened id.
         assertNull(key(summary("s", agentSessionId = "agent-1").let { it.copy(metadata = it.metadata?.copy(nativeIdDedup = null)) }))
+    }
+
+    @Test
+    fun `Hermes duplicates collapse only on the same machine`() {
+        val rows = listOf(
+            summary("first", flavor = "hermes", agentSessionId = "copied", machineId = "one"),
+            summary("old", flavor = "hermes", agentSessionId = "copied", machineId = "two"),
+            summary("new", updatedAt = 10, flavor = "hermes", agentSessionId = "copied", machineId = "two"),
+        )
+        assertEquals(listOf("first", "new"), SessionListFilters.deduplicateSessionsByAgentId(rows).map { it.id })
     }
 
     @Test

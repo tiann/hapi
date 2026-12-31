@@ -20,6 +20,10 @@ class NativeIdDedupTest {
             NativeIdDedupIdentity("claudeSessionId", "cl-1", "m1", null),
             NativeIdDedup.resolve(metadata("claude").copy(claudeSessionId = "cl-1", codexSessionId = "stale")),
         )
+        assertEquals(
+            NativeIdDedupIdentity("hermesSessionId", "he-1", "m1", null),
+            NativeIdDedup.resolve(metadata("hermes").copy(hermesSessionId = "he-1", codexSessionId = "stale")),
+        )
         assertNull(NativeIdDedup.resolve(metadata("claude").copy(codexSessionId = "stale")))
     }
 

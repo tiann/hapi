@@ -142,6 +142,7 @@ import { useCopilotReasoningEffortOptions } from '@/hooks/queries/useCopilotReas
 import { useKimiModelsForSession } from '@/hooks/queries/useKimiModelsForSession'
 import { useKimiReasoningEffortOptions } from '@/hooks/queries/useKimiReasoningEffortOptions'
 import { useDshModelsForSession } from '@/hooks/queries/useDshModels'
+import { useHermesModelsForSession } from '@/hooks/queries/useHermesModels'
 import { buildKimiSessionModelOptions } from '@/components/NewSession/grokModels'
 import { useGrokReasoningEffortOptions } from '@/hooks/queries/useGrokReasoningEffortOptions'
 import { usePiModels } from '@/hooks/queries/usePiModels'
@@ -1404,6 +1405,23 @@ function SessionChatInner(props: SessionChatProps) {
             ]
             : undefined
     ), [agentFlavor, dshModelsState.availableModels])
+    const hermesModelsState = useHermesModelsForSession({
+        api: props.api,
+        sessionId: props.session.id,
+        catalogRevision: props.session.metadata?.hermesCatalogRevision,
+        enabled: agentFlavor === 'hermes' && props.session.active
+    })
+    const hermesModelOptions = useMemo(() => (
+        agentFlavor === 'hermes' && hermesModelsState.availableModels.length > 0
+            ? [
+                { value: null, label: 'Default' },
+                ...hermesModelsState.availableModels.map((model) => ({
+                    value: model.modelId,
+                    label: model.name ?? model.modelId
+                }))
+            ]
+            : undefined
+    ), [agentFlavor, hermesModelsState.availableModels])
     const machineCursorModelsState = useCursorModelsForMachine({
         api: props.api,
         machineId: sessionMachineId,
@@ -2690,7 +2708,7 @@ function SessionChatInner(props: SessionChatProps) {
                                     // Restore the schedule so the clock button re-activates
                                     updatePendingSchedule(restored)
                                 }}
-                                deliveryActive={props.session.active && props.session.thinking}
+                                deliveryActive={props.session.active && (props.session.thinking || agentFlavor === 'hermes')}
                                 canSteer={props.session.active && props.session.thinking
                                     && hasActiveSteeringTurn(props.session)
                                     && !controlledByUser}
@@ -2754,6 +2772,8 @@ function SessionChatInner(props: SessionChatProps) {
                                                 ? agyModelOptions
                                             : agentFlavor === 'dsh'
                                                 ? dshModelOptions
+                                            : agentFlavor === 'hermes'
+                                                ? hermesModelOptions
                                         // Pi gets its provider-qualified model list from the piModels prop;
                                         // feeding piModelOptions here would make the generic Ctrl/Cmd+M
                                         // cycler (getNextModelForFlavor) post a bare modelId string,
@@ -2853,6 +2873,10 @@ function SessionChatInner(props: SessionChatProps) {
                                         : undefined)
                                     : agentFlavor === 'pi'
                                         ? (props.session.active && !piModelsState.error ? handleModelChange : undefined)
+                                        : agentFlavor === 'hermes'
+                                            ? (props.session.active && hermesModelOptions && !hermesModelsState.error
+                                                ? handleModelChange
+                                                : undefined)
                                         : agentFlavor === 'grok'
                                             ? (props.session.active && !controlledByUser && !grokModelsState.error
                                                 ? handleModelChange

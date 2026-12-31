@@ -95,6 +95,8 @@ extension AgentFlavor {
             return [.default, .readOnly, .safeYolo, .yolo]
         case .grok:
             return [.default, .auto, .plan, .bypassPermissions]
+        case .hermes:
+            return [.default, .acceptEdits, .yolo]
         case .opencode:
             return [.default, .plan, .yolo]
         case .dsh:

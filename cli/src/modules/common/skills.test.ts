@@ -21,6 +21,7 @@ describe('listSkills', () => {
     const originalClaudeConfigDir = process.env.CLAUDE_CONFIG_DIR
     const originalCodexHome = process.env.CODEX_HOME
     const originalDshHome = process.env.DSH_HOME
+    const originalHermesHome = process.env.HERMES_HOME
     let sandboxDir: string
     let homeDir: string
 
@@ -31,6 +32,7 @@ describe('listSkills', () => {
         delete process.env.CLAUDE_CONFIG_DIR
         delete process.env.CODEX_HOME
         delete process.env.DSH_HOME
+        delete process.env.HERMES_HOME
         await mkdir(homeDir, { recursive: true })
     })
 
@@ -57,6 +59,12 @@ describe('listSkills', () => {
             delete process.env.DSH_HOME
         } else {
             process.env.DSH_HOME = originalDshHome
+        }
+
+        if (originalHermesHome === undefined) {
+            delete process.env.HERMES_HOME
+        } else {
+            process.env.HERMES_HOME = originalHermesHome
         }
 
         await rm(sandboxDir, { recursive: true, force: true })
@@ -152,6 +160,24 @@ describe('listSkills', () => {
         const skills = await listSkills(repoRoot, { flavor: 'dsh' })
 
         expect(skills.map((skill) => skill.name)).toEqual(['dsh-project', 'dsh-user', 'shared'])
+    })
+
+    it('lists Hermes user and project skills alongside shared .agents skills and honors HERMES_HOME', async () => {
+        const repoRoot = join(sandboxDir, 'hermes-repo')
+        await mkdir(join(repoRoot, '.git'), { recursive: true })
+        await writeSkill(join(homeDir, '.hermes', 'skills', 'hermes-user'), 'hermes-user', 'Hermes user skill')
+        await writeSkill(join(homeDir, '.agents', 'skills', 'shared'), 'shared', 'Shared skill')
+        await writeSkill(join(repoRoot, '.hermes', 'skills', 'hermes-project'), 'hermes-project', 'Hermes project skill')
+
+        const skills = await listSkills(repoRoot, { flavor: 'hermes' })
+        expect(skills.map((skill) => skill.name)).toEqual(['hermes-project', 'hermes-user', 'shared'])
+
+        const customHermesHome = join(sandboxDir, 'custom-hermes')
+        process.env.HERMES_HOME = customHermesHome
+        await writeSkill(join(customHermesHome, 'skills', 'custom-hermes-skill'), 'custom-hermes-skill', 'Custom Hermes skill')
+
+        const customSkills = await listSkills(repoRoot, { flavor: 'hermes' })
+        expect(customSkills.map((skill) => skill.name)).toEqual(['custom-hermes-skill', 'hermes-project', 'shared'])
     })
 
     it('lists Antigravity (agy) user and project skills across .gemini and .agent roots', async () => {

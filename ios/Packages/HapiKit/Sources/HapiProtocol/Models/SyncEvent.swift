@@ -139,7 +139,7 @@ public enum SyncEvent: Equatable, Sendable {
     case toast(namespace: String?, data: ToastPayload)
     /// Queued user messages were consumed: stamp `invokedAt` on the rows.
     case messagesConsumed(namespace: String?, sessionId: String, localIds: [String], invokedAt: Int)
-    case messagesIndeterminate(namespace: String?, sessionId: String, localIds: [String])
+    case messagesIndeterminate(namespace: String?, sessionId: String, localIds: [String], dispatching: Bool = false)
     case messagesRequeued(namespace: String?, sessionId: String, localIds: [String])
     case messageCancelled(namespace: String?, sessionId: String, messageId: String, localId: String?)
     /// Feeds the staleness watchdog only. Carries no SSE `id`.
@@ -160,6 +160,7 @@ extension SyncEvent: Decodable {
         case message
         case reason
         case localIds
+        case dispatching
         case invokedAt
         case messageId
         case localId
@@ -247,7 +248,8 @@ extension SyncEvent: Decodable {
             self = .messagesIndeterminate(
                 namespace: namespace,
                 sessionId: try container.decode(String.self, forKey: .sessionId),
-                localIds: try container.decode([String].self, forKey: .localIds)
+                localIds: try container.decode([String].self, forKey: .localIds),
+                dispatching: try container.decodeIfPresent(Bool.self, forKey: .dispatching) ?? false
             )
         case "messages-requeued":
             self = .messagesRequeued(

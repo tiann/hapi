@@ -717,7 +717,7 @@ export class MessageService {
         // The offline path needs the re-check because it awaits the
         // markInvoked between the lookup and the delete.
         const now = Date.now()
-        if (scheduledAt !== null && scheduledAt > now) {
+        if (lookup.status === 'held' || (scheduledAt !== null && scheduledAt > now)) {
             this.store.messages.deleteQueuedMessageById(sessionId, resolvedId)
             this.publisher.emit({
                 type: 'message-cancelled',
@@ -823,7 +823,7 @@ export class MessageService {
                 message: toDecryptedMessage(lookup.message)
             }
         }
-        if (lookup.status === 'queued') {
+        if (lookup.status === 'queued' || lookup.status === 'held') {
             return { status: 'already-queued', localId: lookup.localId }
         }
         if (!lookup.localId) return { status: 'not-found' }
@@ -1067,8 +1067,9 @@ export class MessageService {
         }
 
         const sentFrom = payload.sentFrom ?? 'webapp'
+        const metadata = this.store.sessions.getSession(sessionId)?.metadata
         const deliveryMode = getNormalizedDeliveryMode(
-            this.store.sessions.getSession(sessionId)?.metadata,
+            metadata,
             payload.deliveryMode,
             payload.scheduledAt
         )
@@ -1109,6 +1110,8 @@ export class MessageService {
             ? msg.content
             : contentForDeferredDelivery(msg.content)
         const shouldEmitToCli = msg.deliveryState !== 'indeterminate'
+            && (inserted.inserted || !isObject(metadata) || metadata.flavor !== 'hermes'
+                || this.store.messages.lookupQueuedMessage(actualSessionId, msg.id).status === 'queued')
         this.onSessionActivity?.(actualSessionId, msg.createdAt)
 
         // Only emit to CLI if the message is not scheduled for the future.
@@ -1189,6 +1192,7 @@ export class MessageService {
         invokedAt: number,
         holdUndelivered = false
     ): { localIds: string[]; invokedAt: number } | null {
+        if ((this.store.sessions.getSession(sessionId)?.metadata as Metadata | null)?.flavor === 'hermes') return null
         const queued = this.store.messages.getImmediateQueuedLocalMessages(sessionId)
         const localIds = queued
             .map((m) => m.localId)

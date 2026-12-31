@@ -18,6 +18,7 @@
  */
 
 interface EnumerationEntry {
+    revision?: string
     inFlight?: Promise<unknown>
     value?: unknown
     fetchedAt?: number
@@ -57,12 +58,13 @@ export class SessionEnumerationCache {
     async get<T>(
         key: string,
         fetch: () => Promise<T>,
-        isCacheable: (value: T) => boolean = () => true
+        isCacheable: (value: T) => boolean = () => true,
+        revision?: string
     ): Promise<T> {
         const now = this.options.now ?? Date.now
         let entry = this.entries.get(key)
-        if (!entry) {
-            entry = {}
+        if (!entry || entry.revision !== revision) {
+            entry = { revision }
             this.entries.set(key, entry)
         }
 

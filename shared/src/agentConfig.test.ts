@@ -40,6 +40,16 @@ describe('agent config descriptors', () => {
         })])
     })
 
+    test('reports Hermes permission as a native select with no create-form model or effort fields', () => {
+        const descriptor = getAgentConfigDescriptor('hermes')
+        expect(descriptor.fields).toEqual([expect.objectContaining({
+            id: 'permission',
+            kind: 'select',
+            optionSource: 'static',
+            availability: 'both'
+        })])
+    })
+
     test('reports Pi permission as managed rather than pretending YOLO applies', () => {
         const descriptor = getAgentConfigDescriptor('pi')
         expect(descriptor.fields).toContainEqual(expect.objectContaining({

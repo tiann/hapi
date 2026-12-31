@@ -36,6 +36,7 @@ object NativeIdDedup {
         "cursor" to "cursorSessionId",
         "gemini" to "geminiSessionId",
         "grok" to "grokSessionId",
+        "hermes" to "hermesSessionId",
         "opencode" to "opencodeSessionId",
         "pi" to "piSessionId",
     )
@@ -72,6 +73,7 @@ object NativeIdDedup {
         "cursorSessionId" -> metadata.cursorSessionId
         "geminiSessionId" -> metadata.geminiSessionId
         "grokSessionId" -> metadata.grokSessionId
+        "hermesSessionId" -> metadata.hermesSessionId
         "opencodeSessionId" -> metadata.opencodeSessionId
         "piSessionId" -> metadata.piSessionId
         else -> null

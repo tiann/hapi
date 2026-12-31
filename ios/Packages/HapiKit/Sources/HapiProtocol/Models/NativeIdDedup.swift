@@ -64,6 +64,7 @@ public enum NativeIdDedup {
         "cursor": "cursorSessionId",
         "gemini": "geminiSessionId",
         "grok": "grokSessionId",
+        "hermes": "hermesSessionId",
         "opencode": "opencodeSessionId",
         "pi": "piSessionId",
     ]
@@ -96,6 +97,7 @@ public enum NativeIdDedup {
         case "cursorSessionId": return metadata.cursorSessionId
         case "geminiSessionId": return metadata.geminiSessionId
         case "grokSessionId": return metadata.grokSessionId
+        case "hermesSessionId": return metadata.hermesSessionId
         case "opencodeSessionId": return metadata.opencodeSessionId
         case "piSessionId": return metadata.piSessionId
         default: return nil

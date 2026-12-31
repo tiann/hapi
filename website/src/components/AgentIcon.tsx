@@ -33,7 +33,19 @@ function PiLogo({ size }: { size: string }) {
     );
 }
 
-const LOGOS: Record<Exclude<AgentFlavor, "copilot" | "pi">, IconType> = {
+function HermesLogo({ size }: { size: string }) {
+    return (
+        <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+            <path d="M5 5v14" />
+            <path d="M19 5v14" />
+            <path d="M5 12h14" />
+            <path d="M3 8.5 7 5" />
+            <path d="M21 8.5 17 5" />
+        </svg>
+    );
+}
+
+const LOGOS: Record<Exclude<AgentFlavor, "copilot" | "pi" | "hermes">, IconType> = {
     agy: AntigravityColor,
     claude: ClaudeColor,
     codex: CodexMono,
@@ -52,6 +64,8 @@ export function AgentIcon({ flavor }: { flavor: AgentFlavor }) {
                 <CopilotLogo size={size} />
             ) : flavor === "pi" ? (
                 <PiLogo size={size} />
+            ) : flavor === "hermes" ? (
+                <HermesLogo size={size} />
             ) : (
                 (() => {
                     const Logo = LOGOS[flavor];

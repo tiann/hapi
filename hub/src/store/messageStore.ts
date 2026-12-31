@@ -72,6 +72,15 @@ import {
     type SessionMessageContentSearchResult
 } from './messageContentSearch'
 
+export function hermesClaimPatterns(claimId: string): [string, string] {
+    return [`dispatching:${claimId}:*`, `indeterminate:${claimId}:*`]
+}
+
+export function hermesClaimTime(state: string | undefined): number | undefined {
+    const timestamp = Number(state?.split(':')[2])
+    return Number.isSafeInteger(timestamp) && timestamp > 0 ? timestamp : undefined
+}
+
 export class MessageStore {
     private readonly db: Database
 
@@ -298,6 +307,31 @@ export class MessageStore {
 
     lookupQueuedMessage(sessionId: string, messageId: string): LookupQueuedMessageResult {
         return lookupQueuedMessage(this.db, sessionId, messageId)
+    }
+
+    reconcileHermesDispatch(sessionId: string, localIds: string[], state: 'dispatching' | 'queued', claimId: string) {
+        const now = Date.now()
+        const eligible = `session_id = ? AND local_id IN (${localIds.map(() => '?').join(', ')})
+            AND invoked_at IS NULL AND (scheduled_at IS NULL OR scheduled_at <= ?)
+            AND (delivery_state = 'queued' OR delivery_state GLOB ? OR delivery_state GLOB ?)`
+        const params = [sessionId, ...localIds, now, ...hermesClaimPatterns(claimId)]
+        return this.db.transaction(() => {
+            const rows = prepareCached(this.db, `SELECT local_id, delivery_state FROM messages WHERE ${eligible} ORDER BY seq`)
+                .all(...params) as Array<{ local_id: string; delivery_state: string }>
+            const ok = rows.length === localIds.length
+            const claimedAt = hermesClaimTime(rows[0]?.delivery_state) ?? now
+            const next = ok && state === 'dispatching' ? `dispatching:${claimId}:${claimedAt}` : 'queued'
+            prepareCached(this.db, `UPDATE messages SET delivery_state = ? WHERE ${eligible}`).run(next, ...params)
+            return ok ? { ok } : { ok, queuedLocalIds: rows.map(row => row.local_id) }
+        })()
+    }
+
+    holdQueuedMessage(sessionId: string, messageId: string): void {
+        prepareCached(this.db, `
+            UPDATE messages SET delivery_state = 'held'
+            WHERE session_id = ? AND id = ? AND invoked_at IS NULL
+              AND delivery_state = 'queued' AND (scheduled_at IS NULL OR scheduled_at <= ?)
+        `).run(sessionId, messageId, Date.now())
     }
 
     deleteQueuedMessageById(sessionId: string, messageId: string): boolean {
