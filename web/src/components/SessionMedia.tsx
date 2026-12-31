@@ -1,10 +1,13 @@
 import { useQuery } from '@tanstack/react-query'
-import { useState } from 'react'
+import { useRef, useState, type SyntheticEvent } from 'react'
 import { getPlayableMedia } from '@hapi/protocol'
 import type { ApiClient } from '@/api/client'
 import { ImagePreview } from '@/components/ImagePreview'
 import { Spinner } from '@/components/Spinner'
 import { useTranslation } from '@/lib/use-translation'
+
+/** Half the lifetime of a media URL on the hub, so the latest URL is always valid. */
+const URL_REFRESH_MS = 2 * 60 * 60 * 1000
 
 /** Shows a video, audio or image file from the session's machine, streamed as needed. */
 export function SessionMedia(props: {
@@ -16,12 +19,15 @@ export function SessionMedia(props: {
 }) {
     const { api, sessionId, path, fileName } = props
     const { t } = useTranslation()
+    // The element keeps its first URL, because a new one would restart playback.
+    const [pinnedUrl, setPinnedUrl] = useState<string | null>(null)
     const [failedUrl, setFailedUrl] = useState<string | null>(null)
+    const resumeAtRef = useRef(0)
     const query = useQuery({
         queryKey: ['session-media-url', sessionId, path],
         queryFn: () => api.getSessionMediaUrl(sessionId, path),
-        // Keep the URL for as long as the element is on screen, so playback is never restarted.
-        staleTime: Infinity,
+        staleTime: URL_REFRESH_MS,
+        refetchInterval: URL_REFRESH_MS,
         gcTime: 0,
         retry: false
     })
@@ -31,9 +37,25 @@ export function SessionMedia(props: {
         return <div className="text-sm text-[var(--app-hint)]">{t('media.unavailable')}</div>
     }
 
-    const { url, size } = query.data
+    const { url: latestUrl, size } = query.data
+    const url = pinnedUrl ?? latestUrl
     const kind = getPlayableMedia(path)?.kind
-    const onError = () => setFailedUrl(url)
+    const pinUrl = () => setPinnedUrl(url)
+    const onError = (event: SyntheticEvent<HTMLElement>) => {
+        // The first URL may have expired while the player stayed open: go on with the latest one.
+        if (url !== latestUrl) {
+            const element = event.currentTarget
+            resumeAtRef.current = element instanceof HTMLMediaElement ? element.currentTime : 0
+            setPinnedUrl(latestUrl)
+            return
+        }
+        setFailedUrl(url)
+    }
+    const onLoadedMetadata = (event: SyntheticEvent<HTMLMediaElement>) => {
+        pinUrl()
+        if (resumeAtRef.current > 0) event.currentTarget.currentTime = resumeAtRef.current
+        resumeAtRef.current = 0
+    }
     return (
         <div className="flex flex-col items-start gap-2">
             {failedUrl === url ? (
@@ -44,11 +66,12 @@ export function SessionMedia(props: {
                     controls
                     playsInline
                     autoPlay={props.autoPlay}
+                    onLoadedMetadata={onLoadedMetadata}
                     onError={onError}
                     className="max-h-[min(28rem,60vh)] max-w-full rounded-xl"
                 />
             ) : kind === 'audio' ? (
-                <audio src={url} controls autoPlay={props.autoPlay} onError={onError} className="w-full min-w-[12rem]" />
+                <audio src={url} controls autoPlay={props.autoPlay} onLoadedMetadata={onLoadedMetadata} onError={onError} className="w-full min-w-[12rem]" />
             ) : (
                 <ImagePreview
                     src={url}
@@ -56,10 +79,11 @@ export function SessionMedia(props: {
                     label={fileName}
                     fileSize={size}
                     imageClassName="max-h-[min(28rem,60vh)] max-w-full rounded-xl object-contain"
+                    onThumbnailLoad={pinUrl}
                     onThumbnailError={onError}
                 />
             )}
-            <a href={`${url}?${new URLSearchParams({ download: fileName })}`} download={fileName} className="text-xs text-[var(--app-link)] hover:underline">
+            <a href={`${latestUrl}?${new URLSearchParams({ download: fileName })}`} download={fileName} className="text-xs text-[var(--app-link)] hover:underline">
                 {t('file.page.download')}
             </a>
         </div>

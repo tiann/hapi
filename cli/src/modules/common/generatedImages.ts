@@ -32,14 +32,19 @@ async function openWithoutBlocking(path: string): Promise<FileHandle> {
 }
 
 /** Read one piece of a regular file, for media that is streamed instead of loaded whole. */
-export async function readFileRange(path: string, offset: number, length: number): Promise<FileReadResponse> {
+export async function readFileRange(
+    path: string,
+    offset: number,
+    length: number,
+    authorizeOpenedFile?: (identity: { dev: number; ino: number }) => boolean,
+): Promise<FileReadResponse> {
     if (!Number.isSafeInteger(offset) || offset < 0 || !Number.isSafeInteger(length) || length < 0) {
         throw new Error('Invalid file range')
     }
     const handle = await openWithoutBlocking(path)
     try {
         const info = await handle.stat()
-        if (!info.isFile()) {
+        if (!info.isFile() || (authorizeOpenedFile && !authorizeOpenedFile(info))) {
             throw new BoundedFileReadError('not-regular-file', 'Path is not a regular file')
         }
         const bytes = Buffer.alloc(Math.min(length, FILE_RANGE_MAX_BYTES, Math.max(0, info.size - offset)))

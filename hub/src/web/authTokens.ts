@@ -55,24 +55,24 @@ export async function verifyPasskeySession(
 }
 
 export const MEDIA_TOKEN_TTL_SECONDS = 4 * 60 * 60
-const MEDIA_TOKEN_TYPE = 'media'
 
 export type MediaTokenClaims = { sessionId: string; namespace: string; path: string }
 
-/**
- * Lets a media element read one file of one session. Like the passkey session
- * it has no `uid` claim, so the auth middleware never accepts it.
- */
+/** Media URLs get their own key, so nothing that checks web tokens can accept one, and vice versa. */
+function mediaTokenKey(jwtSecret: Uint8Array): Uint8Array {
+    return createHmac('sha256', jwtSecret).update('hapi-media-token').digest()
+}
+
+/** Lets a media element read one file of one session. */
 export async function signMediaToken(jwtSecret: Uint8Array, claims: MediaTokenClaims): Promise<string> {
-    return await new SignJWT({ typ: MEDIA_TOKEN_TYPE, sid: claims.sessionId, ns: claims.namespace, path: claims.path })
+    return await new SignJWT({ sid: claims.sessionId, ns: claims.namespace, path: claims.path })
         .setProtectedHeader({ alg: 'HS256' })
         .setIssuedAt()
         .setExpirationTime(`${MEDIA_TOKEN_TTL_SECONDS}s`)
-        .sign(jwtSecret)
+        .sign(mediaTokenKey(jwtSecret))
 }
 
 const mediaTokenSchema = z.object({
-    typ: z.literal(MEDIA_TOKEN_TYPE),
     sid: z.string().min(1),
     ns: z.string(),
     path: z.string().min(1)
@@ -80,7 +80,7 @@ const mediaTokenSchema = z.object({
 
 export async function verifyMediaToken(jwtSecret: Uint8Array, token: string): Promise<MediaTokenClaims | null> {
     try {
-        const verified = await jwtVerify(token, jwtSecret, { algorithms: ['HS256'] })
+        const verified = await jwtVerify(token, mediaTokenKey(jwtSecret), { algorithms: ['HS256'] })
         const parsed = mediaTokenSchema.safeParse(verified.payload)
         if (!parsed.success) return null
         return { sessionId: parsed.data.sid, namespace: parsed.data.ns, path: parsed.data.path }

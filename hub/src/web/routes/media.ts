@@ -10,6 +10,11 @@ import { requireSessionFromParam, requireSyncEngine } from './guards'
 
 const mediaPathSchema = z.object({ path: z.string().min(1) })
 
+/** The token in a media URL is a credential, so request logs must not contain it. */
+export function redactMediaToken(line: string): string {
+    return line.replace(/(\/api\/media\/)[^\s?]+/g, '$1[redacted]')
+}
+
 type ByteRange = { start: number; end: number }
 
 /** Null means "send the whole file": no range, or a form this route does not support. */

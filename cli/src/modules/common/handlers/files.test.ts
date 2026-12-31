@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { chmod, mkdir, rm, stat, symlink, truncate, writeFile } from 'fs/promises'
-import { join } from 'path'
+import { dirname, join } from 'path'
 import { tmpdir } from 'os'
 import { RpcHandlerManager } from '../../../api/rpc/RpcHandlerManager'
 import { registerFileHandlers } from './files'
@@ -67,6 +67,11 @@ describe('file RPC handlers', () => {
 
             const uploaded = await call('readFileRange', { sessionId: 'range-a', path: upload.path, offset: 2, length: 3 })
             expect(uploaded).toMatchObject({ content: Buffer.from('cde').toString('base64'), size: 10 })
+
+            const link = join(dirname(upload.path!), 'link')
+            await symlink(rootDir, link)
+            const throughLink = await call('readFileRange', { sessionId: 'range-a', path: join(link, 'clip.mp4'), offset: 0, length: 3 })
+            expect(throughLink.success).toBe(false)
 
             const otherSession = await call('readFileRange', { sessionId: 'range-b', path: upload.path, offset: 0, length: 3 })
             expect(otherSession).toMatchObject({ success: false, reason: 'outside-workspace' })

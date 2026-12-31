@@ -1,10 +1,11 @@
 import { describe, expect, it } from 'bun:test'
 import { Hono } from 'hono'
+import { jwtVerify } from 'jose'
 import { FILE_RANGE_MAX_BYTES, type ReadFileRangeRequest } from '@hapi/protocol/apiTypes'
 import type { Session, SyncEngine } from '../../sync/syncEngine'
 import { createAuthMiddleware, type WebAppEnv } from '../middleware/auth'
 import { signMediaToken, signWebJwt } from '../authTokens'
-import { createMediaStreamRoutes, createMediaUrlRoutes } from './media'
+import { createMediaStreamRoutes, createMediaUrlRoutes, redactMediaToken } from './media'
 
 const secret = new TextEncoder().encode('test-secret-that-is-long-enough')
 const video = Buffer.from(Array.from({ length: FILE_RANGE_MAX_BYTES + 500 }, (_, i) => i % 251))
@@ -74,6 +75,13 @@ describe('media routes', () => {
 
         const otherNamespace = await signMediaToken(secret, { sessionId: 's1', namespace: 'other', path: 'clip.mp4' })
         expect((await app.request(`/api/media/${otherNamespace}`)).status).toBe(404)
+    })
+
+    it('signs with a separate key and keeps the token out of logs', async () => {
+        const url = await getMediaUrl(setup().app)
+        // The voice WebSocket gate checks only the signature.
+        await expect(jwtVerify(url.split('/').pop()!, secret)).rejects.toThrow()
+        expect(redactMediaToken(`--> GET ${url}?download=a 206 3ms`)).toBe('--> GET /api/media/[redacted]?download=a 206 3ms')
     })
 
     it('refuses files that could run scripts', async () => {
