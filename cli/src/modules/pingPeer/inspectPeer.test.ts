@@ -314,7 +314,7 @@ describe('formatInspectPeerReport', () => {
             hasMore: true
         }
         const report = formatInspectPeerReport(result, { requestArguments: true })
-        expect(formatInspectPeerReport(result)).toMatch(/pending request r1: Ba sh$/m)
+        expect(formatInspectPeerReport(result)).toMatch(/^pending request r1$/m)
         expect(report).toContain('7d55ed21-8a9f-4309-b4f8-30069df36b4b')
         expect(report).toContain('hub runner version governance')
         expect(report).toContain('pending request r1: Ba sh {"command":"ls"}')
