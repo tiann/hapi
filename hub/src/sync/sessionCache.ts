@@ -4350,8 +4350,8 @@ export class SessionCache {
 
     private mergeAgentState(oldState: unknown | null, newState: unknown | null): unknown | null {
         if (oldState === null) return newState
-        // Display output of the old row's Pi process, which is gone.
-        const { piExtensionUi: _stale, ...oldObj } = oldState as Record<string, unknown>
+        // Display output of the old row's agent process, which is gone.
+        const { piExtensionUi: _staleUi, claudePluginStatus: _staleStatus, ...oldObj } = oldState as Record<string, unknown>
         if (newState === null) return oldObj
 
         const newObj = newState as Record<string, unknown>

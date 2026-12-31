@@ -27,6 +27,7 @@ import type { InputTranslationService } from './inputTranslation'
 
 type StoredMessageForDelivery = ReturnType<Store['messages']['getMessages']>[number]
 type MessagePosition = { at: number; seq: number }
+type PageEpochs = Pick<MessagesResponse['page'], 'epoch' | 'rewriteEpoch'>
 
 // Search jumps only need a compact render window around the hit. Keeping this
 // bounded to 41 rows avoids transferring large historical attachments and
@@ -397,23 +398,25 @@ export class MessageService {
         }
     ): MessagesResponse {
         const epoch = this.store.messages.getMessageEpoch(sessionId)
+        const rewriteEpoch = this.store.messages.getMessageRewriteEpoch(sessionId, epoch)
+        const epochs = rewriteEpoch === epoch ? { epoch } : { epoch, rewriteEpoch }
         if (options.after) {
             if (options.epoch !== undefined && options.epoch !== null && options.epoch !== epoch) {
-                return this.getLatestOrBeforeMessagesPage(sessionId, options.limit, null, epoch, true)
+                return this.getLatestOrBeforeMessagesPage(sessionId, options.limit, null, epochs, true)
             }
             return this.getAfterMessagesPage(
                 sessionId,
                 options.limit,
                 options.after,
                 options.until ?? null,
-                epoch
+                epochs
             )
         }
         return this.getLatestOrBeforeMessagesPage(
             sessionId,
             options.limit,
             options.before ?? null,
-            epoch,
+            epochs,
             false
         )
     }
@@ -422,7 +425,7 @@ export class MessageService {
         sessionId: string,
         limit: number,
         requestedBefore: MessagePosition | null,
-        epoch: number,
+        epochs: PageEpochs,
         reset: boolean
     ): MessagesResponse {
         const direction = requestedBefore ? 'before' as const : 'latest' as const
@@ -500,7 +503,7 @@ export class MessageService {
                 ...(direction === 'latest' ? { readThroughRevision: this.store.sessions.getSession(sessionId)?.contentRevision ?? 0 } : {}),
                 direction,
                 limit,
-                epoch,
+                ...epochs,
                 reset,
                 nextBeforeSeq: oldestSeq,
                 nextBeforeAt: oldestPositionAt,
@@ -523,7 +526,7 @@ export class MessageService {
         limit: number,
         after: MessagePosition,
         requestedUntil: MessagePosition | null,
-        epoch: number
+        epochs: PageEpochs
     ): MessagesResponse {
         const currentHead = this.store.messages.getNewestMessagePosition(sessionId)
         const snapshotHead = currentHead && requestedUntil
@@ -539,7 +542,7 @@ export class MessageService {
                     readThroughRevision,
                     direction: 'after',
                     limit,
-                    epoch,
+                    ...epochs,
                     reset: false,
                     nextBeforeSeq: null,
                     nextBeforeAt: null,
@@ -573,7 +576,7 @@ export class MessageService {
                 ...(!hasMore && readThroughRevision !== undefined ? { readThroughRevision } : {}),
                 direction: 'after',
                 limit,
-                epoch,
+                ...epochs,
                 reset: false,
                 nextBeforeSeq: null,
                 nextBeforeAt: null,

@@ -100,6 +100,12 @@ data class SessionMetadata(
      * session config sheet resolves the thinking-level map through it).
      */
     val piSelectedModel: PiSelectedModelRef? = null,
+    /**
+     * `metadata.agyAvailableModes` — mode ids the session's agy ACP build
+     * advertises. Gates agy's `auto` permission mode, which only some
+     * builds/platforms offer; the CLI publishes it from ACP `session/new`.
+     */
+    val agyAvailableModes: List<String>? = null,
 )
 
 /** `metadata.piSelectedModel` — `{provider, modelId}` (`MetadataSchema`). */
