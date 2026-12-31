@@ -8,6 +8,7 @@ import type { ReasoningEffort } from '@/codex/appServerTypes'
 import { authAndSetupMachineIfNeeded } from '@/ui/auth'
 import { initializeToken } from '@/ui/tokenInit'
 import { maybeAutoStartServer } from '@/utils/autoStartServer'
+import { extractErrorInfo } from '@/utils/errorUtils'
 import { getResumeSessionName } from '@/ui/ink/resumeSessionPickerState'
 import type { CommandDefinition } from './types'
 
@@ -316,7 +317,7 @@ export async function prepareLocalResume(api: ApiClient, target: LocalResumeTarg
     if (policy.kind === 'reject') {
         throw new Error(policy.message)
     }
-    if (policy.kind === 'skipHandoff') {
+    if (policy.kind === 'skipHandoff' && target.active) {
         return
     }
 
@@ -332,7 +333,8 @@ export async function prepareLocalResume(api: ApiClient, target: LocalResumeTarg
         await api.handoffSessionToLocal(target.sessionId)
     } else {
         // An inactive row may carry a hub archive that existing-session
-        // bootstrap refuses; the hub clears it for this intentional revive.
+        // bootstrap refuses; the hub clears it for this intentional revive,
+        // and does not reopen the session by itself any more.
         await api.prepareSessionForLocalResume(target.sessionId)
     }
 }
@@ -360,7 +362,8 @@ export const resumeCommand: CommandDefinition = {
             await prepareLocalResume(api, target, machineId)
             await dispatchLocalResume(target)
         } catch (error) {
-            console.error(chalk.red('Error:'), error instanceof Error ? error.message : 'Unknown error')
+            const { message, responseErrorText } = extractErrorInfo(error)
+            console.error(chalk.red('Error:'), responseErrorText || message)
             if (process.env.DEBUG) {
                 console.error(error)
             }

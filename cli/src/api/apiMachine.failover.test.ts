@@ -283,6 +283,46 @@ describe('ApiMachineClient hub entry failover', () => {
         }
     })
 
+    it('sends an exit found at start on every connection until a hub confirms it', async () => {
+        process.env.HAPI_API_FALLBACK_URLS = 'https://fallback-a.example'
+        const created = trackSockets()
+        const machine = makeMachine('failover-exit-notice')
+        const client = new ApiMachineClient('cli-token', machine)
+        const exits = (entry: CreatedSocket) => entry.socket.emit.mock.calls.filter(([event]) => event === 'session-child-exited')
+
+        try {
+            const confirmed = vi.fn()
+            void client.reportExitWhileRunnerDown({ sid: 'session-1', pid: 4321, processStartMarker: 'generation' }).then(confirmed)
+            client.connect()
+            expect(exits(created[0])).toHaveLength(0)
+            created[0].fire('connect')
+            created[0].fire('connect')
+            expect(exits(created[0])).toHaveLength(2)
+
+            for (let i = 0; i < 5; i++) fireConnectError(created[0])
+            created[1].fire('connect')
+            expect(exits(created[1])).toEqual([['session-child-exited', {
+                machineId: machine.id,
+                sid: 'session-1',
+                pid: 4321,
+                processStartMarker: 'generation',
+                time: expect.any(Number),
+                whileRunnerDown: true
+            }, expect.any(Function)]])
+            await vi.advanceTimersByTimeAsync(120_000)
+            expect(confirmed).not.toHaveBeenCalled()
+
+            const [, , confirm] = exits(created[1])[0] as [string, unknown, () => void]
+            confirm()
+            await vi.advanceTimersByTimeAsync(0)
+            expect(confirmed).toHaveBeenCalled()
+            created[1].fire('connect')
+            expect(exits(created[1])).toHaveLength(1)
+        } finally {
+            client.shutdown()
+        }
+    })
+
     it('honors HAPI_API_FAILOVER_AFTER when set', () => {
         process.env.HAPI_API_FALLBACK_URLS = 'https://fallback-a.example'
         process.env.HAPI_API_FAILOVER_AFTER = '2'

@@ -286,7 +286,8 @@ export class Store {
         sessionId: string,
         content: unknown,
         localId?: string,
-        scheduledAt?: number | null
+        scheduledAt?: number | null,
+        sentAt?: number
     ): { sessionId: string; message: StoredMessage; inserted: boolean } {
         return this.db.transaction(() => {
             const row = this.db.prepare('SELECT namespace, metadata FROM sessions WHERE id = ?').get(sessionId) as { namespace: string; metadata: string | null } | undefined
@@ -311,7 +312,7 @@ export class Store {
                 : false
             return {
                 sessionId: targetSessionId,
-                message: addMessage(this.db, targetSessionId, content, localId, scheduledAt),
+                message: addMessage(this.db, targetSessionId, content, localId, scheduledAt, undefined, undefined, { sentAt }),
                 inserted: !alreadyExists
             }
         })()

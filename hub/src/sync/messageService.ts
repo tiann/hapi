@@ -232,7 +232,9 @@ export class MessageService {
         private readonly onSessionActivity?: (sessionId: string, updatedAt: number) => void,
         private readonly inputTranslation?: InputTranslationService,
         /** Hub-wide `translateInputByDefault`, used when a session has no explicit choice. */
-        private readonly readTranslateInputDefault?: () => Promise<boolean>
+        private readonly readTranslateInputDefault?: () => Promise<boolean>,
+        /** If not, a new prompt waits for the session's next keepalive. */
+        private readonly canReceivePrompt: (sessionId: string) => boolean = () => true
     ) {
     }
 
@@ -603,6 +605,7 @@ export class MessageService {
             options.now,
             options.limit
         )
+        this.noteHandedOver(sessionId, stored)
         return stored.map((message) => ({
             id: message.id,
             seq: message.seq,
@@ -877,6 +880,7 @@ export class MessageService {
 
         const message = this.store.messages.claimIndeterminateMessage(sessionId, messageId)
         if (!message || !message.localId) return { status: 'not-found' }
+        this.noteHandedOver(sessionId, [message])
 
         const update = {
             id: message.id,
@@ -1000,7 +1004,8 @@ export class MessageService {
             deliveryMode?: MessageDeliveryMode
         }
     ): Promise<{ actualSessionId: string; createdAt: number; inserted: boolean }> {
-        const metadata = this.store.sessions.getSession(sessionId)?.metadata
+        const session = this.store.sessions.getSession(sessionId)
+        const metadata = session?.metadata
         // An explicit per-session choice wins; otherwise the hub-wide default
         // decides (read inside the chain so it cannot reorder prompts).
         const explicit = isObject(metadata) && typeof metadata.translateInput === 'boolean'
@@ -1012,18 +1017,24 @@ export class MessageService {
             return await this.sendMessageNow(sessionId, payload)
         }
 
+        const sentAt = Date.now()
         const previous = this.translationSendChains.get(sessionId) ?? Promise.resolve()
         const run = previous.catch(() => undefined).then(async () => {
             const translateInput = explicit ?? (mayTranslate && await this.resolveTranslateInputDefault())
             const translation = translateInput && this.shouldTranslate(payload)
                 ? await this.inputTranslation!.translate(payload.text, payload.localId ? `${sessionId}:${payload.localId}` : null)
                 : null
+            // It may have been merged into another session by now.
+            const mergedInto = session && !this.store.sessions.getSession(sessionId)
+                ? this.store.sessionRedirects.resolve(sessionId, session.namespace)
+                : null
             return await this.sendMessageNow(
-                sessionId,
+                mergedInto ?? sessionId,
                 translation?.translated ? { ...payload, text: translation.text } : payload,
                 translation?.translated
                     ? { translatedFrom: translation.original }
-                    : translation?.reason !== undefined ? { translationFailed: true } : undefined
+                    : translation?.reason !== undefined ? { translationFailed: true } : undefined,
+                sentAt
             )
         })
         this.translationSendChains.set(sessionId, run)
@@ -1034,6 +1045,22 @@ export class MessageService {
                 this.translationSendChains.delete(sessionId)
             }
         }
+    }
+
+    /** Resolves once the prompts that are being translated for the session are stored. Undefined if there are none. */
+    whenTranslated(sessionId: string): Promise<void> | undefined {
+        return this.translationSendChains.get(sessionId)?.then(() => undefined, () => undefined)
+    }
+
+    /** Prompts that are still being translated for the first session belong to the second one now, ahead of its next ones. */
+    followMergedSession(fromSessionId: string, toSessionId: string): void {
+        const translated = this.whenTranslated(fromSessionId)
+        if (!translated) return
+        const both = Promise.all([translated, this.whenTranslated(toSessionId)])
+        this.translationSendChains.set(toSessionId, both)
+        void both.then(() => {
+            if (this.translationSendChains.get(toSessionId) === both) this.translationSendChains.delete(toSessionId)
+        })
     }
 
     private async resolveTranslateInputDefault(): Promise<boolean> {
@@ -1063,7 +1090,8 @@ export class MessageService {
             scheduledAt?: number | null
             deliveryMode?: MessageDeliveryMode
         },
-        translation?: { translatedFrom: string } | { translationFailed: true }
+        translation?: { translatedFrom: string } | { translationFailed: true },
+        sentAt?: number
     ): Promise<{ actualSessionId: string; createdAt: number; inserted: boolean }> {
         // Defence-in-depth invariant for non-REST callers (Telegram bot, MCP,
         // internal callers).  Attachment paths live under the CLI session's
@@ -1104,11 +1132,13 @@ export class MessageService {
         // Every user message needs an identity: agents echo the turn back under
         // it (Shared Codex clientUserMessageId), and (session, localId) is the
         // only dedupe key. A sender that omits one gets a hub-minted id.
+        const localId = payload.localId ?? randomUUID()
         const inserted = this.store.addMessageForCurrentSession(
             sessionId,
             content,
-            payload.localId ?? randomUUID(),
-            payload.scheduledAt ?? null
+            localId,
+            payload.scheduledAt ?? null,
+            sentAt
         )
         const actualSessionId = inserted.sessionId
         const msg = inserted.message
@@ -1129,7 +1159,9 @@ export class MessageService {
         // the pre-insert `now` capture could misclassify a borderline scheduledAt
         // as future when it has already become past by the time we check.
         const isFutureScheduled = msg.scheduledAt !== null && msg.scheduledAt > Date.now()
-        if (shouldEmitToCli && !isFutureScheduled && !this.store.isOpenCodeClearDeliveryGated(actualSessionId)) {
+        if (shouldEmitToCli && !isFutureScheduled && !this.store.isOpenCodeClearDeliveryGated(actualSessionId)
+            && this.canReceivePrompt(actualSessionId)) {
+            this.noteHandedOver(actualSessionId, [msg])
             const update = {
                 id: msg.id,
                 seq: msg.seq,
@@ -1192,15 +1224,21 @@ export class MessageService {
      * Replies the hub posts on a receipt (`hapi-receipt:`) are skipped as well: a
      * receipt is delivered once, so one swept here would be lost for good.
      *
+     * With `holdUndelivered`, the rows are not stamped but held for a manual retry.
+     * `'sent'` holds only those that the process may have received, including
+     * scheduled ones: sending the others again cannot run them twice.
+     *
      * Returns the list of localIds that were stamped and the invokedAt timestamp,
      * or null if no messages needed sweeping.
      */
     sweepImmediateQueuedOnSessionEnd(
         sessionId: string,
         invokedAt: number,
-        holdUndelivered = false
+        holdUndelivered: boolean | 'sent' = false
     ): { localIds: string[]; invokedAt: number } | null {
-        const queued = this.store.messages.getImmediateQueuedLocalMessages(sessionId)
+        const queued = holdUndelivered === 'sent'
+            ? this.store.messages.getImmediateQueuedLocalMessages(sessionId, Date.now()).filter((m) => m.agentDelivered !== 0)
+            : this.store.messages.getImmediateQueuedLocalMessages(sessionId)
         const localIds = queued
             .map((m) => m.localId)
             .filter((id): id is string =>
@@ -1229,10 +1267,16 @@ export class MessageService {
         return { localIds, invokedAt }
     }
 
+    private noteHandedOver(sessionId: string, messages: StoredMessageForDelivery[]): void {
+        const localIds = messages.flatMap((msg) => msg.agentDelivered === 0 && msg.localId ? [msg.localId] : [])
+        this.store.messages.markMessagesHandedOver(sessionId, localIds)
+    }
+
     /** Replay durable immediate prompts whenever their CLI session attaches. */
     replayImmediateQueuedMessages(sessionId: string): number {
         const queued = this.store.messages.getImmediateQueuedLocalMessages(sessionId)
         if (queued.length === 0 || this.store.isOpenCodeClearDeliveryGated(sessionId)) return 0
+        this.noteHandedOver(sessionId, queued)
         for (const msg of queued) {
             const update = {
                 id: msg.id,
@@ -1260,6 +1304,7 @@ export class MessageService {
         if (this.store.isOpenCodeClearDeliveryGated(sessionId)) return 0
         const queued = this.store.messages.getUninvokedLocalMessages(sessionId, { deliverableOnly: true })
             .filter((msg) => msg.scheduledAt === null || msg.scheduledAt <= now)
+        this.noteHandedOver(sessionId, queued)
         for (const msg of queued) {
             const update = {
                 id: msg.id,
@@ -1313,6 +1358,8 @@ export class MessageService {
                 this.scheduledMatureNotifiedLocalIds.add(localId)
                 maturedSessionIds.add(msg.sessionId)
             }
+            if (!this.canReceivePrompt(msg.sessionId)) continue
+            this.noteHandedOver(msg.sessionId, [msg])
             const update = {
                 id: msg.id,
                 seq: msg.seq,

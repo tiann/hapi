@@ -214,6 +214,10 @@ describe.skipIf(!await isServerHealthy())('Runner Integration Tests', { timeout:
     return JSON.parse(readFileSync(resumeProcessFile, 'utf8'));
   }
 
+  /** The runner keeps the record of a session that is gone until the hub has confirmed that. */
+  const expectRecordReleased = (sessionId: string): Promise<void> =>
+    waitFor(async () => !readResumeRecords().some(record => record.requestedSessionId === sessionId));
+
   function expectNoExitTombstone(sessionId: string, pid: number): void {
     const exits: string[] = existsSync(verifiedExitFile)
       ? JSON.parse(readFileSync(verifiedExitFile, 'utf8'))
@@ -296,7 +300,7 @@ exec /bin/ps "$@"
       bootId: oldBoot,
     }]);
 
-    expect(readResumeRecords().some(record => record.requestedSessionId === sessionId)).toBe(false);
+    await expectRecordReleased(sessionId);
     expect(isProcessAlive(pid)).toBe(true);
     expectNoExitTombstone(sessionId, pid);
     expect(await stopRunnerSession(sessionId)).toBe('unknown');
@@ -316,7 +320,7 @@ exec /bin/ps "$@"
       processStartMarker: 'Sun Oct 25 04:46:27 2026',
     }]);
 
-    expect(readResumeRecords().some(record => record.requestedSessionId === sessionId)).toBe(false);
+    await expectRecordReleased(sessionId);
     expect(isProcessAlive(pid)).toBe(true);
     expect(isProcessAlive(tid)).toBe(true);
     expectNoExitTombstone(sessionId, tid);

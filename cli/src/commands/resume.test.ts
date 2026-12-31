@@ -137,6 +137,7 @@ describe('resumeCommand', () => {
         await resumeCommand.run(createContext(['hapi-session-1']))
 
         expect(handoffSessionToLocalMock).not.toHaveBeenCalled()
+        expect(prepareSessionForLocalResumeMock).not.toHaveBeenCalled()
         expect(runCodexMock).toHaveBeenCalledWith({
             existingSessionId: 'hapi-session-1',
             workingDirectory: '/tmp/project',
@@ -147,6 +148,23 @@ describe('resumeCommand', () => {
             modelReasoningEffort: 'xhigh',
             collaborationMode: 'default'
         })
+    })
+
+    it('tells the hub before it reopens an inactive Codex session', async () => {
+        getLocalResumeTargetMock.mockResolvedValue({
+            sessionId: 'hapi-session-1',
+            flavor: 'codex',
+            directory: '/tmp/project',
+            machineId: 'machine-1',
+            active: false,
+            agentSessionId: 'codex-thread-1'
+        })
+
+        await resumeCommand.run(createContext(['hapi-session-1']))
+
+        expect(prepareSessionForLocalResumeMock).toHaveBeenCalledWith('hapi-session-1')
+        expect(prepareSessionForLocalResumeMock.mock.invocationCallOrder[0])
+            .toBeLessThan(runCodexMock.mock.invocationCallOrder[0]!)
     })
 
     it('rejects resuming an active AGY session (turn could start before handoff)', async () => {
@@ -173,6 +191,33 @@ describe('resumeCommand', () => {
             expect(handoffSessionToLocalMock).not.toHaveBeenCalled()
             expect(runAgyMock).not.toHaveBeenCalled()
             expect(consoleErrorSpy).toHaveBeenCalledWith(expect.any(String), expect.stringContaining('is active'))
+        } finally {
+            consoleErrorSpy.mockRestore()
+            exitSpy.mockRestore()
+        }
+    })
+
+    it('tells why the hub refuses', async () => {
+        const consoleErrorSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+        const exitSpy = vi.spyOn(process, 'exit').mockImplementation(((code?: number) => {
+            throw new Error(`process.exit:${code ?? 'undefined'}`)
+        }) as never)
+        getLocalResumeTargetMock.mockResolvedValue({
+            sessionId: 'hapi-session-1',
+            flavor: 'claude',
+            directory: '/tmp/project',
+            machineId: 'machine-1',
+            active: false,
+            agentSessionId: 'claude-1'
+        })
+        prepareSessionForLocalResumeMock.mockRejectedValueOnce(Object.assign(new Error('Request failed with status code 409'), {
+            response: { status: 409, data: { error: 'Session is being reopened right now', code: 'session_active' } }
+        }))
+
+        try {
+            await expect(resumeCommand.run(createContext(['hapi-session-1']))).rejects.toThrow('process.exit:1')
+            expect(runClaudeMock).not.toHaveBeenCalled()
+            expect(consoleErrorSpy).toHaveBeenCalledWith(expect.any(String), 'Session is being reopened right now')
         } finally {
             consoleErrorSpy.mockRestore()
             exitSpy.mockRestore()

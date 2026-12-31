@@ -29,12 +29,14 @@ import {
     getUninvokedLocalMessages,
     getMatureScheduledMessages,
     getImmediateQueuedLocalMessages,
+    getNewestPromptLocalIds,
     countFutureScheduledBySessionIds,
     countFutureScheduledLocalMessages,
     minFutureScheduledAtBySessionIds,
     countMessages,
     markMessagesInvoked,
     markMessagesSwept,
+    markMessagesHandedOver,
     markMessagesIndeterminate,
     markDispatchingMessagesIndeterminate,
     setMessagesDeliveryState,
@@ -222,8 +224,12 @@ export class MessageStore {
         return getMatureScheduledMessages(this.db, beforeTime)
     }
 
-    getImmediateQueuedLocalMessages(sessionId: string): StoredMessage[] {
-        return getImmediateQueuedLocalMessages(this.db, sessionId)
+    getImmediateQueuedLocalMessages(sessionId: string, scheduledUntil?: number): StoredMessage[] {
+        return getImmediateQueuedLocalMessages(this.db, sessionId, scheduledUntil)
+    }
+
+    getNewestPromptLocalIds(sessionId: string, limit: number): string[] {
+        return getNewestPromptLocalIds(this.db, sessionId, limit)
     }
 
     countFutureScheduledLocalMessages(sessionId: string, now: number = Date.now()): number {
@@ -319,6 +325,10 @@ export class MessageStore {
         options?: { agentDelivered?: boolean; joinedTurn?: boolean }
     ): number {
         return markMessagesInvoked(this.db, sessionId, localIds, invokedAt, options)
+    }
+
+    markMessagesHandedOver(sessionId: string, localIds: string[]): number {
+        return markMessagesHandedOver(this.db, sessionId, localIds)
     }
 
     markDispatchingMessagesIndeterminate(sessionId: string): string[] {

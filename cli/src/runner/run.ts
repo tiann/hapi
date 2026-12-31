@@ -17,7 +17,7 @@ import { isBunCompiled } from '@/projectPath';
 import { describeChildFatalContext } from './childFatalDiagnostics';
 import { writeRunnerState, RunnerLocallyPersistedState, readRunnerState, acquireRunnerLock, releaseRunnerLock } from '@/persistence';
 import { getCliArgs } from '@/utils/cliArgs';
-import { getProcessStartMarker, getSystemBootId, getProcessThreadGroupId, normalizeBootId, isProcessAlive, isWindows, killProcess, killProcessByChildProcess, killProcessTreeByPid } from '@/utils/process';
+import { getProcessStartMarker, getSystemBootId, getProcessThreadGroupId, normalizeBootId, isProcessAlive, isWindows, killProcess, killProcessByChildProcess, killProcessTreeByPid, probeLeftoverProcesses, probeProcessLiveness } from '@/utils/process';
 import { findStopSessionOrphanTargets, listWindowsProcessesWithCommandLine, reapRunnerSpawnedOrphans } from '@/runner/orphanReap';
 import { decideUntrackedRunnerWebhook } from '@/runner/lateRunnerWebhook';
 import { cleanupFailedStartupAfterExit, sessionStartupTimeout, waitForRecoverableStartup } from './sessionStartup';
@@ -388,58 +388,86 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
       bootId?: string;
       // Agent flavor, so a recovered process can skip OpenCode-only stop preparation.
       flavor?: string;
+      // An earlier start found it gone. Its PID may belong to another process by now.
+      exited?: true;
     };
     const resumeProcessFile = `${configuration.runnerStateFile}.resume-processes.json`;
-    const persistedResumeProcesses = (() => {
+    const recordedProcesses = ((): PersistedResumeProcess[] => {
       try {
-        if (!existsSync(resumeProcessFile)) return new Map<number, PersistedResumeProcess>();
+        if (!existsSync(resumeProcessFile)) return [];
         const parsed = JSON.parse(readFileSync(resumeProcessFile, 'utf8'));
         const records = Array.isArray(parsed) ? parsed : [];
-        return new Map<number, PersistedResumeProcess>(records.flatMap((record): Array<[number, PersistedResumeProcess]> => {
+        return records.flatMap((record): PersistedResumeProcess[] => {
           const requestedSessionId = typeof record?.requestedSessionId === 'string'
             ? record.requestedSessionId
             : typeof record?.sessionId === 'string'
               ? record.sessionId
               : null;
           if (!requestedSessionId || typeof record.pid !== 'number' || typeof record.processStartMarker !== 'string') return [];
-          return [[record.pid, {
+          return [{
             requestedSessionId,
             confirmedSessionId: typeof record.confirmedSessionId === 'string' ? record.confirmedSessionId : undefined,
             pid: record.pid,
             processStartMarker: record.processStartMarker,
             bootId: normalizeBootId(record.bootId) ?? undefined,
             flavor: typeof record.flavor === 'string' ? record.flavor : undefined,
-          }]];
-        }));
+            exited: record.exited === true || undefined,
+          }];
+        });
       } catch (error) {
         logger.debug('[RUNNER RUN] Failed to load persisted resume processes:', error);
-        return new Map<number, PersistedResumeProcess>();
+        return [];
       }
     })();
+    const persistedResumeProcesses = new Map<number, PersistedResumeProcess>();
+    // Sessions that died while no runner was watching, usually in a reboot.
+    // They stay on disk until the hub has confirmed it: the first start after a
+    // boot can fail because the network is not up yet.
+    const exitedWhileDown = new Set<PersistedResumeProcess>();
     const persistResumeProcesses = () => {
       const tmp = `${resumeProcessFile}.${process.pid}.tmp`;
       try {
-        writeFileSync(tmp, JSON.stringify([...persistedResumeProcesses.values()]));
+        writeFileSync(tmp, JSON.stringify([...exitedWhileDown, ...persistedResumeProcesses.values()]));
         renameSync(tmp, resumeProcessFile);
       } catch (error) {
         logger.debug('[RUNNER RUN] Failed to persist resume processes:', error);
       }
     };
-    for (const [pid, record] of [...persistedResumeProcesses]) {
-      const alive = isProcessAlive(pid);
-      const generation = probeRecoveredProcessGeneration(pid, record);
+    const bootId = getSystemBootId();
+    for (const record of recordedProcesses) {
+      if (record.exited) {
+        exitedWhileDown.add(record);
+        continue;
+      }
+      const { pid } = record;
+      const liveness = probeProcessLiveness(pid);
+      const generation = liveness === 'alive' ? probeRecoveredProcessGeneration(pid, record, undefined, true)
+        : liveness === 'exited' ? 'exited' : 'quarantined';
       if (generation === 'verified') {
+        persistedResumeProcesses.set(pid, record);
         pidToRequestedSessionId.set(pid, record.requestedSessionId);
         if (record.confirmedSessionId) pidToConfirmedSessionId.set(pid, record.confirmedSessionId);
       } else if (generation === 'exited') {
-        persistedResumeProcesses.delete(pid);
-        if (!alive) {
+        // Linux derives start times from the current wall clock: once the clock
+        // is set, a live process no longer matches its own marker. There a live
+        // PID needs other proof, a different boot or a PID that is now a thread.
+        const proven = liveness === 'exited' || process.platform !== 'linux'
+          || probeRecoveredProcessGeneration(pid, record, null, true) === 'exited';
+        // If only the wrapper was killed, its agent works on. Continuing the
+        // session would put a second agent on the same conversation. On Windows,
+        // the PID can have a new owner by then.
+        const rebooted = !!record.bootId && !!bootId && record.bootId !== bootId;
+        const agent = (liveness === 'exited' || isWindows()) && !rebooted ? probeLeftoverProcesses(pid) : 'none';
+        // If nobody can tell, the next start looks again.
+        if (proven && agent !== 'left') exitedWhileDown.add({ ...record, exited: agent === 'none' || undefined });
+        if (liveness === 'exited') {
           rememberVerifiedExit(record.requestedSessionId);
           if (record.confirmedSessionId) rememberVerifiedExit(record.confirmedSessionId);
         }
       } else {
-        // PID is live but generation probing failed: keep the durable record and
+        // Probing the PID or its generation failed: keep the durable record and
         // fail closed instead of manufacturing verified-exit evidence.
+        persistedResumeProcesses.set(pid, record);
         logger.debug(`[RUNNER RUN] Could not verify process generation for PID ${pid}; keeping persisted resume quarantine`);
       }
     }
@@ -1938,6 +1966,14 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
     // Connect to server
     // The availability RPC only reads this result, so have it before the first one.
     await identifyGrokAliases();
+    for (const record of exitedWhileDown) {
+      if (!record.exited) continue;
+      const notices = buildChildExitNotices(record, { intentional: false });
+      void Promise.all(notices.map((notice) => apiMachine.reportExitWhileRunnerDown(notice))).then(() => {
+        exitedWhileDown.delete(record);
+        persistResumeProcesses();
+      });
+    }
     apiMachine.connect();
     // Route unexpected child exits to the hub on the same machine socket.
     reportChildExitToHub = (notice) => apiMachine.reportSessionChildExited(notice);

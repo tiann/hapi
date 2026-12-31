@@ -314,6 +314,7 @@ export class SessionCache {
      * protects from being cleared.
      */
     private readonly activeMaintenanceTurnSessionIds = new Set<string>()
+    /** Also holds sessions whose keepalives ran out mid-turn. */
     private readonly interruptedTurnSessionIds: Set<string> = new Set()
     private readonly sessionIdleTimeoutMs: number = resolveSessionIdleTimeoutMs()
     /**
@@ -358,6 +359,11 @@ export class SessionCache {
         } catch (error) {
             console.warn('[SessionCache] Failed to close turns left open', { error })
         }
+    }
+
+    /** When the session was cut off mid-turn, or null if it was idle or has been heard from since. */
+    getInterruptedAt(sessionId: string): number | null {
+        return this.interruptedTurnSessionIds.has(sessionId) ? this.store.turns.latestDeliveredEnd(sessionId) : null
     }
 
     getSessions(): Session[] {
@@ -1931,7 +1937,8 @@ export class SessionCache {
         })
     }
 
-    expireInactive(now: number = Date.now()): string[] {
+    /** @param goneSessionId a session whose process is known to be gone, so its timeout need not run out */
+    expireInactive(now: number = Date.now(), goneSessionId?: string): string[] {
         const sessionTimeoutMs = 30_000
         // Thinking sessions get a longer offline grace: turns routinely outlive brief
         // transport blackouts on the runner host (outbound messages are buffered and
@@ -1944,7 +1951,7 @@ export class SessionCache {
         for (const session of this.sessions.values()) {
             if (!session.active) continue
             const timeoutMs = session.thinking ? thinkingSessionTimeoutMs : sessionTimeoutMs
-            if (now - session.activeAt <= timeoutMs) continue
+            if (session.id !== goneSessionId && now - session.activeAt <= timeoutMs) continue
             const wasThinking = session.thinking
             session.active = false
             // Persist the last keepalive, the value the cache and the inactive
@@ -1964,6 +1971,7 @@ export class SessionCache {
             session.derivedToolWork = false
             // The last keepalive is the last time the agent was known to be working.
             this.recordTurn(session, wasThinking, session.activeAt, 'agent', 'expired')
+            if (wasThinking) this.interruptedTurnSessionIds.add(session.id)
             this.pendingThinkingUntilBySessionId.delete(session.id)
             this.activeMaintenanceTurnSessionIds.delete(session.id)
             expired.push(session.id)

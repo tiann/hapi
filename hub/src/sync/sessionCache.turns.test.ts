@@ -65,6 +65,61 @@ describe('SessionCache turn recording', () => {
         }
     })
 
+    it('knows a turn was interrupted until the agent is heard from again', () => {
+        const { store, cache, session } = setup()
+        try {
+            const now = Date.now()
+            cache.handleSessionAlive({ sid: session.id, time: now, thinking: false })
+            cache.expireInactive(now + 10 * 60_000)
+            expect(cache.getInterruptedAt(session.id)).toBeNull()
+
+            cache.handleSessionAlive({ sid: session.id, time: now, thinking: true })
+            const lastKeepalive = cache.getSession(session.id)!.activeAt
+            cache.expireInactive(now + 10 * 60_000)
+            expect(cache.getInterruptedAt(session.id)).toBe(lastKeepalive)
+
+            cache.handleSessionAlive({ sid: session.id, time: now, thinking: false })
+            expect(cache.getInterruptedAt(session.id)).toBeNull()
+
+            cache.handleSessionAlive({ sid: session.id, time: now, thinking: true })
+            const lastMessageAt = store.messages.addMessage(session.id, { role: 'agent', content: 'working' }).createdAt
+            const restarted = new SessionCache(store, { emit: () => {} } as unknown as EventPublisher)
+            restarted.closeTurnsLeftOpen(now + 60_000)
+            expect(restarted.getInterruptedAt(session.id)).toBe(lastMessageAt)
+        } finally {
+            store.close()
+        }
+    })
+
+    it('does not count a queued prompt as an interrupted turn until the agent got it', () => {
+        for (const hubRestarts of [false, true]) {
+            const { store, cache, session } = setup()
+            try {
+                const now = Date.now()
+                cache.handleSessionAlive({ sid: session.id, time: now, thinking: false })
+                for (const localId of ['earlier', 'command', 'prompt']) {
+                    store.messages.addMessage(session.id, { role: 'user', content: { type: 'text', text: 'hello' } }, localId)
+                }
+                store.messages.markMessagesInvoked(session.id, ['earlier'], now - 1)
+                cache.markMessageQueued(session.id, now)
+                let current = cache
+                if (hubRestarts) {
+                    current = new SessionCache(store, { emit: () => {} } as unknown as EventPublisher)
+                    current.closeTurnsLeftOpen()
+                } else {
+                    cache.expireInactive(now + 10 * 60_000)
+                }
+                store.messages.markMessagesInvoked(session.id, ['command'], now + 1, { agentDelivered: false })
+                expect(current.getInterruptedAt(session.id)).toBeNull()
+
+                store.messages.markMessagesInvoked(session.id, ['prompt'], now + 1)
+                expect(current.getInterruptedAt(session.id)).not.toBeNull()
+            } finally {
+                store.close()
+            }
+        }
+    })
+
     it('starts a turn when a prompt is queued through the hub', () => {
         const { store, cache, session } = setup()
         try {
