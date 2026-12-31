@@ -137,6 +137,8 @@ function startServerAsChild(): void {
         env: process.env
     })
 
+    // Otherwise the child keeps the event loop alive and the exit hook cannot run.
+    serverProcess.unref()
     logger.debug(`[AUTO-START] Hub process spawned with PID ${serverProcess.pid}`)
 
     // Ensure hub is killed when CLI exits. Not during the rewrite of its
