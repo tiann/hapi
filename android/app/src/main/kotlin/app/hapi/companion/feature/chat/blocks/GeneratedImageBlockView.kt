@@ -177,6 +177,12 @@ private fun GeneratedImageCardContent(block: GeneratedImageBlock, modifier: Modi
         return
     }
 
+    // Not every device decodes HEIC; keep the original reachable through Open and Save.
+    if (failed && block.mimeType == "image/heic") {
+        GeneratedGatedMediaCardContent(block, modifier, GeneratedMediaKind.FILE)
+        return
+    }
+
     GeneratedMediaCard(block, modifier) {
         if (failed) {
             GeneratedMediaErrorLine(label, error = null)
@@ -211,8 +217,11 @@ private fun GeneratedImageCardContent(block: GeneratedImageBlock, modifier: Modi
  * (G8, no separate "unsupported" class: unknown mimes are FILE cards).
  */
 @Composable
-private fun GeneratedGatedMediaCardContent(block: GeneratedImageBlock, modifier: Modifier = Modifier) {
-    val kind = generatedMediaKind(block.mimeType)
+private fun GeneratedGatedMediaCardContent(
+    block: GeneratedImageBlock,
+    modifier: Modifier = Modifier,
+    kind: GeneratedMediaKind = generatedMediaKind(block.mimeType),
+) {
     val media = LocalChatMedia.current
     val url = remember(block.imageId) { media.generatedImageUrl(block.imageId) }
     var loadRequested by remember(block.id) { mutableStateOf(false) }

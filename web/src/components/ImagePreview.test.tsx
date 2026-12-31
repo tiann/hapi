@@ -269,4 +269,18 @@ describe('ImagePreview HEIC fallback', () => {
         createObjectURL.mockRestore()
         revokeObjectURL.mockRestore()
     })
+
+    it('converts a HEIC image in a viewer opened before its thumbnail finished converting', async () => {
+        const createObjectURL = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:converted')
+        const revokeObjectURL = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {})
+        heicTo.mockResolvedValue(new Blob(['jpeg'], { type: 'image/jpeg' }))
+        render(<ImagePreview src={heicSrc} fileName="c.heic" label="Early" />)
+
+        fireEvent.click(screen.getByRole('button', { name: /early/i }))
+        const image = within(screen.getByRole('dialog')).getByRole('img', { name: 'Early' })
+        fireEvent.error(image)
+        await waitFor(() => expect(image).toHaveAttribute('src', 'blob:converted'))
+        createObjectURL.mockRestore()
+        revokeObjectURL.mockRestore()
+    })
 })

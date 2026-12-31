@@ -330,6 +330,8 @@ export function ImagePreview(props: {
         label: props.label,
         fileSize: props.fileSize
     }
+    // The gallery snapshot may hold a HEIC source whose thumbnail is still converting.
+    const activeImage = useHeicFallback(activePreview.src)
     const activeImageDimensions = imageDimensions?.src === activePreview.src ? imageDimensions : null
     const activeImageFileSize = formatFileSize(activePreview.fileSize)
     const imageMetadata = [
@@ -491,8 +493,10 @@ export function ImagePreview(props: {
                         onDoubleClick={resetView}
                     >
                         <img
-                            src={activePreview.src}
+                            src={activeImage.src}
                             alt={activePreview.label}
+                            aria-busy={activeImage.converting || undefined}
+                            onError={activeImage.onError}
                             draggable={false}
                             referrerPolicy={props.referrerPolicy}
                             onLoad={(event) => {
