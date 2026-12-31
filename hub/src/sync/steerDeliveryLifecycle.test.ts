@@ -147,9 +147,13 @@ it.each(['pi', 'codex'] as const)('%s keeps a steered row queued and replayable 
             { requests: {}, completedRequests: {} },
             'default'
         )
+        engine.handleSessionAlive({ sid: session.id, time: Date.now(), thinking: true })
         store.messages.addMessage(session.id, { text: 'correction' }, localId)
 
         expect(await engine.steerQueuedMessage(session.id, localId)).toEqual({ status: 'steered', localId })
+
+        engine.handleSessionEnd({ sid: session.id, time: Date.now(), reason: 'error' })
+        expect(engine.getSession(session.id)?.active).toBe(false)
 
         // The worker dies before the runtime confirms: the row is still queued,
         // so a resumed worker re-admits it through the ordinary backfill.
