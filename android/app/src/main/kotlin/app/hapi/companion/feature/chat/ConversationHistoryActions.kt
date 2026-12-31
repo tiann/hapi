@@ -17,8 +17,8 @@ import kotlinx.serialization.json.Json
  *   boundary block;
  * - user rows: fork-current when the row IS the latest boundary, fork-at-
  *   message when it is an older native boundary
- *   (`conversationHistoryPoints[localId] === true`), rewind on any native
- *   boundary row;
+ *   (`conversationHistoryPoints[localId] === true`), both when the latest
+ *   boundary is a native one, rewind on any native boundary row;
  * - everything hides while an action is pending or the agent is running
  *   (web `actionsLocked`), for terminal-controlled sessions (web withholds
  *   the handlers), and for inactive sessions (web `ctx.disabled`).
@@ -31,8 +31,10 @@ enum class HistoryActionKind { ForkCurrent, ForkAtMessage }
 data class MessageHistoryActions(
     val fork: HistoryActionKind? = null,
     val rewind: Boolean = false,
+    /** Offered next to [HistoryActionKind.ForkCurrent] on a latest message nothing answered: the fork leaves it out. */
+    val forkBefore: Boolean = false,
 ) {
-    val isEmpty: Boolean get() = fork == null && !rewind
+    val isEmpty: Boolean get() = fork == null && !rewind && !forkBefore
 
     companion object {
         val NONE = MessageHistoryActions()
@@ -134,6 +136,7 @@ fun messageHistoryActions(
                 else -> null
             },
             rewind = gate.rewindToMessage && hasNativePoint,
+            forkBefore = gate.forkCurrent && isLatestBoundary && gate.forkAtMessage && hasNativePoint,
         )
         "assistant" -> MessageHistoryActions(
             fork = if (gate.forkCurrent && isLatestBoundary) HistoryActionKind.ForkCurrent else null,
