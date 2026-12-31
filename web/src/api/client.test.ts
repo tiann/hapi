@@ -753,6 +753,17 @@ describe('ApiClient auth proxy redirect', () => {
         await expect(run(api)).rejects.toBeInstanceOf(AuthProxyRedirectError)
     })
 
+    it.each(callSites)('$name is held back while requests are redirected', async ({ run }) => {
+        fetchMock
+            .mockResolvedValueOnce(opaqueRedirect())
+            .mockRejectedValueOnce(new TypeError('Failed to fetch'))
+
+        const api = new ApiClient('test-token', { baseUrl: 'https://hub.example' })
+        await expect(api.getMachines()).rejects.toBeInstanceOf(AuthProxyRedirectError)
+        await expect(run(api)).rejects.toBeInstanceOf(AuthProxyRedirectError)
+        expect(fetchMock).toHaveBeenCalledTimes(2)
+    })
+
     // The negative-only cases above (every call site rejecting when the retry
     // itself fails) never exercised a redirect the browser CAN follow -- the
     // case that actually matters for sign-in, which cannot function at all

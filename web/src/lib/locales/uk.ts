@@ -1189,6 +1189,7 @@ export default {
   'offline.message': 'Ви зараз офлайн. Деякі функції можуть бути обмежені.',
   'syncing.title': 'Синхронізація…',
   'syncing.message': 'Ваші дані синхронізуються.',
+  'redirected.message': 'Можливо, термін дії входу на {host} закінчився.',
   'reconnecting.message': 'Повторне підключення...',
   'reconnecting.reason.error': 'помилка потоку',
   'reconnecting.reason.closed': 'потік закрито',

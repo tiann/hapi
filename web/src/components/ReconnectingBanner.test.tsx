@@ -10,6 +10,16 @@ describe('ReconnectingBanner', () => {
         expect(screen.getByText(/reconnecting/i)).toBeInTheDocument()
     })
 
+    it('offers an action instead of the spinner', () => {
+        const { container } = render(
+            <I18nProvider><ReconnectingBanner isReconnecting message="Redirected" action={<button>Open hub</button>} /></I18nProvider>
+        )
+
+        expect(screen.getByText('Redirected')).toBeInTheDocument()
+        expect(screen.getByRole('button', { name: 'Open hub' })).toBeInTheDocument()
+        expect(container.querySelector('svg')).toBeNull()
+    })
+
     it('stays hidden while connected', () => {
         render(<I18nProvider><ReconnectingBanner isReconnecting={false} /></I18nProvider>)
 

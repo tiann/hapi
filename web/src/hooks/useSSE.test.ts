@@ -297,6 +297,33 @@ describe('useSSE connection liveness (mobile suspend/resume)', () => {
         unmount()
     })
 
+    it('holds reconnects back while paused and keeps an open stream', () => {
+        const { rerender, initialProps, unmount } = renderUseSSE()
+        const first = FakeEventSource.instances[0]!
+        act(() => { first.simulateOpen() })
+
+        rerender({ ...initialProps, paused: true })
+        expect(first.readyState).toBe(FakeEventSource.OPEN)
+
+        act(() => { first.onerror?.({}) })
+        act(() => { vi.advanceTimersByTime(120_000) })
+        act(() => { document.dispatchEvent(new Event('visibilitychange')) })
+        expect(FakeEventSource.instances).toHaveLength(1)
+
+        rerender({ ...initialProps, paused: false })
+        expect(FakeEventSource.instances).toHaveLength(2)
+
+        // Paused while a retry is already scheduled
+        act(() => { FakeEventSource.instances[1]!.onerror?.({}) })
+        rerender({ ...initialProps, paused: true })
+        act(() => { vi.advanceTimersByTime(120_000) })
+        expect(FakeEventSource.instances).toHaveLength(2)
+        rerender({ ...initialProps, paused: false })
+        expect(FakeEventSource.instances).toHaveLength(3)
+
+        unmount()
+    })
+
     it('abandons a connection attempt that does not open in time', () => {
         const onDisconnect = vi.fn()
         const { unmount } = renderUseSSE({ onDisconnect })

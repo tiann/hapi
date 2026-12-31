@@ -11,15 +11,19 @@ const h = vi.hoisted(() => {
     let authenticateImpl: ((count: number, signal?: AbortSignal) => Promise<{ token: string; user: { id: string } }>) | null = null
     class MockApiClient {
         token: string
-        options: { getToken?: () => string | null; onUnauthorized?: () => unknown; baseUrl?: string } | undefined
+        options: { getToken?: () => string | null; onUnauthorized?: () => unknown; baseUrl?: string; redirectGate?: object } | undefined
+        readonly redirectGate: object
+        static authGates: Array<object | undefined> = []
         readonly id: number
         constructor(token: string, options?: MockApiClient['options']) {
             this.token = token
             this.options = options
+            this.redirectGate = options?.redirectGate ?? {}
             this.id = ++idSeq
         }
         async authenticate(_payload?: unknown, options?: { signal?: AbortSignal }): Promise<{ token: string; user: { id: string } }> {
             authCount += 1
+            MockApiClient.authGates.push(this.options?.redirectGate)
             if (authenticateImpl) {
                 return authenticateImpl(authCount, options?.signal)
             }
@@ -42,6 +46,7 @@ const h = vi.hoisted(() => {
         resetAuth: () => {
             authCount = 0
             authenticateImpl = null
+            MockApiClient.authGates = []
         },
         setAuthenticateImpl: (
             impl: ((count: number, signal?: AbortSignal) => Promise<{ token: string; user: { id: string } }>) | null
@@ -293,6 +298,18 @@ describe('useAuth — weak-network and JWT expiry resilience', () => {
 
         expect(retryHook.result.current.token).toBe(jwt1)
         expect(retryHook.result.current.error).toBeNull()
+    })
+
+    it('holds back a refresh with the signed-in client, but not a sign-in', async () => {
+        const authSource = { type: 'accessToken' as const, token: 'seed' }
+        const { result } = renderHook(() => useAuth(authSource, 'http://hub.test'))
+        await waitFor(() => expect(result.current.api).not.toBeNull())
+
+        const api = result.current.api as unknown as InstanceType<typeof h.MockApiClient>
+        await act(async () => { await api.options?.onUnauthorized?.() })
+
+        expect(h.MockApiClient.authGates).toEqual([undefined, api.redirectGate])
+        expect(h.MockApiClient.authGates[1]).toBe(api.redirectGate)
     })
 
     it('does not schedule background retry polling on AuthProxyRedirectError', async () => {

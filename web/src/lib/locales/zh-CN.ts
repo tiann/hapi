@@ -1148,6 +1148,7 @@ export default {
   'offline.message': '您当前处于离线状态。某些功能可能受限。',
   'syncing.title': '同步中…',
   'syncing.message': '正在同步您的数据。',
+  'redirected.message': '您在 {host} 的登录可能已过期。',
   'reconnecting.message': '正在重新连接...',
   'reconnecting.reason.error': '流连接错误',
   'reconnecting.reason.closed': '流连接已关闭',

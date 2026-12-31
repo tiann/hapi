@@ -32,7 +32,7 @@ import { getAppGlobalSseSubscription, getAppSessionSseSubscription } from '@/lib
 import { canUseAppBadging, useAppBadge } from '@/hooks/useAppBadge'
 import { useAppBadgePreference } from '@/hooks/useAppBadgePreference'
 import { reconcileQueuedStateAfterConnect } from '@/lib/queued-state-reconciliation'
-import { AUTH_PROXY_REDIRECT_MESSAGE } from '@/api/authProxy'
+import { AUTH_PROXY_REDIRECT_MESSAGE, fetchThroughAuthProxy, openAuthProxySignIn } from '@/api/authProxy'
 import { LoginPrompt } from '@/components/LoginPrompt'
 import { InstallPrompt } from '@/components/InstallPrompt'
 import { OfflineBanner } from '@/components/OfflineBanner'
@@ -45,7 +45,7 @@ import { LoadingState } from '@/components/LoadingState'
 import { CodexQuestionSubmissionProvider } from '@/components/ToolCard/CodexQuestionSubmission'
 import { ToastContainer } from '@/components/ToastContainer'
 import { PwaUpdateProvider, usePwaUpdateContext } from '@/lib/pwa-update-context'
-import { fetchThroughAuthProxy } from '@/api/authProxy'
+import { useRequestsRedirected } from '@/hooks/useRequestsRedirected'
 import { getSafeLocalStorage, fetchPublicHubHealth, recordHubWebBuildId, shouldCheckSwUpdateForHubHealth, type HubHealthProbe } from '@/lib/swStaticCache'
 import { ToastProvider, useAddToast } from '@/lib/toast-context'
 import { getNotificationClickHref, NOTIFICATION_CLICK_ACK_TYPE } from '@/lib/notificationClick'
@@ -82,6 +82,7 @@ function AppInner() {
     const { authSource, isLoading: isAuthSourceLoading, setAccessToken, setPasskeySession, clearAuth } = useAuthSource(baseUrl)
     const { token, api, isLoading: isAuthLoading, error: authError, needsBinding, connectionError, retryConnection, cancelRecovery, bind, handleSseClosed } = useAuth(authSource, baseUrl)
     const isOnline = useOnlineStatus()
+    const isRedirected = useRequestsRedirected(api)
     const connectionMessage = connectionError ? authConnectionMessage(connectionError, isOnline) : null
     const [titleSuggestionAvailable, setTitleSuggestionAvailable] = useState(false)
     const goBack = useAppGoBack()
@@ -461,6 +462,7 @@ function AppInner() {
         baseUrl,
         subscription: globalEventSubscription,
         scope: 'global',
+        paused: isRedirected,
         hubClock: api?.hubClock,
         onConnect: handleSseConnect,
         onDisconnect: handleSseDisconnect,
@@ -474,14 +476,17 @@ function AppInner() {
         baseUrl,
         subscription: sessionEventSubscription ?? undefined,
         scope: 'full',
+        paused: isRedirected,
         onConnect: handleSessionSseConnect,
         onEvent: handleSseEvent
     })
 
     const streamConnected = globalSubscriptionId !== null
-    const showReconnectingBanner = !streamConnected && !isSyncing && (Boolean(connectionError) || sseDisconnected || !isOnline)
-    const showAuthRefreshBanner = streamConnected && !isSyncing && isOnline && Boolean(connectionError)
+    const showRedirectedBanner = isRedirected && isOnline
+    const showReconnectingBanner = !showRedirectedBanner && !streamConnected && !isSyncing && (Boolean(connectionError) || sseDisconnected || !isOnline)
+    const showAuthRefreshBanner = !showRedirectedBanner && streamConnected && !isSyncing && isOnline && Boolean(connectionError)
     // Transient states wait before showing; quick reconnects never flash.
+    const revealRedirected = useDelayedFlag(showRedirectedBanner, CONNECTION_STATUS_DELAY_MS)
     const revealReconnecting = useDelayedFlag(showReconnectingBanner, CONNECTION_STATUS_DELAY_MS)
     const revealAuthRefresh = useDelayedFlag(showAuthRefreshBanner, CONNECTION_STATUS_DELAY_MS)
     const [connectionBannerHeight, setConnectionBannerHeight] = useState(0)
@@ -595,10 +600,22 @@ function AppInner() {
         )
     }
 
+    const { origin: hubOrigin, host: hubHost } = new URL(baseUrl || window.location.origin, window.location.href)
+
     return (
         <AppContextProvider value={{ api, token, baseUrl, titleSuggestionAvailable }}>
             <VoiceProvider>
-                <SyncingBanner isSyncing={revealSyncing} />
+                <SyncingBanner isSyncing={revealSyncing && !revealRedirected} />
+                <ReconnectingBanner
+                    isReconnecting={revealRedirected}
+                    message={t('redirected.message', { host: hubHost })}
+                    action={(
+                        <button type="button" className="underline" onClick={() => openAuthProxySignIn(hubOrigin)}>
+                            {t('login.redirect.open', { host: hubHost })}
+                        </button>
+                    )}
+                    onHeightChange={setConnectionBannerHeight}
+                />
                 <ReconnectingBanner
                     isReconnecting={revealReconnecting && !streamConnected}
                     reason={!isOnline ? authConnectionMessage({}, false) : connectionMessage ?? sseDisconnectReason}

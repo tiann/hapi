@@ -1058,6 +1058,7 @@ export default {
   'offline.message': '現在オフラインです。一部の機能が制限される場合があります。',
   'syncing.title': '同期中…',
   'syncing.message': 'データを同期しています。',
+  'redirected.message': '{host} へのサインインの有効期限が切れている可能性があります。',
   'reconnecting.message': '再接続中...',
   'reconnecting.reason.error': 'ストリームエラー',
   'reconnecting.reason.closed': 'ストリームが閉じられました',

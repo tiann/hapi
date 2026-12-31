@@ -58,6 +58,57 @@ export async function fetchThroughAuthProxy(input: string, init?: RequestInit): 
     }
 }
 
+/** While requests are redirected, one per interval still goes out, to notice when that ends. */
+export const REDIRECT_PROBE_INTERVAL_MS = 60_000
+
+/**
+ * Stops a signed-in client from repeating requests that get redirected. A sign-in gateway starts a
+ * login for every one of them. The cookies it sets for those logins pile up until the gateway
+ * refuses the user's own login for having too many headers.
+ */
+export class AuthProxyGate {
+    private redirect: AuthProxyRedirectError | null = null
+    private nextProbeAt = 0
+    private readonly listeners = new Set<() => void>()
+
+    readonly isRedirected = (): boolean => this.redirect !== null
+
+    readonly subscribe = (listener: () => void): (() => void) => {
+        this.listeners.add(listener)
+        return () => { this.listeners.delete(listener) }
+    }
+
+    readonly fetch: typeof fetchThroughAuthProxy = async (input, init) => {
+        const redirect = this.redirect
+        if (redirect) {
+            if (Date.now() < this.nextProbeAt) throw redirect
+            this.nextProbeAt = Date.now() + REDIRECT_PROBE_INTERVAL_MS
+        }
+        try {
+            const response = await fetchThroughAuthProxy(input, init)
+            // A request sent before the redirect was noticed says nothing about the time after it.
+            if (redirect && this.redirect === redirect) this.setRedirect(null)
+            return response
+        } catch (error) {
+            if (error instanceof AuthProxyRedirectError && !this.redirect) {
+                this.nextProbeAt = Date.now() + REDIRECT_PROBE_INTERVAL_MS
+                this.setRedirect(error)
+            }
+            throw error
+        }
+    }
+
+    /** Lets the next request through without waiting for the interval. */
+    allowProbe(): void {
+        this.nextProbeAt = 0
+    }
+
+    private setRedirect(redirect: AuthProxyRedirectError | null): void {
+        this.redirect = redirect
+        for (const listener of [...this.listeners]) listener()
+    }
+}
+
 /**
  * Like {@link fetchThroughAuthProxy}, but for requests carrying a long-lived
  * third-party credential (the GitHub PAT) -- refuses outright on any

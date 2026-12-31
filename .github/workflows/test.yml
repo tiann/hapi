@@ -35,6 +35,7 @@ jobs:
                   image-preview-back.spec.ts
                   opencode-fork-buttons.spec.ts
                   auth-network-recovery.spec.ts
+                  auth-proxy-redirect.spec.ts
                   machine-cache.spec.ts
                   session-list-blocked.spec.ts
                   session-list-filter.spec.ts

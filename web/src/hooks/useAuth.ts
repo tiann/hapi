@@ -115,6 +115,7 @@ export function useAuth(authSource: AuthSource | null, baseUrl: string): {
     const transientFailureCountRef = useRef<number>(0)
     const nextTransientRetryAtRef = useRef<number>(0)
     const lastErrorKindRef = useRef<AuthErrorKind | null>(null)
+    const apiRef = useRef<ApiClient | null>(null)
 
     const isCurrentSession =
         session !== null &&
@@ -167,7 +168,7 @@ export function useAuth(authSource: AuthSource | null, baseUrl: string): {
             let timedOut = false
             const timeout = setTimeout(() => { timedOut = true; controller.abort() }, AUTH_REQUEST_TIMEOUT_MS)
             try {
-                const client = new ApiClient('', { baseUrl })
+                const client = new ApiClient('', { baseUrl, redirectGate: hadToken ? apiRef.current?.redirectGate : undefined })
                 const auth = await client.authenticate(getAuthPayload(currentSource), { signal: controller.signal })
                 if (controller.signal.aborted) throw controller.signal.reason
                 if (authEpochRef.current !== epoch) {
@@ -326,6 +327,7 @@ export function useAuth(authSource: AuthSource | null, baseUrl: string): {
             onUnauthorized: () => refreshAuth({ force: true, expectedEpoch: clientEpoch })
         })
     }, [baseUrl, refreshAuth, hasToken])
+    apiRef.current = api
 
     useEffect(() => {
         authEpochRef.current += 1
