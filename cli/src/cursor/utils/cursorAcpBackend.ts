@@ -86,7 +86,7 @@ export function cursorNativeWorktreeMetadata(repoPath: string, worktree: boolean
     const name = typeof worktree === 'string' ? worktree.trim() : '';
     // Only a name buildCursorAcpArgs passes to Cursor creates this path.
     if (!SAFE_WORKTREE_NAME.test(name)) return null;
-    return { basePath: repoPath, branch: name, name, worktreePath: resolveCursorNativeWorktreePath(repoPath, name), createdAt: Date.now() };
+    return { basePath: repoPath, branch: name, name, worktreePath: resolveCursorNativeWorktreePath(repoPath, name), cursorNative: true, createdAt: Date.now() };
 }
 
 export function createCursorAcpBackend(opts: CursorAcpBackendOptions): AcpSdkBackend {

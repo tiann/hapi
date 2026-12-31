@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'bun:test'
+import { mock, describe, expect, it } from 'bun:test'
 import { BranchConversationRequestSchema, CreateOrLoadSessionRequestSchema, type BranchConversationRequest } from '@hapi/protocol/apiTypes'
 import { Store } from '../store'
 import { RpcRegistry } from '../socket/rpcRegistry'
@@ -34,7 +34,7 @@ describe('portable branch lifecycle', () => {
         const { engine, rpc } = fixture()
         const source = engine.getOrCreateSession('cursor-source', {
             path: '/tmp/work', host: 'test', machineId: 'machine', flavor: 'cursor',
-            worktree: { basePath: '/tmp/work', branch: 'wt', name: 'wt', worktreePath: '/tmp/cursor-wt', createdAt: 1 }
+            worktree: { basePath: '/tmp/work', branch: 'wt', name: 'wt', worktreePath: '/tmp/cursor-wt', cursorNative: true, createdAt: 1 }
         }, { controlledByUser: false }, 'default')
         engine.handleSessionAlive({ sid: source.id, time: Date.now(), thinking: false, mode: 'remote' })
         rpc.listCursorModelsForMachine = async () => ({ success: true, availableModels: [{ modelId: 'composer-2', name: 'Composer 2' }] })
@@ -46,6 +46,20 @@ describe('portable branch lifecycle', () => {
             })
             expect(result.type).toBe('success')
             expect(spawned.slice(1, 4)).toEqual(['/tmp/cursor-wt', 'cursor', 'composer-2'])
+        } finally { engine.stop() }
+    })
+    it('refuses a Cursor source whose record does not say who made the worktree', async () => {
+        const { engine, rpc } = fixture()
+        const source = engine.getOrCreateSession('old-cursor-source', {
+            path: '/tmp/work', host: 'test', machineId: 'machine', flavor: 'cursor',
+            worktree: { basePath: '/tmp/work', branch: 'wt', name: 'wt', worktreePath: '/tmp/wt', createdAt: 1 }
+        }, { controlledByUser: false }, 'default')
+        engine.handleSessionAlive({ sid: source.id, time: Date.now(), thinking: false, mode: 'remote' })
+        const spawn = rpc.spawnSession = mock(async () => ({ type: 'success' as const, sessionId: 'unused' }))
+        try {
+            const result = await engine.branchConversation(source.id, 'default', { ...request, messageLocalId: undefined })
+            expect(result).toEqual({ type: 'error', message: expect.stringContaining('which checkout') })
+            expect(spawn).not.toHaveBeenCalled()
         } finally { engine.stop() }
     })
     it('never lets the runner recreate a missing source workspace for a current-directory branch', async () => {

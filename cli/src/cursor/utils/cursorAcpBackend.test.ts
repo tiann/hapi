@@ -86,7 +86,7 @@ describe('resolveCursorNativeWorktreePath', () => {
 describe('cursorNativeWorktreeMetadata', () => {
     it('describes a named worktree and ignores unnamed or disabled ones', () => {
         expect(cursorNativeWorktreeMetadata('/srv/repo', 'hapi-abc123')).toMatchObject({
-            basePath: '/srv/repo', name: 'hapi-abc123', worktreePath: resolveCursorNativeWorktreePath('/srv/repo', 'hapi-abc123')
+            basePath: '/srv/repo', name: 'hapi-abc123', cursorNative: true, worktreePath: resolveCursorNativeWorktreePath('/srv/repo', 'hapi-abc123')
         })
         expect(cursorNativeWorktreeMetadata('/srv/repo', true)).toBeNull()
         expect(cursorNativeWorktreeMetadata('/srv/repo', undefined)).toBeNull()

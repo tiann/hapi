@@ -3933,11 +3933,17 @@ export class SyncEngine {
                 throw new Error("This session's agent cannot be a portable branch source")
             }
             const machineId = source.metadata?.machineId
-            // Cursor-native worktrees keep metadata.path at the base checkout.
-            // Only that redirect (basePath === path) moves the cwd; other sessions may sit in a worktree subdirectory.
-            const sourceDirectory = (metadata: typeof source.metadata) =>
-                metadata?.flavor === 'cursor' && metadata.worktree?.worktreePath && metadata.worktree.basePath === metadata.path
-                    ? metadata.worktree.worktreePath : metadata?.path
+            // Cursor-native worktrees keep metadata.path at the base checkout;
+            // other sessions may sit in a worktree subdirectory.
+            const sourceDirectory = (metadata: typeof source.metadata) => {
+                const worktree = metadata?.flavor === 'cursor' ? metadata.worktree : undefined
+                if (worktree?.cursorNative) return worktree.worktreePath
+                // Older CLIs wrote the same record for a worktree inherited from the terminal.
+                if (worktree && worktree.basePath === metadata?.path) {
+                    throw new Error('This Cursor session was started by an older HAPI and does not say which checkout it runs in. Start a new session there instead.')
+                }
+                return metadata?.path
+            }
             const directory = sourceDirectory(source.metadata)
             const machine = machineId ? this.getMachineByNamespace(machineId, namespace) : undefined
             if (!machineId || !directory || !machine?.active) throw new Error('Source machine must be online')
