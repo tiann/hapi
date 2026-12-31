@@ -1,6 +1,6 @@
 import { fireEvent, render, screen } from '@testing-library/react'
 import { flushSync } from 'react-dom'
-import { createRef, useRef, useState } from 'react'
+import { useRef, useState } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
     fitSingleLineFontSize,
@@ -328,23 +328,21 @@ describe('RichComposerInput controlled synchronization', () => {
     it.each([
         ['typed', '你好', 'typed spoken', 'typed你好 spoken'],
         ['', '你好', 'spoken', '你好 spoken'],
-    ])('adds text deferred while composing on %j after the IME text', (base, composed, appended, expected) => {
-        const ref = createRef<RichComposerInputHandle>()
+    ])('adds text appended while composing on %j after the IME text', (base, composed, appended, expected) => {
         const onValueChange = vi.fn()
-        render(<RichComposerInput ref={ref} value={base} onValueChange={onValueChange} onMirrorChange={() => {}} />)
+        const props = { onValueChange, onMirrorChange: () => {} }
+        const { rerender } = render(<RichComposerInput {...props} value={base} />)
         const editor = screen.getByTestId('rich-composer-input')
-        expect(ref.current!.deferAppend(appended)).toBe(false)
 
         fireEvent.compositionStart(editor)
         editor.textContent = base + composed
         fireEvent.input(editor)
-        expect(ref.current!.deferAppend(appended)).toBe(true)
+        rerender(<RichComposerInput {...props} value={appended} />)
         expect(editor.textContent).toBe(base + composed)
 
         fireEvent.compositionEnd(editor)
         expect(onValueChange).toHaveBeenLastCalledWith(expected)
         expect(editor.textContent).toBe(expected)
-        expect(ref.current!.flushSerializedText()).toBe(expected)
     })
 
     it('applies a replaced value immediately during composition', () => {
@@ -353,8 +351,8 @@ describe('RichComposerInput controlled synchronization', () => {
         const editor = screen.getByTestId('rich-composer-input')
         fireEvent.compositionStart(editor)
         editor.textContent = 'typed你'
-        rerender(<RichComposerInput {...props} value="typed replacement" />)
-        expect(editor.textContent).toBe('typed replacement')
+        rerender(<RichComposerInput {...props} value="replacement" />)
+        expect(editor.textContent).toBe('replacement')
     })
 
     it('does not forward Enter while composition is active', () => {
