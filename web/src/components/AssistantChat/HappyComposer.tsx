@@ -2600,7 +2600,6 @@ export function HappyComposer(props: {
                         effort={effort}
                         serviceTier={serviceTier}
                         permissionMode={permissionMode}
-                        agyAvailableModes={agyAvailableModes}
                         collaborationMode={collaborationMode}
                         copilotAgentMode={copilotAgentMode}
                         agentFlavor={agentFlavor}

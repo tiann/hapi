@@ -3,7 +3,8 @@ import {
     getCopilotAgentModeLabel,
     getPermissionModeLabel,
     getPermissionModeTone,
-    isPermissionModeAvailableForSession
+    getLaunchablePermissionModesForFlavor,
+    isPermissionModeAllowedForFlavor
 } from '@hapi/protocol'
 import type { PermissionModeTone } from '@hapi/protocol'
 import * as Popover from '@radix-ui/react-popover'
@@ -300,7 +301,6 @@ export function StatusBar(props: {
     effort?: string | null
     serviceTier?: string | null
     permissionMode?: PermissionMode
-    agyAvailableModes?: readonly string[] | null
     collaborationMode?: CodexCollaborationMode
     copilotAgentMode?: import('@hapi/protocol').CopilotAgentMode
     agentFlavor?: string | null
@@ -365,10 +365,10 @@ export function StatusBar(props: {
     // still surface the bottom-right mode chip. Other flavors keep Codex-style
     // "hide default" parity.
     const displayPermissionMode = permissionMode
-        && isPermissionModeAvailableForSession(permissionMode, {
-            flavor: props.agentFlavor,
-            agyAvailableModes: props.agyAvailableModes
-        })
+        && (props.active
+            ? isPermissionModeAllowedForFlavor(permissionMode, props.agentFlavor)
+            // A resume starts with a launchable mode, so a session-only one is already off.
+            : getLaunchablePermissionModesForFlavor(props.agentFlavor).includes(permissionMode))
         && (permissionMode !== 'default' || props.agentFlavor === 'copilot')
         ? permissionMode
         : null

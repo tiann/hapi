@@ -11,19 +11,24 @@ function renderStatus(props: Partial<Parameters<typeof StatusBar>[0]> = {}) {
     )
 }
 
-describe('StatusBar permission chip availability', () => {
-    it('hides the agy Auto chip until the session advertises it', () => {
+describe('StatusBar permission chip', () => {
+    it('shows the selected agy Auto while the session runs, also when agy itself is stopped', () => {
         renderStatus({ agentFlavor: 'agy', permissionMode: 'auto' })
-        expect(screen.queryByText('Auto')).toBeNull()
-    })
-
-    it('shows the agy Auto chip once the CLI publishes the advertised modes', () => {
-        renderStatus({ agentFlavor: 'agy', permissionMode: 'auto', agyAvailableModes: ['default', 'auto'] })
         expect(screen.getByText('Auto')).toBeInTheDocument()
     })
 
+    it('hides agy Auto in an inactive session, which resumes without it', () => {
+        renderStatus({ active: false, agentFlavor: 'agy', permissionMode: 'auto' })
+        expect(screen.queryByText('Auto')).toBeNull()
+    })
+
+    it('keeps a launchable mode visible in an inactive session', () => {
+        renderStatus({ active: false, agentFlavor: 'claude', permissionMode: 'plan' })
+        expect(screen.getByText('Plan Mode')).toBeInTheDocument()
+    })
+
     it('keeps the default mode hidden for agy like other flavors', () => {
-        renderStatus({ agentFlavor: 'agy', permissionMode: 'default', agyAvailableModes: ['default', 'auto'] })
+        renderStatus({ agentFlavor: 'agy', permissionMode: 'default' })
         expect(screen.queryByText('Default')).toBeNull()
     })
 })
