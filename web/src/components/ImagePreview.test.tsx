@@ -322,13 +322,13 @@ describe('ImagePreview HEIC fallback', () => {
         revokeObjectURL.mockRestore()
     })
 
-    it('releases every converted URL after leaving and returning to an image mid-conversion', async () => {
+    it('releases every converted URL when the viewer closes, even after leaving an image mid-conversion', async () => {
         let created = 0
         const createObjectURL = vi.spyOn(URL, 'createObjectURL').mockImplementation(() => `blob:converted-${created++}`)
         const revokeObjectURL = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {})
         let finish: (blob: Blob) => void = () => {}
         heicTo.mockReset().mockReturnValue(new Promise<Blob>((resolve) => { finish = resolve }))
-        const view = render(
+        render(
             <>
                 <ImagePreview src={heicSource('leave')} fileName="leave.heic" label="Leave" />
                 <ImagePreview src="/other.png" fileName="other.png" label="Other" />
@@ -345,7 +345,7 @@ describe('ImagePreview HEIC fallback', () => {
         finish(new Blob(['jpeg'], { type: 'image/jpeg' }))
         await waitFor(() => expect(dialog.getByRole('img', { name: 'Leave' })).toHaveAttribute('src', expect.stringContaining('blob:converted')))
 
-        view.unmount()
+        fireEvent.click(screen.getByTitle('Close'))
         const urls = createObjectURL.mock.results.map((result) => result.value)
         expect(revokeObjectURL.mock.calls.map(([url]) => url)).toEqual(urls)
         createObjectURL.mockRestore()

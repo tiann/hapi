@@ -331,7 +331,7 @@ export function ImagePreview(props: {
         fileSize: props.fileSize
     }
     // The gallery snapshot may hold a HEIC source whose thumbnail is still converting.
-    const activeImage = useHeicFallback(activePreview.src)
+    const activeImage = useHeicFallback(viewerOpen ? activePreview.src : '')
     const activeImageDimensions = imageDimensions?.src === activePreview.src ? imageDimensions : null
     const activeImageFileSize = formatFileSize(activePreview.fileSize)
     const imageMetadata = [

@@ -177,8 +177,8 @@ describe('attachmentAdapter image previews', () => {
         expect(readSpy).toHaveBeenCalledTimes(1)
     })
 
-    it('previews a HEIC file the browser reports without a type', async () => {
-        const { emitted, uploadFile } = await collectAdditions(new File(['image'], 'IMG_0001.HEIC'))
+    it.each(['', 'application/octet-stream'])('previews a HEIC file reported with type "%s"', async (type) => {
+        const { emitted, uploadFile } = await collectAdditions(new File(['image'], 'IMG_0001.HEIC', { type }))
 
         expect(uploadFile).toHaveBeenCalledWith('session-1', 'IMG_0001.HEIC', expect.any(String), 'image/heic')
         expect(emitted.at(-1)?.previewUrl).toBeDefined()

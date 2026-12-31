@@ -24,7 +24,10 @@ export function isImageMimeType(mimeType: string): boolean {
     return mimeType.startsWith('image/')
 }
 
-/** Browsers leave `type` empty for formats the system does not know, such as HEIC on some desktops. */
+const GENERIC_MIME_TYPE = 'application/octet-stream'
+
+/** Browsers give formats the system does not know, such as HEIC on some desktops, an empty or generic type. */
 export function getFileMimeType(file: File): string {
-    return file.type || resolveImageMimeType(file.name) || 'application/octet-stream'
+    if (file.type && file.type !== GENERIC_MIME_TYPE) return file.type
+    return resolveImageMimeType(file.name) ?? GENERIC_MIME_TYPE
 }

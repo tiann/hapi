@@ -59,6 +59,7 @@ export function useHeicFallback(src: string, onError?: ImageErrorHandler) {
         return () => {
             srcRef.current = ''
             setConvertingSrc(null)
+            setConverted(null)
         }
     }, [src])
 
