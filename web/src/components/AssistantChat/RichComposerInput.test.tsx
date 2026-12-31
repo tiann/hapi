@@ -347,6 +347,25 @@ describe('RichComposerInput controlled synchronization', () => {
         expect(editor.textContent).toBe(expected)
     })
 
+    it('keeps a held transcript when autocomplete edits the composing draft', () => {
+        const ref = createRef<RichComposerInputHandle>()
+        const props = { onValueChange: vi.fn(), onMirrorChange: () => {} }
+        const { rerender } = render(<RichComposerInput ref={ref} {...props} value="" />)
+        const editor = screen.getByTestId('rich-composer-input')
+        editor.focus()
+        fireEvent.compositionStart(editor)
+        editor.textContent = '你好 /he'
+        window.getSelection()!.collapse(editor.firstChild!, 6)
+        ref.current!.expectAppend('spoken')
+        rerender(<RichComposerInput ref={ref} {...props} value="spoken" />)
+
+        const result = ref.current!.applyPlainSuggestion('/help')
+        rerender(<RichComposerInput ref={ref} {...props} value={result.text} />)
+        fireEvent.compositionEnd(editor)
+        expect(editor.textContent).toBe('你好 /help spoken')
+        expect(props.onValueChange).toHaveBeenLastCalledWith('你好 /help spoken')
+    })
+
     it('keeps the IME text and the held append when only a callback changes', () => {
         const ref = createRef<RichComposerInputHandle>()
         const props = { onValueChange: vi.fn(), onMirrorChange: () => {} }
