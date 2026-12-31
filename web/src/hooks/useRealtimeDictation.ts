@@ -19,6 +19,10 @@ import {
     type RealtimeTranscriptionSession
 } from './realtimeTranscription'
 
+// ElevenLabs commits by itself after about 36 seconds of audio.
+const ELEVENLABS_AUTO_COMMIT_MIN_MS = 30_000
+const ELEVENLABS_DRAIN_MS = 1_000
+
 function realtimeBrowserSupport(provider: TranscriptionProvider | null): boolean {
     if (typeof navigator === 'undefined') return false
     if (provider === 'browser-local') return true
@@ -211,7 +215,9 @@ export function useRealtimeDictation(config: {
                 // commit received after stop() ends the dictation.
                 let committedText = ''
                 let stopping = false
+                let segmentStartedAt = Date.now()
                 elevenLabs.on(RealtimeEvents.SESSION_STARTED, () => {
+                    segmentStartedAt = Date.now()
                     if (mountedRef.current && elevenLabsActiveRef.current) setStatus('connected')
                 })
                 elevenLabs.on(RealtimeEvents.PARTIAL_TRANSCRIPT, ({ text }) => {
@@ -220,8 +226,14 @@ export function useRealtimeDictation(config: {
                 elevenLabs.on(RealtimeEvents.COMMITTED_TRANSCRIPT, ({ text }) => {
                     if (!elevenLabsActiveRef.current || elevenLabsRef.current !== elevenLabs) return
                     committedText = appendTranscript(committedText, text)
-                    if (!stopping) {
+                    const segmentMs = Date.now() - segmentStartedAt
+                    segmentStartedAt = Date.now()
+                    // After stop(), a commit that ends a long segment may still be
+                    // the service's own. Ours then follows; stop() waits for it.
+                    if (!stopping || segmentMs >= ELEVENLABS_AUTO_COMMIT_MIN_MS) {
                         updatePartial(committedText)
+                        const resolveStop = resolveElevenLabsCommitRef.current
+                        if (resolveStop) setTimeout(resolveStop, ELEVENLABS_DRAIN_MS)
                         return
                     }
                     elevenLabsFinalizedRef.current = true

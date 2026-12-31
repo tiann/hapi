@@ -197,6 +197,35 @@ describe('useRealtimeDictation', () => {
         expect(scribe.disconnect).toHaveBeenCalledTimes(1)
     })
 
+    it.each([true, false])('waits for our commit when an automatic one lands after Stop (%s)', async (secondCommit) => {
+        Object.defineProperty(navigator, 'mediaDevices', {
+            configurable: true,
+            value: { getUserMedia: vi.fn() }
+        })
+        const api = {
+            fetchRealtimeTranscriptionToken: vi.fn(async () => ({ token: 'single-use-token' }))
+        } as unknown as ApiClient
+        const onFinalTranscript = vi.fn()
+        const { result } = renderHook(() => useRealtimeDictation({
+            api, provider: 'elevenlabs', mode: 'realtime',
+            onFinalTranscript, onTextChange: vi.fn()
+        }))
+        await act(() => result.current.toggle())
+        const callbacks = scribe.options as ScribeCallbacks
+        vi.useFakeTimers()
+        try {
+            vi.setSystemTime(Date.now() + 36_000)
+            let stopped!: Promise<void>
+            act(() => { stopped = result.current.toggle() })
+            act(() => callbacks.onCommittedTranscript({ text: 'automatic' }))
+            expect(onFinalTranscript).not.toHaveBeenCalled()
+            if (secondCommit) act(() => callbacks.onCommittedTranscript({ text: 'ours' }))
+            await act(async () => { await vi.advanceTimersByTimeAsync(1_000); await stopped })
+            expect(onFinalTranscript).toHaveBeenCalledExactlyOnceWith(secondCommit ? 'automatic ours' : 'automatic')
+            expect(result.current.status).toBe('disconnected')
+        } finally { vi.useRealTimers() }
+    })
+
     it('inserts the committed and partial text when the provider fails', async () => {
         Object.defineProperty(navigator, 'mediaDevices', {
             configurable: true,
