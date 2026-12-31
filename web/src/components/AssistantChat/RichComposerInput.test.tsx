@@ -356,7 +356,7 @@ describe('RichComposerInput controlled synchronization', () => {
         editor.textContent = 'typed你'
         ref.current!.expectAppend('typed spoken')
         rerender(<RichComposerInput ref={ref} {...props} value="typed spoken" />)
-        rerender(<RichComposerInput ref={ref} {...props} value="typed spoken" resolveSessionMentionTooltip={() => null} />)
+        rerender(<RichComposerInput ref={ref} {...props} value="typed spoken" resolveSessionMentionTooltip={vi.fn()} />)
         fireEvent.compositionEnd(editor)
         expect(props.onValueChange).toHaveBeenLastCalledWith('typed你 spoken')
     })
