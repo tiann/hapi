@@ -856,6 +856,20 @@
     <string name="chat_translated_label">Переведено</string>
     <string name="chat_translated_show_sent">Показать английский текст для агента</string>
     <string name="chat_translated_show_original">Показать оригинал</string>
+    <string name="chat_receipt_label">Ответ от %1$s</string>
+    <plurals name="chat_receipt_covers">
+        <item quantity="one">ответ на %1$d сообщение</item>
+        <item quantity="few">ответ на %1$d сообщения</item>
+        <item quantity="many">ответ на %1$d сообщений</item>
+        <item quantity="other">ответ на %1$d сообщения</item>
+    </plurals>
+    <string name="chat_receipt_earlier">Более ранние ответы (%1$d)</string>
+    <string name="chat_receipt_no_reply">Одно сообщение осталось без ответа.</string>
+    <string name="chat_receipt_canceled">Одно сообщение отменено до запуска.</string>
+    <string name="chat_receipt_died">Сессия завершилась раньше времени (%1$s).</string>
+    <string name="chat_receipt_truncated">Ответ слишком длинный, остальное не приведено.</string>
+    <string name="chat_receipt_show_more">Показать больше</string>
+    <string name="chat_receipt_show_less">Свернуть</string>
     <string name="chat_full_message">Сообщение целиком</string>
     <string name="chat_previous_part">Предыдущая часть</string>
     <string name="chat_next_part">Следующая часть</string>

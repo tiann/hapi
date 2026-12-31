@@ -5,6 +5,7 @@ import java.io.Closeable
 import java.io.IOException
 import java.io.InterruptedIOException
 import java.net.SocketTimeoutException
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -19,6 +20,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.Call
+import okhttp3.EventListener
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.Interceptor
@@ -339,11 +341,16 @@ class HubEndpointRouter(
  * OkHttp interceptor that dynamically rewrites requests targeting
  * [primaryHttpUrl]'s scheme/host/port to [router]'s current active base URL,
  * and reports transport outcomes back to [router] to drive automatic failover.
+ * Install it with [routeThrough]: it is also the client's event listener,
+ * because only the final failure tells a call timeout from a cancel.
  */
-class EndpointRewriteInterceptor(
+class EndpointRewriteInterceptor internal constructor(
     private val primaryHttpUrl: HttpUrl,
     private val router: HubEndpointRouter,
-) : Interceptor {
+) : EventListener(), Interceptor {
+
+    /** Endpoint of each canceled call whose final failure is still to come. */
+    private val canceledCalls = ConcurrentHashMap<Call, String>()
 
     override fun intercept(chain: Interceptor.Chain): Response {
         val original = chain.request()
@@ -362,7 +369,6 @@ class EndpointRewriteInterceptor(
             original
         }
 
-        val startedNanos = System.nanoTime()
         return try {
             val response = chain.proceed(requestToSend)
             if (activeBase != null) {
@@ -370,25 +376,35 @@ class EndpointRewriteInterceptor(
             }
             response
         } catch (io: IOException) {
-            if (activeBase != null && shouldRecordFailure(chain.call(), startedNanos, io)) {
-                router.recordNetworkFailure(activeBase)
+            if (activeBase != null) {
+                val call = chain.call()
+                if (!call.isCanceled()) {
+                    router.recordNetworkFailure(activeBase)
+                } else if (call.timeout().timeoutNanos() > 0L) {
+                    // Without a call timeout this can only be a cancel. OkHttp also
+                    // drops the event listener for WebSocket calls, which have none.
+                    canceledCalls[call] = activeBase
+                }
             }
             throw io
         }
     }
 
-    private fun shouldRecordFailure(call: Call, startedNanos: Long, io: IOException): Boolean {
-        if (!call.isCanceled()) return true
-        // OkHttp's callTimeout cancels the call before throwing; treat timeout-triggered
-        // cancellations as transport failures so hung endpoints still fail over, while
-        // ignoring early caller-initiated cancellations.
-        if (io is InterruptedIOException && io !is SocketTimeoutException && io.message == "timeout") {
-            return true
+    override fun callFailed(call: Call, ioe: IOException) {
+        val endpoint = canceledCalls.remove(call) ?: return
+        // OkHttp cancels a call that runs into its callTimeout, and reports it here
+        // as "timeout"; a cancel by the caller keeps its own exception.
+        if (ioe is InterruptedIOException && ioe !is SocketTimeoutException && ioe.message == "timeout") {
+            router.recordNetworkFailure(endpoint)
         }
-        val timeoutNanos = call.timeout().timeoutNanos()
-        return timeoutNanos > 0L && (System.nanoTime() - startedNanos) >= timeoutNanos
     }
 
     private fun sameOrigin(a: HttpUrl, b: HttpUrl): Boolean =
         HubEndpointRouter.sameOrigin(a, b)
+}
+
+/** Sends this client's hub requests to [router]'s active endpoint and reports how they went. */
+fun OkHttpClient.Builder.routeThrough(router: HubEndpointRouter, primaryHttpUrl: HttpUrl): OkHttpClient.Builder {
+    val interceptor = EndpointRewriteInterceptor(primaryHttpUrl, router)
+    return addInterceptor(interceptor).eventListener(interceptor)
 }

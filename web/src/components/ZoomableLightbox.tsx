@@ -140,7 +140,8 @@ export function ZoomableLightbox(props: ZoomableLightboxProps) {
     const userChangedViewRef = useRef(false)
     const viewportRef = useRef<HTMLDivElement>(null)
     const contentRef = useRef<HTMLDivElement>(null)
-    const toolbarRef = useRef<HTMLDivElement>(null)
+    // State, not a ref: the portal mounts the toolbar after this component's first layout effect.
+    const [toolbar, setToolbar] = useState<HTMLDivElement | null>(null)
     const activePointersRef = useRef(new Map<number, Point>())
     const dragRef = useRef<{ pointerId: number; startX: number; startY: number; originX: number; originY: number } | null>(null)
     const pinchRef = useRef<{ startDistance: number; startScale: number; startCenter: Point; origin: Point } | null>(null)
@@ -368,8 +369,6 @@ export function ZoomableLightbox(props: ZoomableLightboxProps) {
     }, [fitContentKey, fitContentWidth, fitContentHeight, fitOnOpen, open, applyFitScale])
 
     useLayoutEffect(() => {
-        if (!open) return undefined
-        const toolbar = toolbarRef.current
         if (!toolbar) return undefined
 
         const apply = () => {
@@ -390,7 +389,7 @@ export function ZoomableLightbox(props: ZoomableLightboxProps) {
             resize.disconnect()
             window.removeEventListener('resize', apply)
         }
-    }, [open])
+    }, [toolbar])
 
     useEffect(() => {
         if (!open) return
@@ -457,7 +456,7 @@ export function ZoomableLightbox(props: ZoomableLightboxProps) {
                         </div>
                     </div>
                     <div
-                        ref={toolbarRef}
+                        ref={setToolbar}
                         className="pointer-events-none absolute inset-x-0 top-0 z-10 pt-[env(safe-area-inset-top,0px)]"
                         onPointerDown={(event) => event.stopPropagation()}
                     >
