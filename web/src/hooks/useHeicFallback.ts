@@ -3,13 +3,27 @@ import { isHeicImage } from '@hapi/protocol'
 
 type ImageErrorHandler = (event: SyntheticEvent<HTMLImageElement>) => void
 
-/** Convert a HEIC source to JPEG, or return null when the source is not HEIC. */
-async function convertHeic(src: string): Promise<Blob | null> {
+async function decodeHeic(src: string): Promise<Blob | null> {
     const bytes = await (await fetch(src)).arrayBuffer()
     if (!isHeicImage(new Uint8Array(bytes))) return null
     // The decoder is about 3 MB, so load it only when a HEIC image needs it.
     const { heicTo } = await import('heic-to/csp')
     return await heicTo({ blob: new Blob([bytes]), type: 'image/jpeg', quality: 0.92 })
+}
+
+const pendingConversions = new Map<string, Promise<Blob | null>>()
+
+/**
+ * Convert a HEIC source to JPEG, or return null when it is not HEIC or cannot be
+ * decoded. A thumbnail and its fullscreen viewer share one running conversion.
+ */
+function convertHeic(src: string): Promise<Blob | null> {
+    let pending = pendingConversions.get(src)
+    if (!pending) {
+        pending = decodeHeic(src).catch(() => null).finally(() => pendingConversions.delete(src))
+        pendingConversions.set(src, pending)
+    }
+    return pending
 }
 
 /**
@@ -45,7 +59,7 @@ export function useHeicFallback(src: string, onError?: ImageErrorHandler) {
             return
         }
         setConvertingSrc(src)
-        void convertHeic(src).catch(() => null).then((blob) => {
+        void convertHeic(src).then((blob) => {
             if (srcRef.current !== src) return
             setConvertingSrc(null)
             if (blob) {

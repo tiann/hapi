@@ -367,4 +367,12 @@ describe('GeneratedImageCard media fetch', () => {
         expect(screen.getByRole('link', { name: /Download clip\.mp4/ }).closest('[data-hapi-generated-media-id]')).toHaveAttribute('data-hapi-generated-media-loaded', 'true')
         expect(screen.getByRole('link', { name: /Download clip\.mp4/ })).toHaveAttribute('data-hapi-generated-media-download', 'true')
     })
+
+    it('offers the original file when an image cannot be decoded', async () => {
+        renderCard({ mimeType: 'image/heic' })
+
+        fireEvent.error(await screen.findByRole('img', { name: 'clip.mp4' }))
+
+        expect(await screen.findByRole('link', { name: /Download clip\.mp4/ })).toHaveAttribute('download', 'clip.mp4')
+    })
 })

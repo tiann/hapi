@@ -270,16 +270,20 @@ describe('ImagePreview HEIC fallback', () => {
         revokeObjectURL.mockRestore()
     })
 
-    it('converts a HEIC image in a viewer opened before its thumbnail finished converting', async () => {
+    it('shares one conversion between a thumbnail and a viewer opened while it runs', async () => {
         const createObjectURL = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:converted')
         const revokeObjectURL = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {})
-        heicTo.mockResolvedValue(new Blob(['jpeg'], { type: 'image/jpeg' }))
+        heicTo.mockReset().mockResolvedValue(new Blob(['jpeg'], { type: 'image/jpeg' }))
         render(<ImagePreview src={heicSrc} fileName="c.heic" label="Early" />)
 
+        const thumbnail = screen.getByRole('img', { name: 'Early' })
         fireEvent.click(screen.getByRole('button', { name: /early/i }))
-        const image = within(screen.getByRole('dialog')).getByRole('img', { name: 'Early' })
-        fireEvent.error(image)
-        await waitFor(() => expect(image).toHaveAttribute('src', 'blob:converted'))
+        const fullscreen = within(screen.getByRole('dialog')).getByRole('img', { name: 'Early' })
+        fireEvent.error(thumbnail)
+        fireEvent.error(fullscreen)
+        await waitFor(() => expect(fullscreen).toHaveAttribute('src', 'blob:converted'))
+        expect(thumbnail).toHaveAttribute('src', 'blob:converted')
+        expect(heicTo).toHaveBeenCalledTimes(1)
         createObjectURL.mockRestore()
         revokeObjectURL.mockRestore()
     })

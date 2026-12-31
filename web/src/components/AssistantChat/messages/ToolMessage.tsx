@@ -138,6 +138,7 @@ export function GeneratedImageCard(props: { block: GeneratedImageBlock }) {
     const [hasError, setHasError] = useState(false)
     const [imageStyle, setImageStyle] = useState<CSSProperties | undefined>(undefined)
     const [loadMedia, setLoadMedia] = useState(false)
+    const [undecodableUrl, setUndecodableUrl] = useState<string | null>(null)
     const [loadRetryCount, setLoadRetryCount] = useState(0)
     const [isFetching, setIsFetching] = useState(false)
     const objectUrlRef = useRef<string | null>(null)
@@ -278,7 +279,7 @@ export function GeneratedImageCard(props: { block: GeneratedImageBlock }) {
                         preload="metadata"
                         className="w-full min-w-[12rem]"
                     />
-                ) : isFile ? (
+                ) : isFile || undecodableUrl === objectUrl ? (
                     <a
                         href={objectUrl}
                         download={props.block.fileName}
@@ -298,6 +299,8 @@ export function GeneratedImageCard(props: { block: GeneratedImageBlock }) {
                             buttonClassName="block max-h-[min(28rem,60vh)] max-w-full cursor-zoom-in rounded-xl text-left"
                             imageClassName="max-h-[min(28rem,60vh)] max-w-full rounded-xl object-contain"
                             imageStyle={imageStyle}
+                            // Keep the original reachable when the browser cannot show it.
+                            onThumbnailError={() => setUndecodableUrl(objectUrl)}
                         />
                     </div>
                 )
