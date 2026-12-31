@@ -672,7 +672,7 @@ private struct ChatCommandsModifier: ViewModifier {
     let onRename: () -> Void
 
     func body(content: Content) -> some View {
-        content.focusedSceneValue(\.chatCommands, ChatCommandActions(
+        content.hapiCommandActions(\.chatCommands, ChatCommandActions(
             openSessionSettings: onOpenSessionSettings,
             openFiles: onOpenFiles,
             openTerminal: model.canOpenTerminal ? onOpenTerminal : nil,

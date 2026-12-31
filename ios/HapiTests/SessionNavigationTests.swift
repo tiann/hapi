@@ -6,6 +6,20 @@ import XCTest
 
 @MainActor
 final class SessionNavigationTests: XCTestCase {
+    func testSceneCommandActionsAreLazyOnPhone() {
+        var builtActions = false
+        func makeActions() -> HomeCommandActions {
+            builtActions = true
+            return HomeCommandActions(newSession: {}, openSettings: {}, toggleSidebar: nil, selectAdjacentSession: nil)
+        }
+
+        _ = EmptyView().hapiCommandActions(\.homeCommands, makeActions())
+
+        let expectsCommands = UIDevice.current.userInterfaceIdiom != .phone
+        XCTAssertEqual(HapiCommands.isEnabled, expectsCommands)
+        XCTAssertEqual(builtActions, expectsCommands)
+    }
+
     func testColdStartAndHubReplacementHaveNoSelection() {
         let navigation = SessionNavigationState()
         XCTAssertNil(navigation.selectedSessionId)

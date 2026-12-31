@@ -28,7 +28,7 @@ struct HapiApp: App {
             model.handleScenePhase(phase)
         }
         .commands {
-            HapiCommands()
+            if HapiCommands.isEnabled { HapiCommands() }
         }
     }
 
