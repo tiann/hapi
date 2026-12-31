@@ -1637,10 +1637,11 @@ export function getContentBytesPage(
     afterSeq: number,
     limit: number
 ): { bytes: number; lastSeq: number } | null {
-    // octet_length() of a plain column reads only the start of the row, so the rest of a large message stays on disk.
+    // Large messages are compressed BLOBs, and length() of a BLOB reads only the start of the row,
+    // so the rest stays on disk. For the short TEXT ones it counts characters, which is close enough.
     const row = prepareCached(db, `
         SELECT SUM(size) AS bytes, MAX(seq) AS lastSeq FROM (
-            SELECT seq, octet_length(content) AS size FROM messages
+            SELECT seq, length(content) AS size FROM messages
             WHERE session_id = ? AND seq > ? ORDER BY seq LIMIT ?
         )
     `).get(sessionId, afterSeq, limit) as { bytes: number | null; lastSeq: number | null }
