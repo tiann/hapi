@@ -228,6 +228,18 @@ export class MessageStore {
         return getUninvokedLocalMessages(this.db, sessionId, options)
     }
 
+    /** Include overdue prompts: only the CLI acknowledgement completes delivery. */
+    getPendingScheduledSessionIds(sessionIds: string[]): string[] {
+        if (!sessionIds.length) return []
+        // Without the partial index SQLite can scan every message in the selected sessions.
+        const rows = prepareCached(this.db, `
+            SELECT DISTINCT session_id FROM messages INDEXED BY idx_messages_scheduled_pending
+            WHERE session_id IN (${sessionIds.map(() => '?').join(',')})
+              AND scheduled_at IS NOT NULL AND invoked_at IS NULL AND delivery_state = 'queued'
+        `).all(...sessionIds) as { session_id: string }[]
+        return rows.map(row => row.session_id)
+    }
+
     getMatureScheduledMessages(beforeTime: number): StoredMessage[] {
         return getMatureScheduledMessages(this.db, beforeTime)
     }

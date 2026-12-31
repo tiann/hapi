@@ -12,6 +12,7 @@ import type { Session, SyncEngine } from './syncEngine'
 const DAY_MS = 24 * 60 * 60 * 1000
 // Each row can cost a disk read, so a large page would block the hub for seconds.
 const SCAN_PAGE_SIZE = 100
+const SESSION_BATCH_SIZE = 500
 const SCAN_MAX_AGE_MS = 10 * 60_000
 
 /**
@@ -22,12 +23,12 @@ function lastUsedAt(session: Session, newestMessageAt: number): number {
     return Math.max(session.updatedAt, session.activeAt, newestMessageAt)
 }
 
-function isDeletable(session: Session, hasRunningJob: boolean): boolean {
+function isDeletable(session: Session, hasPendingWork: boolean): boolean {
     return !session.active
         && !session.pinned
         && !session.globalPinned
         && session.metadata?.lifecycleState === 'archived'
-        && !hasRunningJob
+        && !hasPendingWork
 }
 
 /**
@@ -60,6 +61,17 @@ export class StorageUsageService {
         return this.cleanup
     }
 
+    /** Both preview and deletion must use live job and schedule state, not the size scan. */
+    private sessionsWithPendingWork(engine: SyncEngine, ids: string[]): Set<string> {
+        const pending = new Set<string>()
+        for (let i = 0; i < ids.length; i += SESSION_BATCH_SIZE) {
+            const batch = ids.slice(i, i + SESSION_BATCH_SIZE)
+            for (const id of engine.getPrimaryAttachedJobsBySessionIds(batch).keys()) pending.add(id)
+            for (const id of this.store.messages.getPendingScheduledSessionIds(batch)) pending.add(id)
+        }
+        return pending
+    }
+
     private async deleteSessions(
         engine: SyncEngine,
         ids: string[],
@@ -79,7 +91,7 @@ export class StorageUsageService {
                 // It may have been used, pinned or deleted since the user confirmed.
                 if (
                     !session
-                    || !isDeletable(session, Boolean(engine.getPrimaryAttachedJob(id)))
+                    || !isDeletable(session, this.sessionsWithPendingWork(engine, [id]).has(id))
                     || lastUsedAt(session, this.newestMessageAt(id)) >= lastUsedBefore
                     || (this.store.sessions.getSession(id)?.updatedAt ?? Infinity) >= lastUsedBefore
                 ) continue
@@ -141,7 +153,7 @@ export class StorageUsageService {
         const measured = this.measured
         if (!measured) return null
         const sessions = engine.getSessionsByNamespace(namespace)
-        const jobs = engine.getPrimaryAttachedJobsBySessionIds(sessions.map(({ id }) => id))
+        const pending = this.sessionsWithPendingWork(engine, sessions.map(({ id }) => id))
         return sessions.map((session) => {
             const { bytes, newestMessageAt } = measured.get(session.id) ?? { bytes: 0, newestMessageAt: 0 }
             return {
@@ -151,7 +163,7 @@ export class StorageUsageService {
                 active: session.active,
                 lastUsedAt: lastUsedAt(session, newestMessageAt),
                 bytes,
-                deletable: isDeletable(session, jobs.has(session.id))
+                deletable: isDeletable(session, pending.has(session.id))
             }
         })
     }

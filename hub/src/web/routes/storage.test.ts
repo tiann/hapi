@@ -129,6 +129,36 @@ describe('storage usage and clean-up', () => {
         expect(byTitle.get('recent')).toMatchObject({ agent: 'claude', deletable: true })
     })
 
+    it('protects queued schedules in the preview and rechecks before deleting', async () => {
+        using hub = await setUp()
+        const old = Date.now() - 100 * DAY
+        const overdue = hub.addSession('overdue', 100)
+        const future = hub.addSession('future', 100)
+        const changed = hub.addSession('changed after preview', 100)
+        const delivered = hub.addSession('delivered', 100)
+        const schedule = (id: string, at: number) => {
+            hub.db.prepare(`
+                UPDATE messages SET local_id = 'prompt', scheduled_at = ?, invoked_at = NULL
+                WHERE session_id = ?
+            `).run(at, id)
+        }
+        schedule(overdue, old + DAY)
+        schedule(future, Date.now() + DAY)
+        schedule(delivered, old + DAY)
+        hub.db.prepare('UPDATE messages SET invoked_at = ? WHERE session_id = ?').run(old + DAY, delivered)
+
+        const { sessions } = await hub.poll((usage) => usage.scan === 'done')
+        const eligible = sessions!.filter(s => s.deletable).map(s => s.id)
+        expect(new Set(eligible)).toEqual(new Set([changed, delivered]))
+
+        schedule(changed, old + DAY)
+        await hub.cleanUp({ sessionIds: [overdue, future, ...eligible], olderThanDays: 90 })
+        const { cleanup } = await hub.poll((usage) => !usage.cleanup!.running && usage.scan === 'done')
+        expect(cleanup).toMatchObject({ deleted: 1, failed: [] })
+        expect(hub.store.sessions.getSession(delivered)).toBeNull()
+        for (const id of [overdue, future, changed]) expect(hub.store.sessions.getSession(id)).not.toBeNull()
+    })
+
     it('keeps a session when a merge moves recent receipts behind the scan cursor', async () => {
         using hub = await setUp()
         const target = hub.addSession('target', 100)
@@ -146,7 +176,7 @@ describe('storage usage and clean-up', () => {
         }
 
         await hub.cleanUp({ sessionIds: [target], olderThanDays: 90 })
-        const { cleanup } = await hub.poll((usage) => !usage.cleanup!.running)
+        const { cleanup } = await hub.poll((usage) => !usage.cleanup!.running && usage.scan === 'done')
         expect(cleanup).toMatchObject({ deleted: 0, failed: [] })
         expect(messages.getAllMessages(target)).toHaveLength(2)
     })
@@ -165,7 +195,7 @@ describe('storage usage and clean-up', () => {
         expect(tick('completed').updated).toBe(true)
 
         await hub.cleanUp({ sessionIds: [id], olderThanDays: 90 })
-        const { cleanup } = await hub.poll((usage) => !usage.cleanup!.running)
+        const { cleanup } = await hub.poll((usage) => !usage.cleanup!.running && usage.scan === 'done')
         expect(cleanup).toMatchObject({ deleted: 0, failed: [] })
         expect(hub.store.sessions.getSession(id)).not.toBeNull()
     })
