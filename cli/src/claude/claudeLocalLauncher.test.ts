@@ -463,3 +463,14 @@ describe('claudeLocalLauncher context window seed (#1858)', () => {
         expect(session.startupResumeSessionAt).toBeUndefined()
     })
 })
+
+it('drops the plugin status lines of a remote process that handed over to the terminal', async () => {
+    const { session } = createSessionStub()
+    let agentState: Record<string, unknown> = { controlledByUser: true, claudePluginStatus: { ci: 'build 1' } }
+    Object.assign(session.client, {
+        getAgentStateSnapshot: () => agentState,
+        updateAgentState: (update: (state: typeof agentState) => typeof agentState) => { agentState = update(agentState) }
+    })
+    await claudeLocalLauncher(session as never)
+    expect(agentState).toEqual({ controlledByUser: true })
+})
