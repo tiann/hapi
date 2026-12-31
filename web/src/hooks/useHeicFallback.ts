@@ -13,6 +13,7 @@ async function decodeHeic(src: string): Promise<Blob | null> {
 
 const MAX_CACHED_CONVERSIONS = 8
 const conversions = new Map<string, Promise<Blob | null>>()
+const finishedSources: string[] = []
 
 /**
  * Convert a HEIC source to JPEG, or return null when it is not HEIC or cannot be
@@ -27,11 +28,16 @@ function convertHeic(src: string): Promise<Blob | null> {
     conversions.set(src, conversion)
     void conversion.then((blob) => {
         // Do not keep failures: loading the decoder can succeed on a later attempt.
-        if (!blob) conversions.delete(src)
+        if (!blob) {
+            conversions.delete(src)
+            return
+        }
+        // Only finished conversions count toward the limit; running ones stay shared.
+        finishedSources.push(src)
+        if (finishedSources.length > MAX_CACHED_CONVERSIONS) {
+            conversions.delete(finishedSources.shift()!)
+        }
     })
-    if (conversions.size > MAX_CACHED_CONVERSIONS) {
-        conversions.delete(conversions.keys().next().value!)
-    }
     return conversion
 }
 

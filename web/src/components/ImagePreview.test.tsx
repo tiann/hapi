@@ -295,4 +295,30 @@ describe('ImagePreview HEIC fallback', () => {
         createObjectURL.mockRestore()
         revokeObjectURL.mockRestore()
     })
+
+    it('keeps every running conversion shared, however many there are', async () => {
+        const createObjectURL = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:converted')
+        const revokeObjectURL = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {})
+        let finish: (blob: Blob) => void = () => {}
+        const decoded = new Promise<Blob>((resolve) => { finish = resolve })
+        heicTo.mockReset().mockReturnValue(decoded)
+        const names = Array.from({ length: 10 }, (_, index) => `many-${index}`)
+        render(<>{names.map((name) => <ImagePreview key={name} src={heicSource(name)} fileName={name} label={name} />)}</>)
+
+        const first = screen.getByRole('img', { name: 'many-0' })
+        // Start one at a time: Vitest resolves concurrent dynamic imports to the real module.
+        for (const [index, name] of names.entries()) {
+            fireEvent.error(screen.getByRole('img', { name }))
+            await waitFor(() => expect(heicTo).toHaveBeenCalledTimes(index + 1))
+        }
+        fireEvent.click(screen.getByRole('button', { name: /many-0/ }))
+        const fullscreen = within(screen.getByRole('dialog')).getByRole('img', { name: 'many-0' })
+        fireEvent.error(fullscreen)
+        finish(new Blob(['jpeg'], { type: 'image/jpeg' }))
+        await waitFor(() => expect(fullscreen).toHaveAttribute('src', 'blob:converted'))
+        expect(first).toHaveAttribute('src', 'blob:converted')
+        expect(heicTo).toHaveBeenCalledTimes(names.length)
+        createObjectURL.mockRestore()
+        revokeObjectURL.mockRestore()
+    })
 })
