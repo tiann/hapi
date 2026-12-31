@@ -1,5 +1,5 @@
 ---
-description: "Fork, rewind, branch across harnesses and export HAPI conversations, with per-agent support for Claude Code, Codex, OpenCode, Grok and Pi."
+description: "Fork, rewind, branch across harnesses and export HAPI conversations, with per-agent support for Claude Code, Codex, OpenCode, Grok, Pi and Antigravity."
 ---
 
 # Fork, rewind, branch and export
@@ -26,13 +26,15 @@ Fork and rewind use each agent's own history API, so support depends on the agen
 | Grok Build | Yes¹ | Yes¹ | Yes¹ | — | — |
 | OpenCode | v2 only¹ | v2 only¹ | v2 only¹ | — | — |
 | Pi | Yes¹ | Yes¹ | Yes¹ | — | Yes |
-| Gemini, Kimi, Copilot, Cursor, Antigravity, DeepSeek Harness | — | — | — | — | — |
+| Antigravity | Yes¹ | Yes¹ | — | — | — |
+| Gemini, Kimi, Copilot, Cursor, DeepSeek Harness | — | — | — | — | — |
 
 ¹ Detected when the session starts. HAPI shows the control only if the installed agent version provides the API:
 
 - **Grok Build:** its fork and rewind extension methods.
 - **OpenCode:** the v2 history API. OpenCode v1 never gets these controls. Rewind also needs v2's staged revert endpoints.
 - **Pi:** its fork and history-entry RPC commands. HAPI's code assumes Pi 0.83 or later.
+- **Antigravity:** its ACP `session/fork` method, offered only when the installed agy reports it. The first message of a conversation can't be forked at, because no turn comes before it. If agy can't resume a conversation and starts a new one, the session can no longer be forked, because the new conversation lacks the earlier messages.
 
 Export works for every session, whatever the agent.
 
@@ -46,7 +48,7 @@ When the agent finishes a turn, a **Fork** button appears in the action row of t
 
 ### Fork at a message
 
-On agents that support it, earlier user messages also show **Fork**. The new session keeps everything **before** that message. The message you picked and everything after it are left out, so you can send a different prompt from that point.
+On agents that support it, earlier user messages also show **Fork**. The new session keeps everything **before** that message. The message you picked and everything after it are left out, so you can send a different prompt from that point. If you stopped the latest message before the agent answered, it shows two buttons: **Fork** keeps it, and **Before** leaves it out.
 
 A message gets the button only if HAPI recorded a native history point for it. Messages from before the agent supported history points, or messages HAPI couldn't map to a native turn, have no button.
 
