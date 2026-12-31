@@ -2329,7 +2329,12 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
         if (this.turn || this.reactiveWakeupAbort) throw new Error('Session is busy');
         const backend = this.backend;
         const acpSessionId = this.acpSessionId;
-        if (!backend || !acpSessionId || this.backendLost || !backend.isTransportAlive()) {
+        if (acpSessionId && (!backend || this.backendLost || !backend.isTransportAlive())) {
+            // The next prompt starts agy again, and a fork at that prompt
+            // copies the same turns this fork would have.
+            throw new Error('Antigravity is not running. Send a message to start it again, then fork at that message.');
+        }
+        if (!backend || !acpSessionId) {
             throw new Error('Antigravity session is not ready');
         }
         // A latest-turn fork copies the conversation as it stands when agy forks

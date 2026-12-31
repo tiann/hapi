@@ -6590,6 +6590,15 @@ describe('agy conversation history', () => {
         await h.stop();
     });
 
+    it('says how to fork after agy stopped', async () => {
+        const h = startHistorySession();
+        await h.turn('m1', 'agy-conv-new', [PROMPT(0, 'm1'), REPLY(2)]);
+        h.backend.isTransportAlive = () => false;
+        await expect(h.rpc(RPC_METHODS.ForkConversation)).rejects.toThrow('Send a message to start it again, then fork at that message.');
+        expect(h.backend.forkCalls).toEqual([]);
+        await h.stop();
+    });
+
     it('refuses to fork while a turn runs', async () => {
         const h = startHistorySession();
         await h.started();

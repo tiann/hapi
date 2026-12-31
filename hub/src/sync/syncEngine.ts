@@ -336,6 +336,19 @@ export function hashOpenCodeRewindTranscript(messages: StoredMessage[]): string 
         .digest('hex')
 }
 
+/**
+ * The mode to start a process with for a session that uses `mode`. The runner
+ * rejects a mode that only a running session offers (agy `auto`), so that one
+ * resolves onto a launchable mode. Any other mode passes through: launch-only
+ * presets (dsh `read-only`) are not in the offered catalog and must be kept.
+ */
+function toLaunchPermissionMode(mode: PermissionMode | undefined, flavor: AgentFlavor): PermissionMode | undefined {
+    const isSessionOnlyMode = mode !== undefined
+        && isPermissionModeAllowedForFlavor(mode, flavor)
+        && !getLaunchablePermissionModesForFlavor(flavor).includes(mode)
+    return isSessionOnlyMode ? resolvePermissionModeForFlavor(mode, flavor) : mode
+}
+
 /** What the receipt service watches in a session; snapshotted before an in-place patch. */
 type WatchedState = { thinking: boolean; active: boolean }
 
@@ -4569,7 +4582,7 @@ export class SyncEngine {
                 undefined,
                 rpcResult.nativeSessionId,
                 forkEffort,
-                source.permissionMode,
+                toLaunchPermissionMode(source.permissionMode, flavor),
                 source.serviceTier ?? undefined,
                 childId,
                 source.collaborationMode,
@@ -7029,16 +7042,7 @@ export class SyncEngine {
         const storedPermissionMode = opts?.permissionMode
             ?? session.permissionMode
             ?? session.metadata?.preferredPermissionMode
-        // Resume is a launch, and the runner rejects a mode that only a running
-        // session offers (agy `auto`), so that one resolves onto a launchable
-        // mode. Any other mode passes through: launch-only presets (dsh
-        // `read-only`) are not in the offered catalog and must be kept.
-        const isSessionOnlyMode = storedPermissionMode !== undefined
-            && isPermissionModeAllowedForFlavor(storedPermissionMode, flavor)
-            && !getLaunchablePermissionModesForFlavor(flavor).includes(storedPermissionMode)
-        const preferredPermissionMode = isSessionOnlyMode
-            ? resolvePermissionModeForFlavor(storedPermissionMode, flavor)
-            : storedPermissionMode
+        const preferredPermissionMode = toLaunchPermissionMode(storedPermissionMode, flavor)
         const resumedStartingMode =
             (session.agentState as { startingMode?: 'local' | 'remote' | 'pty' } | null)?.startingMode === 'pty'
                 ? 'pty'

@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'bun:test'
 import { AGENT_MESSAGE_PAYLOAD_TYPE } from '@hapi/protocol'
+import type { PermissionMode } from '@hapi/protocol/types'
 import { Store } from '../store'
 import { RpcRegistry } from '../socket/rpcRegistry'
 import { SyncEngine } from './syncEngine'
@@ -28,6 +29,7 @@ describe('agy native fork child', () => {
         addRowDuringFork?: boolean
         updateToolCallDuringFork?: boolean
         addQueuedDuringFork?: boolean
+        permissionMode?: PermissionMode
     } = {}) {
         const store = new Store(':memory:')
         const engine = new SyncEngine(store, {} as never, new RpcRegistry(), { broadcast() {} } as never)
@@ -37,7 +39,7 @@ describe('agy native fork child', () => {
             conversationHistoryPoints: { m2: true, m3: true },
             conversationHistoryIndexes: { m2: 2, m3: 5 }
         }, null, 'default')
-        engine.handleSessionAlive({ sid: source.id, time: Date.now(), mode: 'remote' })
+        engine.handleSessionAlive({ sid: source.id, time: Date.now(), mode: 'remote', permissionMode: opts.permissionMode })
         for (const localId of ['m1', 'm2', 'm3']) {
             store.messages.addMessage(source.id, { role: 'user', content: localId }, localId)
             store.messages.markMessagesInvoked(source.id, [localId], Date.now())
@@ -69,7 +71,7 @@ describe('agy native fork child', () => {
         rpc.spawnSession = async (...args: unknown[]) => {
             const childId = args[12] as string
             const child = store.sessions.getSession(childId)!
-            atSpawn = { ...(child.metadata as Record<string, unknown>), resume: args[8] }
+            atSpawn = { ...(child.metadata as Record<string, unknown>), resume: args[8], permissionMode: args[10] }
             store.sessions.updateSessionMetadata(
                 childId,
                 { ...(child.metadata as Record<string, unknown>), agySessionId: childAgySessionId },
@@ -85,7 +87,7 @@ describe('agy native fork child', () => {
             const rows = result.type === 'success' ? store.messages.getAllMessages(result.sessionId).map((row) => row.localId) : null
             const children = store.sessions.getSessions()
                 .filter((row) => (row.metadata as Record<string, unknown> | null)?.forkedFrom === source.id)
-            return { result, atSpawn, rows, children }
+            return { result, atSpawn, rows, children, sourceMode: engine.getSession(source.id)?.permissionMode }
         } finally {
             engine.stop()
         }
@@ -96,6 +98,17 @@ describe('agy native fork child', () => {
         expect(result.type).toBe('success')
         expect(atSpawn).toMatchObject({ agySessionId: 'agy-child', resume: 'agy-child', conversationHistoryIndexes: { m2: 2 } })
         expect(rows).toEqual(['m1', 'm2'])
+    })
+
+    // Only a running agy can offer Auto, so the runner rejects it at launch.
+    it.each([
+        ['auto', 'request-review'],
+        ['plan', 'plan']
+    ] as const)('starts the child of a source in %s mode in %s', async (permissionMode, launched) => {
+        const { result, atSpawn, sourceMode } = await fork('agy-child', { permissionMode })
+        expect(result.type).toBe('success')
+        expect(atSpawn.permissionMode).toBe(launched)
+        expect(sourceMode).toBe(permissionMode)
     })
 
     it('fails when the child started a new conversation instead', async () => {
