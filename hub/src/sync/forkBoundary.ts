@@ -14,6 +14,8 @@
  * a late-seq agent reply that appeared before a queued user turn is retained.
  */
 
+import { isDeepStrictEqual } from 'node:util'
+
 export interface BoundaryRow {
     localId: string | null
     invokedAt: number | null
@@ -65,6 +67,32 @@ function maxInvokedSeq<T extends BoundaryRow>(ordered: T[]): number {
 /** Max seq among invoked rows — the tail position a boundary token pins. */
 export function invokedTailSeq<T extends BoundaryRow>(rows: T[]): number {
     return maxInvokedSeq(rows)
+}
+
+export interface InvokedTailRow {
+    id: string
+    seq: number
+    content: unknown
+}
+
+/**
+ * The invoked rows a latest-turn fork copies, as (id, seq, content) triples.
+ * An in-place tool-call update rewrites content without moving seq, so tail
+ * drift is only visible when the rows themselves are compared.
+ */
+export function invokedTailRows<T extends BoundaryRow & { id: string; content: unknown }>(rows: T[]): InvokedTailRow[] {
+    return rows
+        .filter((row) => row.invokedAt != null)
+        .map((row) => ({ id: row.id, seq: row.seq, content: row.content }))
+}
+
+/** Whether no invoked row was added, removed, or edited in place between the two snapshots. */
+export function sameInvokedTailRows(before: InvokedTailRow[], after: InvokedTailRow[]): boolean {
+    if (before.length !== after.length) return false
+    return before.every((row, i) => {
+        const other = after[i]!
+        return row.id === other.id && row.seq === other.seq && isDeepStrictEqual(row.content, other.content)
+    })
 }
 
 function splitAtCut<T extends BoundaryRow>(ordered: T[], cut: { at: number; seq: number }, invokedOnly: boolean): {
