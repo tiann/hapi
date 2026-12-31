@@ -586,9 +586,14 @@ export class SyncEngine {
     /** Gives the space of deleted rows back to the disk, in steps that do not block other work. */
     async releaseFreePages(): Promise<void> {
         if (this.releasingFreePages) return
-        this.releasingFreePages = true
         try {
-            if (!this.checkpointPending && this.store.freePageCount() < FREE_PAGES_MIN) return
+            // Do not grow a pinned WAL before retrying the previous checkpoint.
+            if (this.checkpointPending) {
+                if (!this.store.checkpoint()) return
+                this.checkpointPending = false
+            }
+            if (this.store.freePageCount() < FREE_PAGES_MIN) return
+            this.releasingFreePages = true
             // A page costs more the longer the free list is, so size the steps by time.
             let pages = 100
             while (this.freePagesTimer) {
@@ -600,9 +605,15 @@ export class SyncEngine {
                 // Pause for as long as the step took, so other work gets half the time.
                 await delay(elapsed)
             }
-            if (this.freePagesTimer && this.checkpointPending) this.checkpointPending = !this.store.checkpoint()
         } catch (error) {
             console.warn('[Hub] Failed to release free database pages', error)
+        }
+        // Even a failed batch can follow completed steps that filled the disk.
+        // Checkpoint those steps before attempting any further writes.
+        try {
+            if (this.freePagesTimer && this.checkpointPending) this.checkpointPending = !this.store.checkpoint()
+        } catch (error) {
+            console.warn('[Hub] Failed to checkpoint released database pages', error)
         } finally {
             this.releasingFreePages = false
         }

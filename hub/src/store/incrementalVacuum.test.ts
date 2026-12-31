@@ -17,6 +17,31 @@ describe('incremental vacuum', () => {
     })
     afterEach(() => fs.rmSync(dir, { recursive: true, force: true }))
 
+    it('checkpoints completed steps after a full disk and retries before further writes', async () => {
+        const store = new Store(path)
+        const engine = new SyncEngine(store, {} as never, new RpcRegistry(), { broadcast() {} } as never)
+        let writes = 0
+        let checkpoints = 0
+        store.freePageCount = () => 5000
+        store.releaseFreePages = () => {
+            if (++writes === 2) throw new Error('SQLITE_FULL')
+            return writes === 1
+        }
+        store.checkpoint = () => ++checkpoints === 3
+        try {
+            await engine.releaseFreePages()
+            expect(checkpoints).toBe(1)
+            await engine.releaseFreePages()
+            expect(writes).toBe(2)
+            await engine.releaseFreePages()
+            expect(checkpoints).toBe(3)
+            expect(writes).toBe(3)
+        } finally {
+            engine.stop()
+            store.close()
+        }
+    })
+
     it('shrinks the file after a large delete', async () => {
         const store = new Store(path)
         const { id } = store.sessions.getOrCreateSession('s', { path: '/tmp', host: 'h' }, null, 'default')
