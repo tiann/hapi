@@ -868,6 +868,13 @@ export const RichComposerInput = forwardRef<RichComposerInputHandle, Props>(func
         return next
     }, [applyExternalValue, onValueChange])
 
+    // Programmatic edits bypass compositionend. Include pending speech in
+    // both the edit and its undo snapshot before publishing a new draft.
+    const segmentsForEdit = useCallback((root: HTMLElement) => {
+        if (heldAppendRef.current) commitHeldAppend(root)
+        return segmentsFromEditor(root)
+    }, [commitHeldAppend])
+
     const onFocusRef = useRef(onFocus)
     onFocusRef.current = onFocus
 
@@ -918,8 +925,7 @@ export const RichComposerInput = forwardRef<RichComposerInputHandle, Props>(func
             if (!root) {
                 return { text: value, selection: { start: value.length, end: value.length } }
             }
-            if (heldAppendRef.current) commitHeldAppend(root)
-            const segments = segmentsFromEditor(root)
+            const segments = segmentsForEdit(root)
             const selection = getMirrorSelection(root)
             const result = insertSessionMentionInComposerSegments(segments, selection, mention, prefixes)
             recordUndo(segments, selection)
@@ -931,15 +937,14 @@ export const RichComposerInput = forwardRef<RichComposerInputHandle, Props>(func
             if (!root) {
                 return { text: value, selection: { start: value.length, end: value.length } }
             }
-            if (heldAppendRef.current) commitHeldAppend(root)
-            const segments = segmentsFromEditor(root)
+            const segments = segmentsForEdit(root)
             const selection = getMirrorSelection(root)
             const result = insertPlainTextInComposerSegments(segments, selection, suggestionText, prefixes, true, skillNames)
             recordUndo(segments, selection)
             const serialized = commitSegments(root, result.segments, result.selection)
             return { text: serialized, selection: result.selection }
         },
-    }), [commitHeldAppend, commitSegments, onMirrorChange, onValueChange, recordUndo, value])
+    }), [commitHeldAppend, commitSegments, onMirrorChange, onValueChange, recordUndo, segmentsForEdit, value])
 
     useEffect(() => () => {
         if (tooltipTimerRef.current) clearTimeout(tooltipTimerRef.current)
@@ -1028,7 +1033,7 @@ export const RichComposerInput = forwardRef<RichComposerInputHandle, Props>(func
         const text = clipboardText.replace(/\r\n?/g, '\n')
         const root = rootRef.current
         if (!root || !text) return
-        const segments = segmentsFromEditor(root)
+        const segments = segmentsForEdit(root)
         const selection = getMirrorSelection(root)
         // Parse wire markdown so `[title](/sessions/<id>)` paste restores chips
         // (copy/cut put that format on the clipboard). Plain prose stays text.
@@ -1045,12 +1050,12 @@ export const RichComposerInput = forwardRef<RichComposerInputHandle, Props>(func
         const start = serializeComposerSelection(segments, { start: 0, end: selection.start })?.length ?? 0
         // The editor stores LF only; the file keeps the clipboard's line endings.
         onTextPaste({ text: clipboardText, draft, start, end: start + serializeComposerSegments(inserted).length })
-    }, [commitSegments, onEdit, onTextPaste, recordUndo])
+    }, [commitSegments, onEdit, onTextPaste, recordUndo, segmentsForEdit])
 
     const handleCopyOrCut = useCallback((e: ReactClipboardEvent<HTMLDivElement>, cut: boolean) => {
         const root = rootRef.current
         if (!root) return
-        const segments = segmentsFromEditor(root)
+        const segments = cut ? segmentsForEdit(root) : segmentsFromEditor(root)
         const selection = getMirrorSelection(root)
         const text = serializeComposerSelection(segments, selection)
         if (text === null) return
@@ -1062,7 +1067,7 @@ export const RichComposerInput = forwardRef<RichComposerInputHandle, Props>(func
         recordUndo(segments, selection)
         commitSegments(root, result.segments, result.selection)
         onEdit?.()
-    }, [clearMentionTooltip, commitSegments, onEdit, recordUndo])
+    }, [clearMentionTooltip, commitSegments, onEdit, recordUndo, segmentsForEdit])
 
     const handlePaste = useCallback((e: ReactClipboardEvent<HTMLDivElement>) => {
         const files = Array.from(e.clipboardData?.files ?? [])
