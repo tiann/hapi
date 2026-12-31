@@ -920,6 +920,7 @@ export const RichComposerInput = forwardRef<RichComposerInputHandle, Props>(func
             if (!root) {
                 return { text: value, selection: { start: value.length, end: value.length } }
             }
+            if (heldAppendRef.current) commitHeldAppend(root)
             const segments = segmentsFromEditor(root)
             const selection = getMirrorSelection(root)
             const result = insertSessionMentionInComposerSegments(segments, selection, mention, prefixes)
@@ -932,6 +933,7 @@ export const RichComposerInput = forwardRef<RichComposerInputHandle, Props>(func
             if (!root) {
                 return { text: value, selection: { start: value.length, end: value.length } }
             }
+            if (heldAppendRef.current) commitHeldAppend(root)
             const segments = segmentsFromEditor(root)
             const selection = getMirrorSelection(root)
             const result = insertPlainTextInComposerSegments(segments, selection, suggestionText, prefixes, true, skillNames)
