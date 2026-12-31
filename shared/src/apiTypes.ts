@@ -213,6 +213,8 @@ export type MessagesResponse = {
         direction: 'latest' | 'before' | 'after'
         limit: number
         epoch: number
+        /** Oldest epoch since which rows were only added behind the head, so its cursors still hold. Absent when that is `epoch`. */
+        rewriteEpoch?: number
         reset: boolean
         nextBeforeSeq: number | null
         nextBeforeAt: number | null

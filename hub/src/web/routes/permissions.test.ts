@@ -42,8 +42,10 @@ function createApp(opts?: {
     session?: Session
     approvePermission?: SyncEngine['approvePermission']
     denyPermission?: SyncEngine['denyPermission']
+    metadata?: Session['metadata']
 }) {
     const session = opts?.session ?? createSession()
+    if (opts?.metadata !== undefined) session.metadata = opts.metadata
     const engine = {
         resolveSessionAccess: () => ({ ok: true, sessionId: session.id, session }),
         approvePermission: opts?.approvePermission ?? (async () => {}),
@@ -89,6 +91,19 @@ describe('permissions routes (tiann/hapi#1735)', () => {
         })
         expect(res.status).toBe(200)
         expect(await res.json()).toEqual({ ok: true })
+    })
+
+    it('rejects agy auto on approve even when the session advertises it', async () => {
+        const app = createApp({
+            metadata: { path: '/tmp/project', host: 'localhost', flavor: 'agy', agyAvailableModes: ['default', 'auto'] }
+        })
+        const res = await app.request('/api/sessions/session-1/permissions/request-1/approve', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ mode: 'auto' })
+        })
+        expect(res.status).toBe(400)
+        expect(await res.json()).toEqual({ error: 'Invalid permission mode for session flavor' })
     })
 
     it('rejects a failed Codex async answer RPC and accepts a subsequent corrected answer', async () => {
