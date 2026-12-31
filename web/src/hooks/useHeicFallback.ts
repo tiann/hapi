@@ -11,19 +11,28 @@ async function decodeHeic(src: string): Promise<Blob | null> {
     return await heicTo({ blob: new Blob([bytes]), type: 'image/jpeg', quality: 0.92 })
 }
 
-const pendingConversions = new Map<string, Promise<Blob | null>>()
+const MAX_CACHED_CONVERSIONS = 8
+const conversions = new Map<string, Promise<Blob | null>>()
 
 /**
  * Convert a HEIC source to JPEG, or return null when it is not HEIC or cannot be
- * decoded. A thumbnail and its fullscreen viewer share one running conversion.
+ * decoded. Recent conversions are kept so that a thumbnail, the fullscreen viewer
+ * and a remounted image share one decode.
  */
 function convertHeic(src: string): Promise<Blob | null> {
-    let pending = pendingConversions.get(src)
-    if (!pending) {
-        pending = decodeHeic(src).catch(() => null).finally(() => pendingConversions.delete(src))
-        pendingConversions.set(src, pending)
+    const cached = conversions.get(src)
+    if (cached) return cached
+
+    const conversion = decodeHeic(src).catch(() => null)
+    conversions.set(src, conversion)
+    void conversion.then((blob) => {
+        // Do not keep failures: loading the decoder can succeed on a later attempt.
+        if (!blob) conversions.delete(src)
+    })
+    if (conversions.size > MAX_CACHED_CONVERSIONS) {
+        conversions.delete(conversions.keys().next().value!)
     }
-    return pending
+    return conversion
 }
 
 /**

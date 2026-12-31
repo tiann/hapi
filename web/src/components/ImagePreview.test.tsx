@@ -247,14 +247,15 @@ describe('ImagePreview gallery navigation', () => {
 })
 
 describe('ImagePreview HEIC fallback', () => {
-    const heicSrc = `data:image/heic;base64,${btoa('\0\0\0\x18ftypheic\0\0\0\0mif1heic')}`
+    // Conversions are cached by source, so every case uses its own bytes.
+    const heicSource = (id: string) => `data:image/heic;base64,${btoa(`\0\0\0\x18ftypheic\0\0\0\0mif1heic${id}`)}`
 
     it('converts a HEIC image the browser cannot decode, and reports only a failed conversion', async () => {
         const createObjectURL = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:converted')
         const revokeObjectURL = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {})
         heicTo.mockResolvedValueOnce(new Blob(['jpeg'], { type: 'image/jpeg' }))
         const onThumbnailError = vi.fn()
-        const view = render(<ImagePreview src={heicSrc} fileName="a.heic" label="Photo" onThumbnailError={onThumbnailError} />)
+        const view = render(<ImagePreview src={heicSource('a')} fileName="a.heic" label="Photo" onThumbnailError={onThumbnailError} />)
 
         fireEvent.error(screen.getByRole('img', { name: 'Photo' }))
         await waitFor(() => expect(screen.getByRole('img', { name: 'Photo' })).toHaveAttribute('src', 'blob:converted'))
@@ -263,26 +264,33 @@ describe('ImagePreview HEIC fallback', () => {
         expect(revokeObjectURL).toHaveBeenCalledWith('blob:converted')
 
         heicTo.mockRejectedValueOnce(new Error('corrupt'))
-        render(<ImagePreview src={heicSrc} fileName="b.heic" label="Broken" onThumbnailError={onThumbnailError} />)
+        render(<ImagePreview src={heicSource('b')} fileName="b.heic" label="Broken" onThumbnailError={onThumbnailError} />)
         fireEvent.error(screen.getByRole('img', { name: 'Broken' }))
         await waitFor(() => expect(onThumbnailError).toHaveBeenCalledTimes(1))
         createObjectURL.mockRestore()
         revokeObjectURL.mockRestore()
     })
 
-    it('shares one conversion between a thumbnail and a viewer opened while it runs', async () => {
+    it('reuses a finished conversion when the open gallery reaches that image', async () => {
         const createObjectURL = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:converted')
         const revokeObjectURL = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {})
         heicTo.mockReset().mockResolvedValue(new Blob(['jpeg'], { type: 'image/jpeg' }))
-        render(<ImagePreview src={heicSrc} fileName="c.heic" label="Early" />)
+        render(
+            <>
+                <ImagePreview src="/first.png" fileName="first.png" label="First" />
+                <ImagePreview src={heicSource('c')} fileName="c.heic" label="Second" />
+            </>
+        )
 
-        const thumbnail = screen.getByRole('img', { name: 'Early' })
-        fireEvent.click(screen.getByRole('button', { name: /early/i }))
-        const fullscreen = within(screen.getByRole('dialog')).getByRole('img', { name: 'Early' })
+        const thumbnail = screen.getByRole('img', { name: 'Second' })
+        fireEvent.click(screen.getByRole('button', { name: /first/i }))
         fireEvent.error(thumbnail)
+        await waitFor(() => expect(thumbnail).toHaveAttribute('src', 'blob:converted'))
+
+        fireEvent.click(screen.getByRole('button', { name: 'Next image' }))
+        const fullscreen = within(screen.getByRole('dialog')).getByRole('img', { name: 'Second' })
         fireEvent.error(fullscreen)
         await waitFor(() => expect(fullscreen).toHaveAttribute('src', 'blob:converted'))
-        expect(thumbnail).toHaveAttribute('src', 'blob:converted')
         expect(heicTo).toHaveBeenCalledTimes(1)
         createObjectURL.mockRestore()
         revokeObjectURL.mockRestore()
