@@ -395,7 +395,7 @@ public enum GroupDissolver {
         leader: SessionSummary,
         allMembers: [SessionSummary],
         store: SessionGroupDissolveStore,
-        archiveSession: @escaping @Sendable (String) async throws -> Void,
+        archiveSession: @escaping @Sendable (_ id: String, _ groupLeaderId: String?) async throws -> Void,
         fetchSessions: @escaping @Sendable () async throws -> [SessionSummary],
         refreshSessions: @escaping @MainActor () async -> Void,
         nowMs: @escaping @MainActor () -> Int = { Int(Date().timeIntervalSince1970 * 1000) }
@@ -421,11 +421,15 @@ public enum GroupDissolver {
         var failed = 0
         if !targets.members.isEmpty {
             let memberIds = targets.members.map(\.id)
+            let leaderId = leader.id
             await withTaskGroup(of: (String, Bool).self) { group in
                 for id in memberIds {
                     group.addTask {
                         do {
-                            try await archiveSession(id)
+                            try await archiveSession(id, leaderId)
+                            return (id, true)
+                        } catch let error as APIError where error.code == "group_changed" {
+                            // It left the group, so there is nothing to archive here.
                             return (id, true)
                         } catch {
                             return (id, false)
@@ -473,7 +477,7 @@ public enum GroupDissolver {
 
         store.markUnconfirmed(sessionId: leader.id, leaderId: leader.id)
         do {
-            try await archiveSession(leader.id)
+            try await archiveSession(leader.id, nil)
             store.clearUnconfirmed(sessionId: leader.id, leaderId: leader.id)
             await refreshSessions()
             return .succeeded

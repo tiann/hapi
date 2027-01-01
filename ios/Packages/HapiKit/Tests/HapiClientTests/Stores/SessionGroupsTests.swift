@@ -216,10 +216,12 @@ struct SessionGroupsTests {
 
     private actor ArchiveRecorder {
         var attempted: [String] = []
+        var groupLeaderIds: [String: String?] = [:]
         var failIds: Set<String>
         init(failIds: Set<String> = []) { self.failIds = failIds }
-        func archive(_ id: String) throws {
+        func archive(_ id: String, groupLeaderId: String?) throws {
             attempted.append(id)
+            groupLeaderIds[id] = .some(groupLeaderId)
             if failIds.contains(id) {
                 throw APIError(status: 500, code: "cleanup not confirmed")
             }
@@ -252,7 +254,7 @@ struct SessionGroupsTests {
             leader: leader,
             allMembers: allMembers,
             store: store,
-            archiveSession: { id in try await recorder.archive(id) },
+            archiveSession: { id, leaderId in try await recorder.archive(id, groupLeaderId: leaderId) },
             fetchSessions: { [leader, self.archived(memberA), self.archived(memberB), memberDone] },
             refreshSessions: {}
         )
@@ -262,6 +264,31 @@ struct SessionGroupsTests {
         #expect(attempted.count == 3)
         #expect(attempted.prefix(2).sorted() == ["member-a", "member-b"])
         #expect(attempted.last == "leader")
+        // The hub refuses a member that left the group in the meantime.
+        #expect(await recorder.groupLeaderIds == ["member-a": "leader", "member-b": "leader", "leader": nil])
+        #expect(store.unconfirmedIds(forLeaderId: "leader").isEmpty)
+    }
+
+    @Test @MainActor func dissolveCountsAMemberThatLeftTheGroupAsDone() async {
+        let leader = makeSession("leader", active: true)
+        let moved = makeSession("moved", active: true, groupLeaderId: "leader")
+        let store = SessionGroupDissolveStore(scope: "test", defaults: nil)
+        let recorder = ArchiveRecorder()
+
+        let outcome = await GroupDissolver.dissolve(
+            leader: leader,
+            allMembers: [moved],
+            store: store,
+            archiveSession: { id, leaderId in
+                if id == "moved" { throw APIError(status: 409, code: "group_changed") }
+                try await recorder.archive(id, groupLeaderId: leaderId)
+            },
+            fetchSessions: { [leader] },
+            refreshSessions: {}
+        )
+
+        #expect(outcome == .succeeded)
+        #expect(await recorder.attempted == ["leader"])
         #expect(store.unconfirmedIds(forLeaderId: "leader").isEmpty)
     }
 
@@ -276,7 +303,7 @@ struct SessionGroupsTests {
             leader: leader,
             allMembers: [memberA, memberB],
             store: store,
-            archiveSession: { id in try await recorder.archive(id) },
+            archiveSession: { id, leaderId in try await recorder.archive(id, groupLeaderId: leaderId) },
             fetchSessions: { [leader, memberA, memberB] },
             refreshSessions: {}
         )
@@ -302,7 +329,7 @@ struct SessionGroupsTests {
             leader: leader,
             allMembers: [memberA, memberB],
             store: firstStore,
-            archiveSession: { id in try await recorder.archive(id) },
+            archiveSession: { id, leaderId in try await recorder.archive(id, groupLeaderId: leaderId) },
             fetchSessions: { [leader, memberA, memberB] },
             refreshSessions: {}
         )
@@ -319,7 +346,7 @@ struct SessionGroupsTests {
             leader: leader,
             allMembers: [archivedA, archivedB],
             store: reloadedStore,
-            archiveSession: { id in try await recorder.archive(id) },
+            archiveSession: { id, leaderId in try await recorder.archive(id, groupLeaderId: leaderId) },
             fetchSessions: { [leader, archivedA, archivedB] },
             refreshSessions: {}
         )
@@ -341,7 +368,7 @@ struct SessionGroupsTests {
             leader: leader,
             allMembers: [memberA],
             store: store,
-            archiveSession: { id in try await recorder.archive(id) },
+            archiveSession: { id, leaderId in try await recorder.archive(id, groupLeaderId: leaderId) },
             fetchSessions: { [leader, self.archived(memberA), joined] },
             refreshSessions: {}
         )
@@ -355,7 +382,7 @@ struct SessionGroupsTests {
             leader: leader,
             allMembers: [memberA],
             store: store,
-            archiveSession: { id in try await recorder.archive(id) },
+            archiveSession: { id, leaderId in try await recorder.archive(id, groupLeaderId: leaderId) },
             fetchSessions: { [leader, self.archived(memberA), starting] },
             refreshSessions: {},
             nowMs: { 100_000 + 30_000 }
@@ -369,7 +396,7 @@ struct SessionGroupsTests {
             leader: leader,
             allMembers: [memberA],
             store: store,
-            archiveSession: { id in try await recorder.archive(id) },
+            archiveSession: { id, leaderId in try await recorder.archive(id, groupLeaderId: leaderId) },
             fetchSessions: { throw URLError(.notConnectedToInternet) },
             refreshSessions: {}
         )
@@ -387,7 +414,7 @@ struct SessionGroupsTests {
             leader: leader,
             allMembers: [memberA],
             store: store,
-            archiveSession: { id in try await recorder.archive(id) },
+            archiveSession: { id, leaderId in try await recorder.archive(id, groupLeaderId: leaderId) },
             fetchSessions: { [leader, self.archived(memberA)] },
             refreshSessions: {}
         )
@@ -401,7 +428,7 @@ struct SessionGroupsTests {
             leader: archived(leader),
             allMembers: [archived(memberA)],
             store: store,
-            archiveSession: { id in try await recorder.archive(id) },
+            archiveSession: { id, leaderId in try await recorder.archive(id, groupLeaderId: leaderId) },
             fetchSessions: { [self.archived(leader), self.archived(memberA)] },
             refreshSessions: {}
         )
@@ -414,7 +441,7 @@ struct SessionGroupsTests {
             leader: archived(leader),
             allMembers: [archived(memberA)],
             store: store,
-            archiveSession: { id in try await recorder.archive(id) },
+            archiveSession: { id, leaderId in try await recorder.archive(id, groupLeaderId: leaderId) },
             fetchSessions: { [] },
             refreshSessions: {}
         )

@@ -107,11 +107,14 @@ extension APIClient {
     }
 
     /// `POST /api/sessions/:id/archive` (409 for a plain inactive session).
-    public func archiveSession(id: String) async throws {
+    /// With `groupLeaderId` the hub refuses (409 `group_changed`) once the
+    /// session is no longer a member of that leader.
+    public func archiveSession(id: String, groupLeaderId: String? = nil) async throws {
+        struct Body: Encodable { var groupLeaderId: String? }
         try await requestVoid(
             .post,
             "/api/sessions/\(encodePathComponent(id))/archive",
-            body: EmptyRequestBody()
+            body: Body(groupLeaderId: groupLeaderId)
         )
     }
 
