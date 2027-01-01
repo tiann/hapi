@@ -1,5 +1,5 @@
 import { basename, extname } from 'node:path'
-import { constants } from 'node:fs'
+import { constants, type Stats } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { open, realpath, type FileHandle } from 'node:fs/promises'
 import { randomUUID } from 'node:crypto'
@@ -31,12 +31,17 @@ async function openWithoutBlocking(path: string): Promise<FileHandle> {
     return await open(path, flags)
 }
 
+/** Tells one revision of a file from any later one, including a rewrite that keeps its size and modification time. */
+export function getFileVersion(info: Stats): string {
+    return [info.dev, info.ino, info.size, info.mtimeMs, info.ctimeMs].join('-')
+}
+
 /** Read one piece of a regular file, for media that is streamed instead of loaded whole. */
 export async function readFileRange(
     path: string,
     offset: number,
     length: number,
-    authorizeOpenedFile?: (identity: { dev: number; ino: number }) => boolean,
+    authorizeOpenedFile?: (info: Stats) => boolean,
 ): Promise<FileReadResponse> {
     if (!Number.isSafeInteger(offset) || offset < 0 || !Number.isSafeInteger(length) || length < 0) {
         throw new Error('Invalid file range')
@@ -54,7 +59,7 @@ export async function readFileRange(
             content: bytes.toString('base64', 0, bytesRead),
             size: info.size,
             modified: info.mtime.getTime(),
-            version: `${info.ino}-${info.size}-${info.mtimeMs}`,
+            version: getFileVersion(info),
         }
     } finally {
         await handle.close()
@@ -406,9 +411,8 @@ function evictOldGeneratedImages(): void {
     }
 }
 
-type FileIdentity = { dev: number; ino: number }
-
-const streamedMedia = new Map<string, FileIdentity>()
+/** The version of each file that was shown, so that later contents of the same path are not served. */
+const streamedMedia = new Map<string, string>()
 
 /** Checks the first bytes, because a large file is never read whole. */
 function isPlayableContainer(head: Uint8Array): boolean {
@@ -435,26 +439,22 @@ export async function registerStreamedMedia(args: {
     const canStream = media?.kind === 'video' || (media?.kind === 'audio' && !args.videoOnly)
     if (!media || !canStream) return null
 
-    let identity: FileIdentity | null = null
-    const file = await readFileRange(path, 0, 4096, ({ dev, ino }) => {
-        identity = { dev, ino }
-        return true
-    })
-    if (!identity || file.size! <= MAX_GENERATED_IMAGE_BYTES) return null
+    const file = await readFileRange(path, 0, 4096)
+    if (file.size! <= MAX_GENERATED_IMAGE_BYTES) return null
     if (!isPlayableContainer(Buffer.from(file.content!, 'base64'))) {
         throw new Error('The file content is not a supported video or audio format')
     }
-    streamedMedia.set(streamedMediaKey(args.sessionId, path), identity)
+    const version = file.version!
+    streamedMedia.set(streamedMediaKey(args.sessionId, path), version)
     return {
         id: randomUUID(),
-        stream: { path, version: file.version! },
+        stream: { path, version },
         fileName: preserveSourceExtension(args.fileName || basename(path), path),
         mimeType: media.mimeType,
     }
 }
 
-/** The file that was shown, so that another file put at the same path is not served. */
-export function getStreamedMedia(sessionId: string, path: string): FileIdentity | null {
+export function getStreamedMediaVersion(sessionId: string, path: string): string | null {
     return streamedMedia.get(streamedMediaKey(sessionId, path)) ?? null
 }
 

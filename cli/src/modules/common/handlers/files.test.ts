@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { chmod, mkdir, rename, rm, stat, symlink, truncate, utimes, writeFile } from 'fs/promises'
+import { chmod, mkdir, rm, stat, symlink, truncate, utimes, writeFile } from 'fs/promises'
 import { dirname, join } from 'path'
 import { tmpdir } from 'os'
 import { RpcHandlerManager } from '../../../api/rpc/RpcHandlerManager'
@@ -106,13 +106,11 @@ describe('file RPC handlers', () => {
             const besideUpload = await writeVideo(join(dirname(upload.path), 'edited.mp4'))
             expect((await read('shown-a', besideUpload)).success).toBe(true)
 
-            // Another render of the same size, with the same modification time.
-            const time = new Date(1_700_000_000_000)
-            const other = await writeVideo(join(outsideDir, 'other.mp4'))
-            await utimes(file, time, time)
-            await utimes(other, time, time)
+            // Another render of the same size, in place and with the same modification time.
             const { version } = await read('shown-a')
-            await rename(other, file)
+            const { atime, mtime } = await stat(file)
+            await writeFile(file, 'new', { flag: 'r+' })
+            await utimes(file, atime, mtime)
             expect((await read('shown-a')).success).toBe(false)
             await registerStreamedMedia({ sessionId: 'shown-a', path: file })
             expect((await read('shown-a')).version).not.toBe(version)

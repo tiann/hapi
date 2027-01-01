@@ -1,5 +1,6 @@
 import { logger } from '@/ui/logger'
 import { readFile, realpath, stat, writeFile } from 'fs/promises'
+import type { Stats } from 'fs'
 import { createHash } from 'crypto'
 import { isAbsolute, relative, resolve, sep } from 'path'
 import { resolveThroughDanglingLinks } from '@/api/machinePathPolicy'
@@ -7,7 +8,7 @@ import type { FileReadResponse, GeneratedImageResponse, ReadFileRangeRequest } f
 import { RPC_METHODS } from '@hapi/protocol/rpcMethods'
 import type { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager'
 import { validatePath } from '../pathSecurity'
-import { getGeneratedImage, getStreamedMedia, readBoundedRegularFile, readFileRange } from '../generatedImages'
+import { getFileVersion, getGeneratedImage, getStreamedMediaVersion, readBoundedRegularFile, readFileRange } from '../generatedImages'
 import { classifyFileReadError, FileReadFailureError } from '../fileReadFailures'
 import { getErrorMessage, rpcError } from '../rpcResponses'
 import { isAuthorizedUploadFile, isPathWithinUploadDir } from './uploads'
@@ -121,16 +122,15 @@ export function registerFileHandlers(rpcHandlerManager: RpcHandlerManager, worki
     // Uploads and media shown by the agent can be outside the workspace, so this also accepts those of this session.
     rpcHandlerManager.registerHandler<ReadFileRangeRequest & { sessionId: string }, ReadFileResponse>(RPC_METHODS.ReadFileRange, async (data) => {
         try {
-            const shown = getStreamedMedia(data.sessionId, data.path)
-            const isShown = (identity: { dev: number; ino: number }) =>
-                identity.dev === shown?.dev && identity.ino === shown.ino
+            const shownVersion = getStreamedMediaVersion(data.sessionId, data.path)
+            const isShown = (info: Stats) => getFileVersion(info) === shownVersion
             if (isPathWithinUploadDir(data.path, data.sessionId)) {
-                return await readFileRange(data.path, data.offset, data.length, (identity) =>
-                    isAuthorizedUploadFile(data.path, data.sessionId, identity) || isShown(identity))
+                return await readFileRange(data.path, data.offset, data.length, (info) =>
+                    isAuthorizedUploadFile(data.path, data.sessionId, info) || isShown(info))
             }
             const validation = validatePath(data.path, workingDirectory)
             if (!validation.valid) {
-                if (shown) return await readFileRange(data.path, data.offset, data.length, isShown)
+                if (shownVersion) return await readFileRange(data.path, data.offset, data.length, isShown)
                 throw new FileReadFailureError('outside-workspace', validation.error ?? 'Invalid file path')
             }
             const path = await resolveReadablePath(resolve(workingDirectory, data.path), workingDirectory)

@@ -264,7 +264,10 @@ export function GeneratedImageCard(props: { block: GeneratedImageBlock }) {
                 {mediaHeader}
             </div>
             {stream && loadMedia ? (
-                <SessionMedia api={ctx.api} sessionId={ctx.sessionId} path={stream.path} version={stream.version} fileName={props.block.fileName} autoPlay />
+                // A copy in the share preview would start a second stream.
+                <div data-hapi-share-exclude="true">
+                    <SessionMedia api={ctx.api} sessionId={ctx.sessionId} path={stream.path} version={stream.version} fileName={props.block.fileName} autoPlay />
+                </div>
             ) : objectUrl ? (
                 isVideo ? (
                     <div className="flex min-h-32 min-w-[12rem] items-center justify-center rounded-xl bg-[var(--app-subtle-bg)]">
