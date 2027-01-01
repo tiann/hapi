@@ -29,7 +29,7 @@ describe('AgyModelSelector', () => {
             selectedModel: 'old-model',
             onModelChange
         })
-        fireEvent.click(screen.getByRole('button', { name: /Search models/ }))
+        fireEvent.click(screen.getByRole('combobox', { name: 'Model' }))
         expect(screen.getByRole('button', { name: /old-model.*no longer listed/, pressed: true })).toBeInTheDocument()
         fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'def' } })
         fireEvent.click(screen.getByRole('button', { name: 'Default' }))
@@ -71,10 +71,11 @@ describe('AgyModelSelector', () => {
             selectedModel: 'gemini-3.5-flash-medium'
         })
 
-        const select = screen.getByTestId('agy-model-list') as HTMLSelectElement
-        expect(select.value).toBe('gemini-3.5-flash-medium')
-        expect(screen.getByRole('option', { name: 'Gemini 3.5 Flash (Medium) (no longer listed)' })).toBeInTheDocument()
-        expect(screen.getByRole('option', { name: 'Gemini 3.8 Flash (High)' })).toBeInTheDocument()
+        const trigger = screen.getByTestId('agy-model-list')
+        expect(trigger).toHaveTextContent('Gemini 3.5 Flash (Medium) (no longer listed)')
+        fireEvent.click(trigger)
+        expect(screen.getByRole('button', { name: 'Gemini 3.5 Flash (Medium) (no longer listed)', pressed: true })).toBeInTheDocument()
+        expect(screen.getByRole('button', { name: 'Gemini 3.8 Flash (High)' })).toBeInTheDocument()
     })
 
     it('falls back to the wire id for a picked model nobody has a label for', () => {
@@ -83,7 +84,7 @@ describe('AgyModelSelector', () => {
             selectedModel: 'gemini-9.9-experimental'
         })
 
-        expect(screen.getByRole('option', { name: 'gemini-9.9-experimental (no longer listed)' })).toBeInTheDocument()
+        expect(screen.getByRole('combobox')).toHaveTextContent('gemini-9.9-experimental (no longer listed)')
     })
 
     it('says a re-probe is running instead of leaving Retry looking idle', () => {

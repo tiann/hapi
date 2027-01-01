@@ -1,11 +1,30 @@
-import { useState } from 'react'
+import { useEffect, useState, type KeyboardEvent } from 'react'
+import * as Popover from '@radix-ui/react-popover'
 import { ModelSearchList } from '@/components/ModelSearchList'
-import { SearchIcon } from '@/components/ToolCard/icons'
-import { Dialog, DialogContent, DialogTitle, DialogTrigger } from '@/components/ui/dialog'
 import { SelectControl } from '@/components/ui/select-control'
 import { useTranslation } from '@/lib/use-translation'
 
 type Option = { value: string; label: string; group?: string }
+
+// Keep each provider's options together even when the catalog interleaves them.
+function groupOptions(options: Option[]) {
+    const groups = new Map<string, Option[]>()
+    for (const option of options) {
+        const group = option.group ?? ''
+        if (!groups.has(group)) groups.set(group, [])
+        groups.get(group)!.push(option)
+    }
+    return Array.from(groups.values()).flat()
+}
+
+function navigateResults(event: KeyboardEvent<HTMLDivElement>) {
+    if (event.nativeEvent.isComposing || (event.key !== 'ArrowDown' && event.key !== 'ArrowUp')) return
+    const controls = Array.from(event.currentTarget.querySelectorAll<HTMLElement>('input, button:enabled'))
+    const index = controls.indexOf(event.target as HTMLElement)
+    if (index === -1) return
+    event.preventDefault()
+    controls[index + (event.key === 'ArrowDown' ? 1 : -1)]?.focus()
+}
 
 export function ModelSelectControl(props: {
     options: Option[]
@@ -18,61 +37,79 @@ export function ModelSelectControl(props: {
 }) {
     const { t } = useTranslation()
     const [open, setOpen] = useState(false)
-    // Keep the native select and the searchable list in the same group order.
-    const groups = new Map<string, Option[]>()
-    for (const option of props.options) {
-        const group = option.group ?? ''
-        if (!groups.has(group)) groups.set(group, [])
-        groups.get(group)!.push(option)
+    const label = props.label ?? t('newSession.model')
+    const controlClass = 'w-full rounded-lg border border-[var(--app-divider)] bg-[var(--app-bg)] py-2 pl-3 text-sm text-[var(--app-text)] focus:outline-none focus:ring-2 focus:ring-[var(--app-link)] disabled:opacity-50'
+
+    const searchable = props.searchable !== false && props.options.length > 1
+    useEffect(() => {
+        if (!searchable || props.disabled) setOpen(false)
+    }, [searchable, props.disabled])
+
+    if (!searchable) {
+        return (
+            <SelectControl
+                data-testid={props.testId}
+                aria-label={label}
+                value={props.value}
+                disabled={props.disabled}
+                className={controlClass}
+                onChange={event => props.onChange(event.target.value)}
+            >
+                {props.options.map(option => (
+                    <option key={option.value} value={option.value}>{option.label}</option>
+                ))}
+            </SelectControl>
+        )
     }
 
+    const selected = props.options.find(option => option.value === props.value)
+    const displayValue = selected?.label ?? (props.value || props.options[0]?.label)
+
     return (
-        <div className="flex items-center gap-2">
-            <SelectControl
-                containerClassName="flex-1"
+        <Popover.Root open={open} onOpenChange={setOpen}>
+            <Popover.Trigger
+                role="combobox"
                 data-testid={props.testId}
-                aria-label={props.label ?? t('newSession.model')}
-                value={props.value}
-                onChange={event => props.onChange(event.target.value)}
+                aria-label={label}
+                title={displayValue}
                 disabled={props.disabled}
-                className="py-2 pl-3 text-sm rounded-lg border border-[var(--app-divider)] bg-[var(--app-bg)] text-[var(--app-text)] focus:outline-none focus:ring-2 focus:ring-[var(--app-link)] disabled:opacity-50"
+                className={`${controlClass} flex min-w-0 items-center justify-between gap-2 pr-3 text-left`}
+                onKeyDown={event => {
+                    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+                        event.preventDefault()
+                        setOpen(true)
+                    }
+                }}
             >
-                {Array.from(groups, ([group, options]) => {
-                    const rows = options.map(option => (
-                        <option key={option.value} value={option.value}>{option.label}</option>
-                    ))
-                    return group ? <optgroup key={group} label={group}>{rows}</optgroup> : rows
-                })}
-            </SelectControl>
-            {props.searchable !== false && props.options.length > 1 ? (
-                <Dialog open={open} onOpenChange={setOpen}>
-                    <DialogTrigger asChild>
-                        <button
-                            type="button"
-                            disabled={props.disabled}
-                            aria-label={t('misc.searchModels')}
-                            title={t('misc.searchModels')}
-                            className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-[var(--app-divider)] text-[var(--app-link)] hover:bg-[var(--app-secondary-bg)] disabled:opacity-50"
-                        >
-                            <SearchIcon className="h-5 w-5" />
-                        </button>
-                    </DialogTrigger>
-                    <DialogContent aria-describedby={undefined}>
-                        <DialogTitle className="mb-3 pr-10">{t('newSession.model')}</DialogTitle>
-                        <div className="-mx-3 max-h-[55dvh] overflow-y-auto overscroll-contain">
-                            <ModelSearchList
-                                options={Array.from(groups.values()).flat()}
-                                selectedValue={props.value}
-                                disabled={props.disabled}
-                                onSelect={option => {
-                                    props.onChange(option.value)
-                                    setOpen(false)
-                                }}
-                            />
-                        </div>
-                    </DialogContent>
-                </Dialog>
-            ) : null}
-        </div>
+                <span className="truncate">{displayValue}</span>
+                <svg aria-hidden="true" className="h-4 w-4 shrink-0" viewBox="0 0 24 24" fill="none"
+                    stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                    <path d="m6 9 6 6 6-6" />
+                </svg>
+            </Popover.Trigger>
+            <Popover.Portal>
+                <Popover.Content
+                    aria-label={label}
+                    align="start"
+                    sideOffset={4}
+                    collisionPadding={8}
+                    className="z-50 max-h-[min(20rem,var(--radix-popover-content-available-height))] w-[var(--radix-popover-trigger-width)] overflow-y-auto overscroll-contain rounded-lg border border-[var(--app-divider)] bg-[var(--app-bg)] pb-1 text-[var(--app-fg)] shadow-lg [&_button]:scroll-mt-14"
+                    onKeyDown={navigateResults}
+                    onEscapeKeyDown={event => {
+                        if (event.isComposing) event.preventDefault()
+                    }}
+                >
+                    <ModelSearchList
+                        options={open ? groupOptions(props.options) : []}
+                        selectedValue={props.value}
+                        disabled={props.disabled}
+                        onSelect={option => {
+                            props.onChange(option.value)
+                            setOpen(false)
+                        }}
+                    />
+                </Popover.Content>
+            </Popover.Portal>
+        </Popover.Root>
     )
 }
