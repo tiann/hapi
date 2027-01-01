@@ -26,10 +26,15 @@ export const FloatingOverlay = memo(function FloatingOverlay(props: FloatingOver
             setHeight(Math.max(0, Math.min(limit, space)))
         }
         measure()
+        // Widgets and draft changes can move the anchor without resizing the viewport.
+        const composer = panel.closest('form')
+        const observer = composer && typeof ResizeObserver !== 'undefined' ? new ResizeObserver(measure) : null
+        if (composer) observer?.observe(composer)
         window.addEventListener('resize', measure)
         viewport?.addEventListener('resize', measure)
         viewport?.addEventListener('scroll', measure)
         return () => {
+            observer?.disconnect()
             window.removeEventListener('resize', measure)
             viewport?.removeEventListener('resize', measure)
             viewport?.removeEventListener('scroll', measure)

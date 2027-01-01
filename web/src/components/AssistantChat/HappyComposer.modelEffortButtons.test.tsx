@@ -414,6 +414,34 @@ describe('HappyComposer generic model/effort value buttons', () => {
         expect(input).toHaveValue('model-19')
     })
 
+    it('refits the search panel when the composer grows without a viewport change', () => {
+        runtime.narrowViewport = true
+        const observers = new Map<Element, () => void>()
+        vi.stubGlobal('ResizeObserver', class {
+            constructor(private callback: () => void) {}
+            observe(target: Element) { observers.set(target, this.callback) }
+            disconnect() {
+                for (const [target, callback] of observers) {
+                    if (callback === this.callback) observers.delete(target)
+                }
+            }
+        })
+        const bounds = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect')
+            .mockReturnValue(new DOMRect(0, -90, 360, 320))
+        renderComposer('claude')
+        fireEvent.click(screen.getByRole('button', { name: 'Settings' }))
+        const input = screen.getByRole('searchbox')
+        const results = input.closest<HTMLElement>('.overflow-y-auto')!
+        const composer = input.closest('form')!
+        expect(results.style.maxHeight).toBe('222px')
+        bounds.mockReturnValue(new DOMRect(0, -60, 360, 222))
+        act(() => { observers.get(composer)?.() })
+        expect(results.style.maxHeight).toBe('154px')
+        fireEvent.click(screen.getByRole('button', { name: 'Settings' }))
+        expect(input).not.toBeInTheDocument()
+        expect(observers.has(composer)).toBe(false)
+    })
+
     it('keeps the Pi provider when searching from the settings gear on a narrow screen', () => {
         runtime.narrowViewport = true
         const onModelChange = vi.fn()
@@ -548,6 +576,31 @@ describe('HappyComposer generic model/effort value buttons', () => {
         fireEvent.click(valueButton)
         expect(screen.queryByText('← Models')).toBeNull()
         expect(screen.getByText('Model')).toBeTruthy()
+    })
+
+    it('shows only the actionable family when searching for the active Cursor CLI variant', () => {
+        runtime.narrowViewport = true
+        const model = 'gpt-5.5-high-fast'
+        const catalog = buildCursorCatalogFromSources({
+            sessionModels: [{ modelId: 'gpt-5.5[context=272k,reasoning=medium,fast=false]' }],
+            cliModelSkus: [{ modelId: 'gpt-5.5-medium' }, { modelId: model }],
+        })
+        const picker = buildCursorPickerState({ catalog, currentWireId: model })
+        const onModelChange = vi.fn()
+        renderComposer('cursor', {
+            model,
+            selectedModelBase: picker.baseKey,
+            selectedModelVariant: model,
+            availableModelOptions: picker.modelOptions,
+            resolveModelVariantsForBase: base => base === picker.baseKey ? picker.effortOptions : [],
+            onModelChange,
+        })
+        fireEvent.click(screen.getByRole('button', { name: 'Settings' }))
+        fireEvent.change(screen.getByRole('searchbox'), { target: { value: model } })
+        expect(screen.queryByRole('button', { name: model })).toBeNull()
+        fireEvent.click(screen.getByRole('button', { name: 'gpt-5.5', pressed: true }))
+        expect(screen.getByText('← Models')).toBeVisible()
+        expect(onModelChange).not.toHaveBeenCalled()
     })
 
     it('sends nothing when a Cursor base is opened and one request when a variant is picked', () => {

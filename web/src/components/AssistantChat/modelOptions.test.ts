@@ -464,6 +464,16 @@ describe('getNextModelForFlavor', () => {
         ])).toBe('deepseek-v4.1-flash')
     })
 
+    it('cycles from the family of an active Cursor CLI variant', () => {
+        const options = [
+            { value: 'auto', label: 'Auto' },
+            { value: 'composer-2.5', label: 'Composer' },
+            { value: 'gpt-5.5', label: 'GPT-5.5', variantIds: ['gpt-5.5-high-fast'] },
+            { value: 'other', label: 'Other' },
+        ]
+        expect(getNextModelForFlavor('cursor', 'gpt-5.5-high-fast', options)).toBe('other')
+    })
+
     it('keeps a cursor current model on cycle (no Claude fallback)', () => {
         expect(getNextModelForFlavor('cursor', 'composer-2.5')).toBe('composer-2.5')
         expect(getNextModelForFlavor('cursor', null)).toBeNull()

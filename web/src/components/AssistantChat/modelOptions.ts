@@ -5,7 +5,7 @@ import { CURSOR_AUTO_MODEL_LABEL } from '@/lib/cursorModelOptions'
 import { getClaudeComposerModelOptions, getNextClaudeComposerModel } from './claudeModelOptions'
 import type { ClaudeComposerModelOption } from './claudeModelOptions'
 
-export type ModelOption = ClaudeComposerModelOption
+export type ModelOption = ClaudeComposerModelOption & { variantIds?: string[] }
 
 function normalizeCurrentModel(model?: string | null): string | null {
     const trimmedModel = model?.trim()
@@ -22,12 +22,13 @@ function cursorWireBaseId(modelId: string): string {
     return bracket === -1 ? modelId : modelId.slice(0, bracket)
 }
 
+function matchesCurrentModel(option: ModelOption, current: string | null): boolean {
+    return option.value === current || (current !== null && option.variantIds?.includes(current) === true)
+}
+
 function cursorCatalogCoversCurrentModel(options: ModelOption[], currentModel: string): boolean {
-    if (options.some((option) => option.value === currentModel)) {
-        return true
-    }
     const baseId = cursorWireBaseId(currentModel)
-    return options.some((option) => option.value === baseId)
+    return options.some(option => matchesCurrentModel(option, currentModel) || option.value === baseId)
 }
 
 function withCurrentModelOption(
@@ -224,7 +225,8 @@ export function getNextModelForFlavor(
     }
     if (customOptions && customOptions.length > 0) {
         const options = getModelOptionsForFlavor(flavor, currentModel, customOptions)
-        const currentIndex = options.findIndex((option) => option.value === (normalizeCurrentModel(currentModel) ?? null))
+        const current = normalizeCurrentModel(currentModel)
+        const currentIndex = options.findIndex(option => matchesCurrentModel(option, current))
         if (currentIndex === -1) {
             return options.find((option) => option.value !== null)?.value ?? null
         }
