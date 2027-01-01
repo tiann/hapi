@@ -147,8 +147,8 @@ export function buildCursorPickerState(args: {
         ? args.catalog.baseOptions.map((option) => ({
             value: option.value ?? 'auto',
             label: option.label,
-            // Both Web pickers search the family row before the user chooses a variant.
-            variantIds: resolveCursorVariantOptions(option.value, args.catalog).map(variant => variant.wireId)
+            // ACP IDs remain searchable even when only CLI variants are selectable.
+            variantIds: args.catalog.variantsByBase.get(option.value ?? 'auto')?.map(variant => variant.wireId) ?? []
         }))
         : buildFlatCursorModelPickerOptions(args.catalog, {
             defaultValue: CURSOR_AUTO_MODEL_ID

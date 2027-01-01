@@ -100,16 +100,20 @@ describe('ModelSelector', () => {
     })
 
     it('finds Cursor families by variant ID without resetting the selected variant on reselection', () => {
+        const acpId = 'gpt-5.5[context=272k,reasoning=medium,fast=false]'
         const picker = buildNewSessionCursorPickerState(
-            [{ modelId: 'gpt-5.5' }],
+            [{ modelId: acpId }],
             'gpt-5.5-high-fast',
             [{ modelId: 'gpt-5.5-high-fast' }, { modelId: 'gpt-5.5-medium' }]
         )
+        expect(picker.effortOptions.map(option => option.value)).toEqual(['gpt-5.5-high-fast', 'gpt-5.5-medium'])
         const onModelChange = vi.fn()
         render(<ModelSelector {...baseProps} agent="cursor" model="gpt-5.5"
             options={picker.modelOptions} onModelChange={onModelChange}
         />)
         fireEvent.click(screen.getByRole('combobox'))
+        fireEvent.change(screen.getByRole('searchbox'), { target: { value: acpId } })
+        expect(screen.getByRole('button', { name: 'gpt-5.5', pressed: true })).toBeInTheDocument()
         fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'GPT-5.5-HIGH-FAST' } })
         fireEvent.click(screen.getByRole('button', { name: 'gpt-5.5', pressed: true }))
         expect(onModelChange).not.toHaveBeenCalled()

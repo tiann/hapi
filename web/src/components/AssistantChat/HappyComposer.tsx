@@ -2126,7 +2126,7 @@ export function HappyComposer(props: {
         if (showSettings && (sheetCollaborationSettings || sheetCopilotAgentModeSettings || sheetPermissionSettings || sheetModelSettings || sheetModelEffortSettings || sheetModelReasoningEffortSettings || sheetEffortSettings || sheetFastModeSettings)) {
             return (
                 <div ref={settingsOverlayRef} className={`${overlayPositionClass} w-full`}>
-                    <FloatingOverlay maxHeight={320}>
+                    <FloatingOverlay maxHeight={320} fitAbove={sheetModelSettings}>
                         {sheetModelSettings ? (
                             <div className="py-2">
                                 <div className="px-3 pb-1 text-xs font-semibold text-[var(--app-hint)]">

@@ -113,7 +113,6 @@ vi.mock('@/hooks/usePlatform', () => ({ usePlatform: () => ({ haptic: { impact: 
 vi.mock('@/hooks/usePWAInstall', () => ({ usePWAInstall: () => ({ isStandalone: false, isIOS: false }) }))
 vi.mock('@/hooks/useActiveWord', () => ({ useActiveWord: () => null }))
 vi.mock('@/hooks/useActiveSuggestions', () => ({ useActiveSuggestions: () => [[], -1, () => {}, () => {}, () => {}] }))
-vi.mock('@/components/ChatInput/FloatingOverlay', () => ({ FloatingOverlay: ({ children }: { children: ReactNode }) => <>{children}</> }))
 vi.mock('@/components/ChatInput/Autocomplete', () => ({ Autocomplete: () => null }))
 vi.mock('@/components/AssistantChat/StatusBar', () => ({ StatusBar: () => null }))
 
@@ -141,6 +140,8 @@ function renderComposer(agentFlavor: string, overrides: Partial<Parameters<typeo
 describe('HappyComposer generic model/effort value buttons', () => {
     afterEach(() => {
         cleanup()
+        vi.restoreAllMocks()
+        vi.unstubAllGlobals()
         runtime.setSnapshot = null
         runtime.narrowViewport = false
         runtime.toolbarLayout = null
@@ -379,6 +380,40 @@ describe('HappyComposer generic model/effort value buttons', () => {
         expect(screen.getByRole('button', { name: 'Settings' })).toBeTruthy()
     })
 
+    it('keeps the model search and scrollable results above the phone keyboard', () => {
+        runtime.narrowViewport = true
+        const viewport = Object.assign(new EventTarget(), { height: 700, offsetTop: 0 })
+        vi.stubGlobal('visualViewport', viewport)
+        const bounds = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect')
+            .mockReturnValue(new DOMRect(0, 280, 360, 320))
+        renderComposer('claude', {
+            availableModelOptions: Array.from({ length: 20 }, (_, i) => ({ value: `model-${i}`, label: `Model ${i}` })),
+        })
+        fireEvent.click(screen.getByRole('button', { name: 'Settings' }))
+        const input = screen.getByRole('searchbox')
+        const results = input.closest<HTMLElement>('.overflow-y-auto')!
+        expect(results.style.maxHeight).toBe('320px')
+        input.focus()
+        // The bottom edge now sits 230px below the top of the visible viewport.
+        bounds.mockReturnValue(new DOMRect(0, -70, 360, 320))
+        viewport.height = 350
+        viewport.offsetTop = 20
+        act(() => { viewport.dispatchEvent(new Event('resize')) })
+        expect(results.style.maxHeight).toBe('222px')
+        expect(results.parentElement!.style.maxHeight).toBe('222px')
+        fireEvent.change(input, { target: { value: 'model-19' } })
+        expect(screen.getByRole('button', { name: 'Model 19' })).toBeVisible()
+        viewport.offsetTop = 40
+        act(() => { viewport.dispatchEvent(new Event('scroll')) })
+        expect(results.style.maxHeight).toBe('202px')
+        bounds.mockReturnValue(new DOMRect(0, 280, 360, 320))
+        viewport.height = 700
+        viewport.offsetTop = 0
+        act(() => { viewport.dispatchEvent(new Event('resize')) })
+        expect(results.style.maxHeight).toBe('320px')
+        expect(input).toHaveValue('model-19')
+    })
+
     it('keeps the Pi provider when searching from the settings gear on a narrow screen', () => {
         runtime.narrowViewport = true
         const onModelChange = vi.fn()
@@ -518,8 +553,9 @@ describe('HappyComposer generic model/effort value buttons', () => {
     it('sends nothing when a Cursor base is opened and one request when a variant is picked', () => {
         const onModelChange = vi.fn()
         const onModelEffortChange = vi.fn()
+        const acpId = 'gpt-5.5[context=272k,reasoning=medium,fast=false]'
         const catalog = buildCursorCatalogFromSources({
-            sessionModels: [{ modelId: 'composer-2.5' }, { modelId: 'gpt-5.5' }],
+            sessionModels: [{ modelId: 'composer-2.5' }, { modelId: acpId }],
             cliModelSkus: [{ modelId: 'gpt-5.5-medium' }, { modelId: 'gpt-5.5-high-fast' }],
         })
         renderComposer('cursor', {
@@ -546,6 +582,7 @@ describe('HappyComposer generic model/effort value buttons', () => {
         // Going back leaves the session untouched.
         fireEvent.click(screen.getByText('← Models'))
         expect(onModelChange).not.toHaveBeenCalled()
+        fireEvent.change(screen.getByRole('searchbox'), { target: { value: acpId } })
         fireEvent.click(screen.getByRole('button', { name: 'gpt-5.5' }))
         fireEvent.click(screen.getByRole('button', { name: 'High Fast' }))
         expect(onModelEffortChange).toHaveBeenCalledTimes(1)
