@@ -60,7 +60,11 @@ export function SessionMedia(props: {
         pinUrl()
         // Asking again also finds out whether the file is gone, which the player cannot tell.
         const latest = (await query.refetch()).data
-        if (!latest?.success) return
+        if (!latest?.success) {
+            // A later retry has to use its own URL, because this one may have expired by then.
+            setPinnedUrl(null)
+            return
+        }
         if (wasLatest || latest.url === url) {
             setFailedUrl(url)
             return

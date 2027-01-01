@@ -69,7 +69,7 @@ it('offers a retry when the file becomes unavailable while the player is open', 
     const api = { getSessionMediaUrl: vi.fn()
         .mockResolvedValueOnce({ success: true, url: '/api/media/token', size: 10 })
         .mockResolvedValueOnce({ success: false, error: 'Session is offline' })
-        .mockResolvedValue({ success: true, url: '/api/media/token', size: 10 }) }
+        .mockResolvedValue({ success: true, url: '/api/media/new', size: 10 }) }
     const { container } = render(
         <QueryClientProvider client={new QueryClient()}>
             <I18nProvider>
@@ -84,7 +84,7 @@ it('offers a retry when the file becomes unavailable while the player is open', 
     expect(screen.queryByRole('link')).toBeNull()
 
     fireEvent.click(screen.getByRole('button'))
-    await waitFor(() => expect(container.querySelector('video')).not.toBeNull())
+    await waitFor(() => expect(container.querySelector('video')?.getAttribute('src')).toBe('/api/media/new'))
     const video = container.querySelector('video')!
     fireEvent.loadedMetadata(video)
     expect(video.currentTime).toBe(12)
