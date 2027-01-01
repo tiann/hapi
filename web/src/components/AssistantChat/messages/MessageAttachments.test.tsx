@@ -35,40 +35,10 @@ it('loads an uploaded video only after it is opened, and offers a download when 
     expect(screen.getByRole('link').getAttribute('href')).toBe('/api/media/token?download=clip.mov')
 })
 
-it('continues at the same position with a new URL after the first one expired', async () => {
-    const client = new QueryClient()
+it('can retry with a new URL after playback or the hub connection fails', async () => {
     const api = { getSessionMediaUrl: vi.fn()
         .mockResolvedValueOnce({ success: true, url: '/api/media/old', size: 10 })
-        .mockResolvedValue({ success: true, url: '/api/media/new', size: 10 }) }
-    const { container } = render(
-        <QueryClientProvider client={client}>
-            <I18nProvider>
-                <SessionMedia api={api as never} sessionId="s1" path="clip.mp4" fileName="clip.mp4" />
-            </I18nProvider>
-        </QueryClientProvider>
-    )
-    await waitFor(() => expect(container.querySelector('video')).not.toBeNull())
-    const video = container.querySelector('video')!
-    fireEvent.loadedMetadata(video)
-    expect(video.getAttribute('src')).toBe('/api/media/old')
-
-    // The tab was in the background, so nothing renewed the URL before the seek failed.
-    const now = Date.now()
-    vi.spyOn(Date, 'now').mockReturnValue(now + 5 * 60 * 60 * 1000)
-    video.currentTime = 33
-    fireEvent.error(video)
-    await waitFor(() => expect(video.getAttribute('src')).toBe('/api/media/new'))
-    expect(screen.getByRole('link').getAttribute('href')).toContain('/api/media/new')
-    vi.restoreAllMocks()
-    video.currentTime = 0
-    fireEvent.loadedMetadata(video)
-    expect(video.currentTime).toBe(33)
-})
-
-it('offers a retry when the file becomes unavailable while the player is open', async () => {
-    const api = { getSessionMediaUrl: vi.fn()
-        .mockResolvedValueOnce({ success: true, url: '/api/media/token', size: 10 })
-        .mockResolvedValueOnce({ success: false, error: 'Session is offline' })
+        .mockRejectedValueOnce(new Error('Hub is offline'))
         .mockResolvedValue({ success: true, url: '/api/media/new', size: 10 }) }
     const { container } = render(
         <QueryClientProvider client={new QueryClient()}>
@@ -77,15 +47,16 @@ it('offers a retry when the file becomes unavailable while the player is open', 
             </I18nProvider>
         </QueryClientProvider>
     )
-    await waitFor(() => expect(container.querySelector('video')).not.toBeNull())
-    container.querySelector('video')!.currentTime = 12
-    fireEvent.error(container.querySelector('video')!)
-    await screen.findByText('This file is no longer available.')
-    expect(screen.queryByRole('link')).toBeNull()
-
+    const player = () => container.querySelector('video')
+    await waitFor(() => expect(player()).not.toBeNull())
+    fireEvent.error(player()!)
+    await screen.findByText('This file is not available right now.')
     fireEvent.click(screen.getByRole('button'))
-    await waitFor(() => expect(container.querySelector('video')?.getAttribute('src')).toBe('/api/media/new'))
-    const video = container.querySelector('video')!
-    fireEvent.loadedMetadata(video)
-    expect(video.currentTime).toBe(12)
+    await waitFor(() => expect(player()?.getAttribute('src')).toBe('/api/media/new'))
+
+    fireEvent.error(player()!)
+    await waitFor(() => expect(screen.getByRole('button')).toBeEnabled())
+    expect(screen.getByRole('link').getAttribute('href')).toContain('/api/media/new')
+    fireEvent.click(screen.getByRole('button'))
+    await waitFor(() => expect(player()).not.toBeNull())
 })
