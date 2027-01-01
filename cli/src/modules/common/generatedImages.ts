@@ -555,7 +555,7 @@ export function registerGeneratedImageFromAcpBlock(block: unknown): GeneratedIma
             return null
         }
         const localPath = uri ? parseAcpImageUri(uri) : null
-        const fileName = safeAcpFileName(uri) ?? `generated-${randomUUID()}.png`
+        const fileName = safeAcpFileName(uri) ?? `generated-${randomUUID()}.${sniffedMimeType === 'image/heic' ? 'heic' : 'png'}`
         return registerGeneratedImage({
             id: randomUUID(),
             path: localPath ?? fileName,
