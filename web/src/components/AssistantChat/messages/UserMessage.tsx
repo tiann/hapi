@@ -131,6 +131,9 @@ export function HappyUserMessage() {
         && forkEnabled
         && ctx.onForkConversation
     )
+    // Nothing answered the latest message, so forking the latest turn keeps it.
+    // Leaving it out needs its own action.
+    const showForkBefore = Boolean(showCurrentFork && history?.forkAtMessage && hasNativePoint)
     const showFork = showCurrentFork || showHistoricalFork
     const showRewind = Boolean(
         history?.rewindToMessage
@@ -256,6 +259,9 @@ export function HappyUserMessage() {
                     : showHistoricalFork && localId
                         ? () => ctx.onForkConversation!(localId)
                         : undefined}
+                onForkBefore={showForkBefore && localId
+                    ? () => ctx.onForkConversation!(localId)
+                    : undefined}
                 onRewind={showRewind && localId
                     ? () => ctx.onRewindConversation!(localId)
                     : undefined}
