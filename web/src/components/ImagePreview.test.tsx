@@ -331,7 +331,7 @@ describe('ImagePreview HEIC fallback', () => {
     it('does not read an oversized file into memory', async () => {
         const arrayBuffer = vi.fn()
         const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue({
-            headers: new Headers({ 'content-length': String(26 * 1024 * 1024) }), arrayBuffer
+            ok: true, headers: new Headers({ 'content-length': String(26 * 1024 * 1024) }), arrayBuffer
         } as unknown as Response)
         const onThumbnailError = vi.fn()
         render(<ImagePreview src="blob:huge" fileName="huge.heic" label="Huge" onThumbnailError={onThumbnailError} />)

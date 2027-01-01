@@ -25,6 +25,9 @@ const PLAYABLE_MEDIA: Record<string, PlayableMedia> = {
     webp: { kind: 'image', mimeType: 'image/webp' },
     avif: { kind: 'image', mimeType: 'image/avif' },
     bmp: { kind: 'image', mimeType: 'image/bmp' },
+    // The web app decodes HEIC itself where the browser cannot.
+    heic: { kind: 'image', mimeType: 'image/heic' },
+    heif: { kind: 'image', mimeType: 'image/heif' },
 }
 
 export function getPlayableMedia(path: string): PlayableMedia | null {

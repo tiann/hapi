@@ -72,3 +72,18 @@ it('falls back to the file card when an image preview cannot be decoded', async 
     expect(await screen.findByText('2.0 KB')).toBeInTheDocument()
     await waitFor(() => expect(screen.queryByRole('img', { name: 'photo.heic' })).not.toBeInTheDocument())
 })
+
+it('opens a HEIC photo that is too large for an inline preview', async () => {
+    render(
+        <QueryClientProvider client={new QueryClient()}>
+            <I18nProvider>
+                <MessageAttachments attachments={[
+                    { id: 'big', filename: 'big.heic', mimeType: 'image/heic', size: 6 * 1024 * 1024, path: '/tmp/hapi-blobs/s1-x/big.heic' }
+                ]} />
+            </I18nProvider>
+        </QueryClientProvider>
+    )
+    fireEvent.click(screen.getByRole('button', { name: 'big.heic' }))
+
+    expect(await screen.findByRole('img', { name: 'big.heic' })).toHaveAttribute('src', '/api/media/token')
+})

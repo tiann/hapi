@@ -8,8 +8,11 @@ const MAX_HEIC_BYTES = 25 * 1024 * 1024
 
 async function decodeHeic(src: string): Promise<Blob | null> {
     const response = await fetch(src)
-    // `blob:` responses report the size up front, so a huge file is never read into memory.
-    if (Number(response.headers.get('content-length')) > MAX_HEIC_BYTES) return null
+    // The size is known up front, so a huge file is never read into memory.
+    if (!response.ok || Number(response.headers.get('content-length')) > MAX_HEIC_BYTES) {
+        await response.body?.cancel()
+        return null
+    }
     const bytes = await response.arrayBuffer()
     if (!isHeicImage(new Uint8Array(bytes))) return null
     // The decoder is about 3 MB, so load it only when a HEIC image needs it.
@@ -34,7 +37,8 @@ function convertHeic(src: string): Promise<Blob | null> {
 
 /**
  * Only Safari decodes HEIC natively. Elsewhere, when an <img> fails on in-page
- * HEIC data (`data:` or `blob:`), decode it in the browser and swap the source.
+ * HEIC data (`data:` or `blob:`) or a file streamed by the hub, decode it in the
+ * browser and swap the source.
  * `onError` runs only when the image cannot be shown at all.
  */
 export function useHeicFallback(src: string, onError?: ImageErrorHandler) {
@@ -67,7 +71,7 @@ export function useHeicFallback(src: string, onError?: ImageErrorHandler) {
     const url = objectUrl?.src === src ? objectUrl.url : null
 
     const handleError = useCallback<ImageErrorHandler>((event) => {
-        if (url || !/^(?:data|blob):/i.test(src)) {
+        if (url || !/^(?:data|blob):|\/api\/media\//i.test(src)) {
             onErrorRef.current?.(event)
             return
         }
