@@ -647,6 +647,33 @@ describe('HappyComposer generic model/effort value buttons', () => {
         expect(runtime.cancelRun).not.toHaveBeenCalled()
     })
 
+    it('can stop a due OpenCode prompt during the history read before thinking starts', () => {
+        renderComposer('opencode', {
+            active: true,
+            thinking: false,
+            agentState: { steeringActive: true }
+        })
+
+        const stop = screen.getByRole('button', { name: 'Abort' })
+        expect(stop).toBeEnabled()
+        fireEvent.click(stop)
+        expect(runtime.cancelRun).toHaveBeenCalledOnce()
+    })
+
+    it.each([
+        { flavor: 'opencode', active: false, controlledByUser: false },
+        { flavor: 'opencode', active: true, controlledByUser: true },
+        { flavor: 'claude', active: true, controlledByUser: false }
+    ])('ignores a retained steering flag for $flavor with active=$active and local=$controlledByUser', ({ flavor, ...props }) => {
+        renderComposer(flavor, {
+            ...props,
+            allowSendWhenInactive: true,
+            agentState: { steeringActive: true }
+        })
+
+        expect(screen.getByRole('button', { name: 'Abort' })).toBeDisabled()
+    })
+
     it('disables Stop and Escape for an offline OpenCode session with a retained question', () => {
         localStorage.setItem('hapi.fue.v1.rich-composer-mentions', '1')
         renderComposer('opencode', {

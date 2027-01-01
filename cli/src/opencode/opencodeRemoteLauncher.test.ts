@@ -5541,7 +5541,7 @@ describe('selectAbortStatusMessage', () => {
                     : Promise.resolve(null)
             })
 
-        const { session, rpcHandlers, emitMessagesConsumedCalls, thinkingChangeCalls } = createSessionStub(
+        const { session, rpcHandlers, emitMessagesConsumedCalls, thinkingChangeCalls, steeringActiveCalls } = createSessionStub(
             [{ message: 'deferred prompt', mode: createMode(), localId: 'local-hist-1' }],
             { keepOpen: true }
         )
@@ -5553,6 +5553,8 @@ describe('selectAbortStatusMessage', () => {
             expect(emitMessagesConsumedCalls).toEqual([])
             // A thinking edge clears the hub's blocker even without an ACK.
             expect(thinkingChangeCalls).not.toContain(true)
+            // The composer can still Stop this prompt while history is pending.
+            expect(steeringActiveCalls.at(-1)).toBe(true)
             expect(session.queue.cancelByLocalId('local-hist-1')).toBe('in-flight')
 
             const abortHandler = rpcHandlers.get(RPC_METHODS.Abort) as (() => Promise<void>) | undefined
@@ -5560,6 +5562,7 @@ describe('selectAbortStatusMessage', () => {
             await abortHandler!()
             expect(emitMessagesConsumedCalls).toEqual([])
             expect(thinkingChangeCalls).not.toContain(true)
+            expect(steeringActiveCalls.at(-1)).toBe(false)
 
             countGate.release!(null)
             await vi.waitFor(() => expect(harness.promptCount).toBe(1))

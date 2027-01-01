@@ -1100,7 +1100,12 @@ export function HappyComposer(props: {
 
     const canAbortRun = threadIsRunning || (
         active && agentFlavor === 'opencode'
-        && Object.values(agentState?.requests ?? {}).some(request => isAskUserQuestionToolName(request.tool))
+        && (
+            // OpenCode advertises the turn before reading native history. A due
+            // prompt can be stopped here even before dispatch starts thinking.
+            (!controlledByUser && agentState?.steeringActive === true)
+            || Object.values(agentState?.requests ?? {}).some(request => isAskUserQuestionToolName(request.tool))
+        )
     )
     const abortDisabled = controlsDisabled || isAborting || !canAbortRun
     const switchDisabled = controlsDisabled || isSwitching || !controlledByUser
