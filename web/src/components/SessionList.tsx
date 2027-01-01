@@ -3871,16 +3871,15 @@ export function SessionList(props: {
     // render an action-only header so copy-path / new-session-in-directory
     // stay available (no rows to group, but the project itself is live).
 
-    // Based on the same machineFilteredSessions set as `groups` so the machine
-    // filter stays consistent.
-
-    const allDirectoryGroups = useMemo(
-        () => groupSessionsByDirectory(
-            topLevelSessions.filter((session) => !session.globalPinned),
-            listView
-        ),
-        [topLevelSessions, listView]
-    )
+    const allDirectoryGroups = useMemo(() => {
+        const rows = sessionGroupLayout.topLevel.filter(session => !session.globalPinned)
+        // A member shown independently in Blocked can be its project's only
+        // search match. Standalone blockers are already in topLevel.
+        for (const session of blockedSectionSessions) {
+            if (sessionGroupLayout.leaderIdByMember.has(session.id)) rows.push(session)
+        }
+        return groupSessionsByDirectory(rows, listView)
+    }, [sessionGroupLayout, blockedSectionSessions, listView])
     // Unfiltered project membership for group-wide actions (archive all).
     const projectSessionsByKey = useMemo(
         () => new Map(groupSessionsByDirectory(props.sessions).map((group) => [group.key, group.sessions])),

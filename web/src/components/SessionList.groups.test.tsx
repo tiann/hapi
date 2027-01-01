@@ -62,7 +62,11 @@ function groupSessions(memberOverrides: Partial<SessionSummary> = {}): SessionSu
     ]
 }
 
-function renderList(sessions: SessionSummary[], selectedSessionId: string | null = null) {
+function renderList(
+    sessions: SessionSummary[],
+    selectedSessionId: string | null = null,
+    onNewSessionInDirectory?: (args: { machineId: string | null; directory: string }) => void
+) {
     return render(
         <QueryClientProvider
             client={new QueryClient({
@@ -79,6 +83,7 @@ function renderList(sessions: SessionSummary[], selectedSessionId: string | null
                         selectedSessionId={selectedSessionId}
                         onSelect={vi.fn()}
                         onNewSession={vi.fn()}
+                        onNewSessionInDirectory={onNewSessionInDirectory}
                         onRefresh={vi.fn()}
                         isLoading={false}
                         renderHeader={false}
@@ -138,18 +143,24 @@ describe('SessionList session groups', () => {
 
         expect(within(screen.getByTestId('blocked-section')).getByRole('button', { name: /Fix login/ })).toBeInTheDocument()
         expect(screen.queryByRole('button', { name: /Release leader/ })).not.toBeInTheDocument()
+        expect(screen.queryByTitle(PROJECT_PATH)).not.toBeInTheDocument()
     })
 
     it('restores a filtered leader only while a matching member still nests under it', () => {
         const [leader, blocked, other] = groupSessions({
             lastNotify: { status: 'blocked', note: 'Needs a decision', at: Date.now() },
         })
-        renderList([leader, blocked, { ...other, metadata: { ...other.metadata!, name: 'Fix docs' } }])
+        const onNewSessionInDirectory = vi.fn()
+        const docs = { ...other, metadata: { ...other.metadata!, name: 'Fix docs' } }
+        renderList([leader, blocked, docs], null, onNewSessionInDirectory)
         fireEvent.click(screen.getByRole('button', { name: /^Search sessions/ }))
         const search = screen.getByPlaceholderText(/^Search title/)
         fireEvent.change(search, { target: { value: 'login' } })
         expect(screen.getAllByRole('button', { name: /Fix login/ })).toHaveLength(1)
         expect(screen.queryByRole('button', { name: /Release leader/ })).not.toBeInTheDocument()
+        expect(screen.getByRole('button', { name: `Copy: ${PROJECT_PATH}` })).toBeInTheDocument()
+        fireEvent.click(screen.getByRole('button', { name: 'New session in this directory' }))
+        expect(onNewSessionInDirectory).toHaveBeenCalledWith({ directory: PROJECT_PATH, machineId: null })
 
         fireEvent.change(search, { target: { value: 'Fix' } })
         expect(screen.getByRole('button', { name: /Release leader/ })).toBeInTheDocument()
