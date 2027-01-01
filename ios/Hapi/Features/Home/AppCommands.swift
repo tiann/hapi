@@ -18,7 +18,7 @@ struct ChatCommandActions {
     var openTerminal: (() -> Void)?
     var rename: () -> Void
     var export: (() -> Void)?
-    /// Nil unless the agent is mid-turn.
+    /// Available during a running turn or while OpenCode prepares a prompt.
     var stop: (() -> Void)?
 }
 

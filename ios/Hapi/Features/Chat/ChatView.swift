@@ -678,7 +678,7 @@ private struct ChatCommandsModifier: ViewModifier {
             openTerminal: model.canOpenTerminal ? onOpenTerminal : nil,
             rename: onRename,
             export: model.isExporting ? nil : { model.exportConversation() },
-            stop: model.interactor.composer.canSteer ? { model.interactor.abortSession() } : nil
+            stop: model.interactor.composer.canStop ? { model.interactor.abortSession() } : nil
         ))
     }
 }
