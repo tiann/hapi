@@ -127,3 +127,43 @@ describe('SessionCache answered request inputs', () => {
         store.close()
     })
 })
+
+describe('legacy Antigravity approval history', () => {
+    for (const flavor of ['agy', 'codex']) {
+        it(`loads ${flavor} without rewriting stored approvals`, () => {
+            const store = new Store(':memory:')
+            try {
+                const metadata = { path: '/tmp', host: 'h', flavor, ...(flavor === 'agy' ? { agyProtocol: 'acp' } : {}) }
+                const approval = { tool: 'Write', arguments: { content: 'large input' }, status: 'approved' as const, createdAt: 1, completedAt: 1 }
+                const automatic = Object.fromEntries(Array.from({ length: 201 }, (_, i) => [
+                    `call-${i}`, { ...approval, createdAt: 201 - i, completedAt: 201 - i }
+                ]))
+                const state = {
+                    requests: { pending: { tool: 'Write', arguments: { content: 'pending' }, createdAt: 2 } },
+                    completedRequests: {
+                        ...automatic,
+                        manual: { ...approval, completedAt: 2 },
+                        question: { ...approval, answers: { choice: ['A'] } }
+                    }
+                }
+                const stored = store.sessions.getOrCreateSession('legacy', metadata, state, 'default')
+                const cache = new SessionCache(store, { emit: () => {} } as unknown as EventPublisher)
+                const loaded = cache.refreshSession(stored.id)?.agentState
+                expect(loaded?.requests).toEqual(state.requests)
+                const history = loaded?.completedRequests
+                if (flavor === 'agy') {
+                    expect(Object.keys(history ?? {})).toHaveLength(202)
+                    expect(history?.['call-200']).toBeUndefined()
+                    expect(history?.['call-0']?.arguments).toBeNull()
+                    expect(history?.manual).toEqual(state.completedRequests.manual)
+                    expect(history?.question).toEqual(state.completedRequests.question)
+                } else {
+                    expect(history).toEqual(state.completedRequests)
+                }
+                expect(store.sessions.getSession(stored.id)?.agentState).toEqual(state)
+            } finally {
+                store.close()
+            }
+        })
+    }
+})
