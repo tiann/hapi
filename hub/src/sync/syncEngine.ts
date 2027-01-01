@@ -7,7 +7,7 @@
  * - No E2E encryption; data is stored as JSON in SQLite
  */
 
-import { BLOCKED_NOTIFY_STALE_MS, getArchivedFork, getFlavorLabel, getForkChild, getForkPreviewCut, getForkWhileRunning, getLaunchablePermissionModesForFlavor, getNativeChatStore, getNativeIdDedupPolicy, getNativeIdRecoverySource, getNativeSessionId, getNativeSessionIdField, getRewindHistoryRestore, getRewindProtocol, getRewindStopPreparation, NativeIdRecovery, type NativeIdRecoverySource, notifyBlockerKey, isBlockedNotifyStatus, type SessionReadStateRequest, isKnownFlavor, isPermissionModeAllowedForFlavor, isSameNativeIdDedupIdentity, matchesClaudeSessionId, resolveNativeIdDedupIdentity, isLiveLifecycleState, isSteeringSupportedForSession, hasActiveSteeringTurn, MACHINE_CAPABILITIES, type LocalResumeTarget, type NativeSessionIdField, type ResumableSession, type SessionEndReason } from '@hapi/protocol'
+import { BLOCKED_NOTIFY_STALE_MS, confirmsSteerAtTurnEnd, getArchivedFork, getFlavorLabel, getForkChild, getForkPreviewCut, getForkWhileRunning, getLaunchablePermissionModesForFlavor, getNativeChatStore, getNativeIdDedupPolicy, getNativeIdRecoverySource, getNativeSessionId, getNativeSessionIdField, getRewindHistoryRestore, getRewindProtocol, getRewindStopPreparation, getUnsupportedSteeringSessionHint, NativeIdRecovery, type NativeIdRecoverySource, notifyBlockerKey, isBlockedNotifyStatus, type SessionReadStateRequest, isKnownFlavor, isPermissionModeAllowedForFlavor, isSameNativeIdDedupIdentity, matchesClaudeSessionId, ownsSingleWorkerSteerDelivery, resolveNativeIdDedupIdentity, requiresAutomaticSteerForFollowUp, isLiveLifecycleState, isSteeringSupportedForSession, hasActiveSteeringTurn, steersExplicitRequestToRuntime, MACHINE_CAPABILITIES, type LocalResumeTarget, type NativeSessionIdField, type ResumableSession, type SessionEndReason } from '@hapi/protocol'
 import {
     cliBinaryUpdatedOnDisk,
     isMachineCapabilitySkewed,
@@ -363,11 +363,6 @@ function sessionWork(session: Session): { blocked: boolean; background: boolean 
         blocked: Object.keys(session.agentState?.requests ?? {}).length > 0 || session.derivedToolWork === true,
         background: (session.backgroundTasks?.length ?? 0) > 0
     }
-}
-
-/** One CLI worker confirms these steers. Codex and Cursor keep a separate delivery owner. */
-function ownsSingleWorkerSteerDelivery(flavor: string | null | undefined): boolean {
-    return flavor === 'opencode' || flavor === 'claude' || flavor === 'grok'
 }
 
 export class SyncEngine {
@@ -3327,8 +3322,9 @@ export class SyncEngine {
         payload: { text: string; localId?: string | null; attachments?: unknown[]; scheduledAt?: number | null; deliveryMode?: MessageDeliveryMode | 'default' }
     ): Promise<boolean> {
         const session = this.sessionCache.getSession(sessionId)
-        // Pi keeps its direct steer for an explicit request (attachments included).
-        if (payload.deliveryMode === 'steer' && session?.metadata?.flavor === 'pi') return false
+        // A flavor that takes an explicit steer straight to the runtime (attachments
+        // included) must not also have that request queued as a follow-up steer.
+        if (payload.deliveryMode === 'steer' && steersExplicitRequestToRuntime(session?.metadata?.flavor)) return false
         if (!payload.localId || payload.scheduledAt != null || payload.attachments?.length) return false
         // Slash commands run between turns.
         if (payload.text.trimStart().startsWith('/')) return false
@@ -3347,7 +3343,8 @@ export class SyncEngine {
      */
     private canSteerFollowUp(sessionId: string): boolean {
         const session = this.sessionCache.getSession(sessionId)
-        if (session?.metadata?.flavor === 'claude' && session.metadata.capabilities?.automaticSteer !== true) return false
+        if (session && requiresAutomaticSteerForFollowUp(session.metadata?.flavor)
+            && session.metadata?.capabilities?.automaticSteer !== true) return false
         return Boolean(session?.active && session.thinking && hasActiveSteeringTurn(session))
             && Object.keys(session?.agentState?.requests ?? {}).length === 0
     }
@@ -3410,8 +3407,8 @@ export class SyncEngine {
 
     /**
      * Ask the CLI to deliver one waiting-queue message into the active turn
-     * (native steer). Supported for Claude, Pi, Codex, OpenCode, Antigravity,
-     * and Cursor ACP sessions; the CLI's handler is registered per flavor. Legacy
+     * (native steer). Supported for every flavor whose steering declaration
+     * admits the session; the CLI's handler is registered per flavor. Legacy
      * stream-json Cursor sessions and other flavors are rejected by the
      * capability gate.
      */
@@ -3426,11 +3423,8 @@ export class SyncEngine {
             return { status: 'failed', error: 'Session not found', localId: null }
         }
         if (!isSteeringSupportedForSession(session.metadata)) {
-            // An agy session gets its ACP marker only once its CLI has picked
-            // the transport, a few seconds after spawn.
-            const error = session.metadata?.flavor === 'agy'
-                ? 'Antigravity is not running on agy acp (yet); Steer is not available'
-                : 'Steering is only supported for Claude, Pi, Codex, OpenCode, Antigravity, and Cursor ACP sessions'
+            const error = getUnsupportedSteeringSessionHint(session.metadata?.flavor)
+                ?? `Steering is not available for this ${getFlavorLabel(session.metadata?.flavor)} session`
             return { status: 'failed', error, localId: null }
         }
         if (session.agentState?.controlledByUser === true && !session.metadata?.capabilities?.concurrentClients) {
@@ -3474,10 +3468,10 @@ export class SyncEngine {
             if (settled.status === 'invoked') return { status: 'invoked', message: settled.message }
             if (result.steered) {
                 // The CLI answered after writing the steer request: the earliest
-                // hub-observable send moment. agy never echoes steers, so its
-                // confirmation only arrives at turn end; remembering the send
-                // moment stamps `invoked_at` above the reply it caused.
-                if (session.metadata?.flavor === 'agy') {
+                // hub-observable send moment. A runtime that confirms steers only
+                // at turn end never echoes them, so remembering the send moment
+                // stamps `invoked_at` above the reply it caused.
+                if (confirmsSteerAtTurnEnd(session.metadata?.flavor)) {
                     rememberSteerSentAt(sessionId, localId)
                 }
                 return { status: 'steered', localId }
@@ -3948,27 +3942,43 @@ export class SyncEngine {
                         ? { warning: 'Launch outcome is uncertain. Inspect this child before starting another branch.' } : {}) }
             }
             this.assertConversationHistoryIdle(source, false, false)
-            if (!['claude', 'codex', 'pi'].includes(source.metadata?.flavor ?? 'claude')) {
+            if (!['claude', 'codex', 'cursor', 'pi'].includes(source.metadata?.flavor ?? 'claude')) {
                 throw new Error("This session's agent cannot be a portable branch source")
             }
             const machineId = source.metadata?.machineId
-            const directory = source.metadata?.path
+            // Cursor-native worktrees keep metadata.path at the base checkout;
+            // other sessions may sit in a worktree subdirectory.
+            const sourceDirectory = (metadata: typeof source.metadata) => {
+                const worktree = metadata?.flavor === 'cursor' ? metadata.worktree : undefined
+                if (worktree?.cursorNative) return worktree.worktreePath
+                // Older CLIs wrote the same record for a worktree inherited from the terminal.
+                if (worktree && worktree.basePath === metadata?.path) {
+                    throw new Error('This Cursor session was started by an older HAPI and does not say which checkout it runs in. Start a new session there instead.')
+                }
+                return metadata?.path
+            }
+            const directory = sourceDirectory(source.metadata)
             const machine = machineId ? this.getMachineByNamespace(machineId, namespace) : undefined
             if (!machineId || !directory || !machine?.active) throw new Error('Source machine must be online')
             if (request.model) {
-                const catalog = request.agent === 'claude'
-                    ? await this.listClaudeModelsForMachine(machineId)
-                    : await this.listCodexModelsForMachine(machineId)
-                const models = 'availableModels' in catalog
-                    ? catalog.availableModels?.map(model => model.value)
-                    : 'models' in catalog ? catalog.models?.map(model => model.id) : []
-                if (!catalog.success || !models?.includes(request.model)) throw new Error('Selected model is not available on the source machine')
+                let models: string[] | undefined
+                if (request.agent === 'claude') {
+                    const catalog = await this.listClaudeModelsForMachine(machineId)
+                    if (catalog.success) models = catalog.availableModels?.map(model => model.value)
+                } else if (request.agent === 'cursor') {
+                    const catalog = await this.listCursorModelsForMachine(machineId)
+                    if (catalog.success) models = catalog.availableModels?.map(model => model.modelId)
+                } else {
+                    const catalog = await this.listCodexModelsForMachine(machineId)
+                    if (catalog.success) models = catalog.models?.map(model => model.id)
+                }
+                if (!models?.includes(request.model)) throw new Error('Selected model is not available on the source machine')
             }
             // Catalog discovery is asynchronous; reject if a new turn began meanwhile.
             const latestSource = this.getSessionByNamespace(sessionId, namespace)
             if (!latestSource) throw new Error('Source session no longer exists')
             this.assertConversationHistoryIdle(latestSource, false, false)
-            if (latestSource.metadata?.machineId !== machineId || latestSource.metadata?.path !== directory) {
+            if (latestSource.metadata?.machineId !== machineId || sourceDirectory(latestSource.metadata) !== directory) {
                 throw new Error('Source location changed; reopen the branch dialog')
             }
             // Freeze the invoked prefix before any asynchronous spawn work. Pending
@@ -4003,12 +4013,14 @@ export class SyncEngine {
                     machineId, directory, request.agent, request.model,
                     undefined, undefined, request.workspace === 'worktree' ? 'worktree' : 'simple',
                     request.worktreeName, undefined, undefined, undefined, undefined,
-                    undefined, undefined, undefined, 'remote', undefined, childId
+                    undefined, undefined, undefined, 'remote', undefined, childId, undefined,
+                    // The source workspace must still exist; never recreate a removed one empty.
+                    false
                 )
                 if (spawn.type !== 'success') {
                     if (spawn.childStarted === false) {
                         await this.deleteSession(childId)
-                        return { type: 'error', message: spawn.message }
+                        return { type: 'error', message: spawn.code === 'directory_creation_required' ? `Source workspace no longer exists: ${directory}` : spawn.message }
                     }
                     throw new Error(spawn.message)
                 }
