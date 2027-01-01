@@ -89,6 +89,7 @@ export function ModelSelectControl(props: {
             </Popover.Trigger>
             <Popover.Portal>
                 <Popover.Content
+                    data-model-scroll=""
                     aria-label={label}
                     align="start"
                     sideOffset={4}

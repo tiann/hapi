@@ -1195,12 +1195,13 @@ export function HappyComposer(props: {
     // Prefer provider-qualified match (metadata.piSelectedModel) when available —
     // two providers may share a modelId, and a modelId-only match would pick the
     // wrong one, sending the wrong provider on the next model/effort change.
-    const selectedPiModel = useMemo(
-        () => piSelectedModel
-            ? piModels?.find((m) => m.provider === piSelectedModel.provider && m.modelId === piSelectedModel.modelId)
-            : piModels?.find((m) => m.modelId === model),
-        [piModels, piSelectedModel, model]
-    )
+    const selectedPiModel = useMemo(() => {
+        if (piSelectedModel) {
+            return piModels?.find(m => m.provider === piSelectedModel.provider && m.modelId === piSelectedModel.modelId)
+        }
+        const matches = piModels?.filter(m => m.modelId === model)
+        return matches?.length === 1 ? matches[0] : undefined
+    }, [piModels, piSelectedModel, model])
 
     // Pi: reset effort to highest supported level when model changes and current level is unsupported
     useEffect(() => {
@@ -2058,13 +2059,10 @@ export function HappyComposer(props: {
     const modelValueLabel = useMemo(() => {
         if (isNarrowViewport) return undefined
         if (!onModelChange || !supportsModelChange(agentFlavor)) return undefined
-        // Pi models come from the dynamic piModels catalog; show the
-        // provider-qualified selection name. No button until the catalog
-        // resolves: a bare session model id has no provider and the sheet
-        // would have no Model section to open anyway.
+        // Keep the picker reachable for ambiguous IDs without guessing a provider.
         if (agentFlavor === 'pi') {
-            if (!selectedPiModel) return undefined
-            return selectedPiModel.name ?? selectedPiModel.modelId
+            if (selectedPiModel) return selectedPiModel.name ?? selectedPiModel.modelId
+            return model && piModels?.some(m => m.modelId === model) ? model : undefined
         }
         if (modelOptions.length === 0) return undefined
         const rawKey = selectedModelBase !== undefined ? selectedModelBase : model
@@ -2073,7 +2071,7 @@ export function HappyComposer(props: {
             : (!rawKey || rawKey === 'auto' || rawKey === 'default' ? null : rawKey)
         const option = modelOptions.find((candidate) => candidate.value === normalizedKey)
         return option?.label ?? rawKey ?? undefined
-    }, [isNarrowViewport, onModelChange, agentFlavor, selectedPiModel, model, modelOptions, selectedModelBase])
+    }, [isNarrowViewport, onModelChange, agentFlavor, selectedPiModel, piModels, model, modelOptions, selectedModelBase])
     const effortValueLabel = useMemo(() => {
         if (isNarrowViewport) return undefined
         if (showModelReasoningEffortSettings) {

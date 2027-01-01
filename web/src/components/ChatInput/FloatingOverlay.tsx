@@ -53,8 +53,6 @@ export const FloatingOverlay = memo(function FloatingOverlay(props: FloatingOver
 
     const maxHeight = fitAbove ? height : limit
     const transform = fitAbove && offsetY ? `translateY(${offsetY}px)` : undefined
-    // If even the full viewport is too short, let the search field scroll with the rows.
-    const compact = fitAbove && maxHeight < MIN_SEARCH_HEIGHT
 
     return (
         <div
@@ -62,7 +60,7 @@ export const FloatingOverlay = memo(function FloatingOverlay(props: FloatingOver
             className="overflow-hidden rounded-xl border border-[var(--app-divider)] bg-[var(--app-bg)] shadow-lg"
             style={{ maxHeight, transform }}
         >
-            <div className={compact ? 'overflow-y-auto [&_.sticky]:static' : 'overflow-y-auto'} style={{ maxHeight }}>
+            <div data-model-scroll={fitAbove ? '' : undefined} className="overflow-y-auto" style={{ maxHeight }}>
                 {children}
             </div>
         </div>

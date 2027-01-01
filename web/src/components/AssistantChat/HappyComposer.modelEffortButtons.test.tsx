@@ -437,7 +437,7 @@ describe('HappyComposer generic model/effort value buttons', () => {
         viewport.height = 96
         act(() => { viewport.dispatchEvent(new Event('resize')) })
         expect(results.style.maxHeight).toBe('80px')
-        expect(results).toHaveClass('[&_.sticky]:static')
+        expect(input.parentElement).not.toHaveClass('sticky')
         bounds.mockReturnValue(new DOMRect(0, 280, 640, 320))
         viewport.height = 700
         viewport.offsetTop = 0
@@ -551,6 +551,39 @@ describe('HappyComposer generic model/effort value buttons', () => {
         fireEvent.click(gear)
         expect(screen.getByText('Model')).toBeTruthy()
         expect(screen.getByText('Gemini 2.5 Pro')).toBeTruthy()
+    })
+
+    it('leaves a bare Pi ID unselected when several providers offer it', () => {
+        const onModelChange = vi.fn()
+        const onEffortChange = vi.fn()
+        renderComposer('pi', {
+            model: 'shared',
+            piSelectedModel: null,
+            piModels: [
+                { provider: 'first', modelId: 'shared', name: 'Fast', reasoning: false },
+                { provider: 'second', modelId: 'shared', name: 'Fast', reasoning: true },
+            ],
+            onModelChange,
+            onEffortChange,
+        })
+        fireEvent.click(screen.getByRole('button', { name: 'shared' }))
+        expect(screen.getByRole('button', { name: 'Fast (First)', pressed: false })).toBeInTheDocument()
+        fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'second/' } })
+        fireEvent.click(screen.getByRole('button', { name: 'Fast (Second)', pressed: false }))
+        expect(onModelChange).toHaveBeenCalledExactlyOnceWith({ provider: 'second', modelId: 'shared' })
+        expect(onEffortChange).not.toHaveBeenCalled()
+    })
+
+    it('can identify an unambiguous bare Pi ID', () => {
+        renderComposer('pi', {
+            model: 'unique',
+            piModels: [
+                { provider: 'first', modelId: 'unique', name: 'Fast', reasoning: true },
+                { provider: 'second', modelId: 'other', name: 'Other', reasoning: true },
+            ],
+        })
+        fireEvent.click(screen.getByRole('button', { name: 'Settings' }))
+        expect(screen.getByRole('button', { name: 'Fast (First)', pressed: true })).toBeInTheDocument()
     })
 
     it('highlights only the matching provider row when model IDs collide across providers', () => {

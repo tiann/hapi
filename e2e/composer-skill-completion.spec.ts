@@ -1,5 +1,28 @@
 import { expect, test } from '@playwright/test'
 
+test.describe('New Session model dropdown on touch screens', () => {
+    test.use({ hasTouch: true, viewport: { width: 390, height: 420 } })
+
+    test('can scroll past search and tap a filtered result with 40px available', async ({ page }) => {
+        await page.goto('/e2e-fixtures/composer-skill-completion-fixture.html?new-session')
+        const trigger = page.getByRole('combobox')
+        await trigger.tap()
+        const menu = page.getByRole('dialog')
+        const input = menu.getByRole('searchbox')
+        const header = input.locator('..')
+        await expect(header).toHaveCSS('position', 'sticky')
+        await input.fill('sample-2')
+        // Simulate the available height Radix reports after the software keyboard opens.
+        await page.addStyleTag({ content: '[role="dialog"] { --radix-popover-content-available-height: 40px !important }' })
+        await expect.poll(() => menu.evaluate(el => el.offsetHeight)).toBe(40)
+        await expect(header).toHaveCSS('position', 'static')
+        await menu.evaluate(el => { el.scrollTop = el.scrollHeight })
+        await menu.getByRole('button', { name: 'Sample 23', exact: true }).tap()
+        await expect(trigger).toHaveText('Sample 23')
+        await expect(menu).toBeHidden()
+    })
+})
+
 test('Shift+Tab reveals the focused composer model under the sticky search field', async ({ page }) => {
     await page.setViewportSize({ width: 540, height: 720 })
     await page.addInitScript(() => localStorage.setItem('hapi.fue.v1.rich-composer-mentions', '1'))
