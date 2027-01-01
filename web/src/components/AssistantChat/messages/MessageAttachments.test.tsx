@@ -65,10 +65,11 @@ it('continues at the same position with a new URL after the first one expired', 
     expect(video.currentTime).toBe(33)
 })
 
-it('says that the file is unavailable when it disappears while the player is open', async () => {
+it('offers a retry when the file becomes unavailable while the player is open', async () => {
     const api = { getSessionMediaUrl: vi.fn()
         .mockResolvedValueOnce({ success: true, url: '/api/media/token', size: 10 })
-        .mockResolvedValue({ success: false, error: 'File not found' }) }
+        .mockResolvedValueOnce({ success: false, error: 'Session is offline' })
+        .mockResolvedValue({ success: true, url: '/api/media/token', size: 10 }) }
     const { container } = render(
         <QueryClientProvider client={new QueryClient()}>
             <I18nProvider>
@@ -77,7 +78,14 @@ it('says that the file is unavailable when it disappears while the player is ope
         </QueryClientProvider>
     )
     await waitFor(() => expect(container.querySelector('video')).not.toBeNull())
+    container.querySelector('video')!.currentTime = 12
     fireEvent.error(container.querySelector('video')!)
     await screen.findByText('This file is no longer available.')
     expect(screen.queryByRole('link')).toBeNull()
+
+    fireEvent.click(screen.getByRole('button'))
+    await waitFor(() => expect(container.querySelector('video')).not.toBeNull())
+    const video = container.querySelector('video')!
+    fireEvent.loadedMetadata(video)
+    expect(video.currentTime).toBe(12)
 })
