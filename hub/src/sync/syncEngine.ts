@@ -7,7 +7,7 @@
  * - No E2E encryption; data is stored as JSON in SQLite
  */
 
-import { BLOCKED_NOTIFY_STALE_MS, getArchivedFork, getFlavorLabel, getForkChild, getForkPreviewCut, getForkWhileRunning, getLaunchablePermissionModesForFlavor, getNativeChatStore, getNativeIdDedupPolicy, getNativeIdRecoverySource, getNativeSessionId, getNativeSessionIdField, getRewindHistoryRestore, getRewindProtocol, getRewindStopPreparation, NativeIdRecovery, type NativeIdRecoverySource, notifyBlockerKey, isBlockedNotifyStatus, type SessionReadStateRequest, isKnownFlavor, isPermissionModeAllowedForFlavor, isSameNativeIdDedupIdentity, matchesClaudeSessionId, resolveNativeIdDedupIdentity, isLiveLifecycleState, isSteeringSupportedForSession, hasActiveSteeringTurn, MACHINE_CAPABILITIES, type LocalResumeTarget, type NativeSessionIdField, type ResumableSession, type SessionEndReason } from '@hapi/protocol'
+import { BLOCKED_NOTIFY_STALE_MS, confirmsSteerAtTurnEnd, getArchivedFork, getFlavorLabel, getForkChild, getForkPreviewCut, getForkWhileRunning, getLaunchablePermissionModesForFlavor, getNativeChatStore, getNativeIdDedupPolicy, getNativeIdRecoverySource, getNativeSessionId, getNativeSessionIdField, getRewindHistoryRestore, getRewindProtocol, getRewindStopPreparation, getUnsupportedSteeringSessionHint, NativeIdRecovery, type NativeIdRecoverySource, notifyBlockerKey, isBlockedNotifyStatus, type SessionReadStateRequest, isKnownFlavor, isPermissionModeAllowedForFlavor, isSameNativeIdDedupIdentity, matchesClaudeSessionId, ownsSingleWorkerSteerDelivery, resolveNativeIdDedupIdentity, requiresAutomaticSteerForFollowUp, isLiveLifecycleState, isSteeringSupportedForSession, hasActiveSteeringTurn, steersExplicitRequestToRuntime, MACHINE_CAPABILITIES, type LocalResumeTarget, type NativeSessionIdField, type ResumableSession, type SessionEndReason } from '@hapi/protocol'
 import {
     cliBinaryUpdatedOnDisk,
     isMachineCapabilitySkewed,
@@ -363,11 +363,6 @@ function sessionWork(session: Session): { blocked: boolean; background: boolean 
         blocked: Object.keys(session.agentState?.requests ?? {}).length > 0 || session.derivedToolWork === true,
         background: (session.backgroundTasks?.length ?? 0) > 0
     }
-}
-
-/** One CLI worker confirms these steers. Codex and Cursor keep a separate delivery owner. */
-function ownsSingleWorkerSteerDelivery(flavor: string | null | undefined): boolean {
-    return flavor === 'opencode' || flavor === 'claude' || flavor === 'grok'
 }
 
 export class SyncEngine {
@@ -3327,8 +3322,9 @@ export class SyncEngine {
         payload: { text: string; localId?: string | null; attachments?: unknown[]; scheduledAt?: number | null; deliveryMode?: MessageDeliveryMode | 'default' }
     ): Promise<boolean> {
         const session = this.sessionCache.getSession(sessionId)
-        // Pi keeps its direct steer for an explicit request (attachments included).
-        if (payload.deliveryMode === 'steer' && session?.metadata?.flavor === 'pi') return false
+        // A flavor that takes an explicit steer straight to the runtime (attachments
+        // included) must not also have that request queued as a follow-up steer.
+        if (payload.deliveryMode === 'steer' && steersExplicitRequestToRuntime(session?.metadata?.flavor)) return false
         if (!payload.localId || payload.scheduledAt != null || payload.attachments?.length) return false
         // Slash commands run between turns.
         if (payload.text.trimStart().startsWith('/')) return false
@@ -3347,7 +3343,8 @@ export class SyncEngine {
      */
     private canSteerFollowUp(sessionId: string): boolean {
         const session = this.sessionCache.getSession(sessionId)
-        if (session?.metadata?.flavor === 'claude' && session.metadata.capabilities?.automaticSteer !== true) return false
+        if (session && requiresAutomaticSteerForFollowUp(session.metadata?.flavor)
+            && session.metadata?.capabilities?.automaticSteer !== true) return false
         return Boolean(session?.active && session.thinking && hasActiveSteeringTurn(session))
             && Object.keys(session?.agentState?.requests ?? {}).length === 0
     }
@@ -3410,8 +3407,8 @@ export class SyncEngine {
 
     /**
      * Ask the CLI to deliver one waiting-queue message into the active turn
-     * (native steer). Supported for Claude, Pi, Codex, OpenCode, Antigravity,
-     * and Cursor ACP sessions; the CLI's handler is registered per flavor. Legacy
+     * (native steer). Supported for every flavor whose steering declaration
+     * admits the session; the CLI's handler is registered per flavor. Legacy
      * stream-json Cursor sessions and other flavors are rejected by the
      * capability gate.
      */
@@ -3426,11 +3423,8 @@ export class SyncEngine {
             return { status: 'failed', error: 'Session not found', localId: null }
         }
         if (!isSteeringSupportedForSession(session.metadata)) {
-            // An agy session gets its ACP marker only once its CLI has picked
-            // the transport, a few seconds after spawn.
-            const error = session.metadata?.flavor === 'agy'
-                ? 'Antigravity is not running on agy acp (yet); Steer is not available'
-                : 'Steering is only supported for Claude, Pi, Codex, OpenCode, Antigravity, and Cursor ACP sessions'
+            const error = getUnsupportedSteeringSessionHint(session.metadata?.flavor)
+                ?? `Steering is not available for this ${getFlavorLabel(session.metadata?.flavor)} session`
             return { status: 'failed', error, localId: null }
         }
         if (session.agentState?.controlledByUser === true && !session.metadata?.capabilities?.concurrentClients) {
@@ -3474,10 +3468,10 @@ export class SyncEngine {
             if (settled.status === 'invoked') return { status: 'invoked', message: settled.message }
             if (result.steered) {
                 // The CLI answered after writing the steer request: the earliest
-                // hub-observable send moment. agy never echoes steers, so its
-                // confirmation only arrives at turn end; remembering the send
-                // moment stamps `invoked_at` above the reply it caused.
-                if (session.metadata?.flavor === 'agy') {
+                // hub-observable send moment. A runtime that confirms steers only
+                // at turn end never echoes them, so remembering the send moment
+                // stamps `invoked_at` above the reply it caused.
+                if (confirmsSteerAtTurnEnd(session.metadata?.flavor)) {
                     rememberSteerSentAt(sessionId, localId)
                 }
                 return { status: 'steered', localId }
