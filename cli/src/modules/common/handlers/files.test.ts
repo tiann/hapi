@@ -107,10 +107,12 @@ describe('file RPC handlers', () => {
             expect((await read('shown-a', besideUpload)).success).toBe(true)
 
             // Another render of the same size, in place and with the same modification time.
+            const time = new Date(1_700_000_000_000)
+            await utimes(file, time, time)
+            await registerStreamedMedia({ sessionId: 'shown-a', path: file })
             const { version } = await read('shown-a')
-            const { atime, mtime } = await stat(file)
             await writeFile(file, 'new', { flag: 'r+' })
-            await utimes(file, atime, mtime)
+            await utimes(file, time, time)
             expect((await read('shown-a')).success).toBe(false)
             await registerStreamedMedia({ sessionId: 'shown-a', path: file })
             expect((await read('shown-a')).version).not.toBe(version)

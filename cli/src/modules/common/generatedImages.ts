@@ -54,12 +54,16 @@ export async function readFileRange(
         }
         const bytes = Buffer.alloc(Math.min(length, FILE_RANGE_MAX_BYTES, Math.max(0, info.size - offset)))
         const { bytesRead } = await handle.read(bytes, 0, bytes.length, offset)
+        const version = getFileVersion(info)
+        if (getFileVersion(await handle.stat()) !== version) {
+            throw new BoundedFileReadError('file-changed', 'File changed while reading', info.size)
+        }
         return {
             success: true,
             content: bytes.toString('base64', 0, bytesRead),
             size: info.size,
             modified: info.mtime.getTime(),
-            version: getFileVersion(info),
+            version,
         }
     } finally {
         await handle.close()
