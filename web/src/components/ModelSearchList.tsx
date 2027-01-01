@@ -1,4 +1,4 @@
-import { Fragment, useState } from 'react'
+import { Fragment, useRef, useState } from 'react'
 import { useTranslation } from '@/lib/use-translation'
 
 type ModelOption = { value: string | null; label: string; group?: string; variantIds?: string[] }
@@ -16,6 +16,7 @@ export function ModelSearchList<T extends ModelOption>(props: {
 }) {
     const { t } = useTranslation()
     const [query, setQuery] = useState('')
+    const searchHeader = useRef<HTMLDivElement>(null)
     const term = query.trim().toLowerCase()
     const matches = term ? props.options.filter(option =>
         option.label.toLowerCase().includes(term)
@@ -26,7 +27,7 @@ export function ModelSearchList<T extends ModelOption>(props: {
     return (
         <>
             {props.options.length > 1 || query ? (
-                <div className="sticky top-0 z-10 bg-[var(--app-bg)] px-3 py-1.5">
+                <div ref={searchHeader} className="sticky top-0 z-10 bg-[var(--app-bg)] px-3 py-1.5">
                     <input
                         type="search"
                         aria-label={t('misc.searchModels')}
@@ -63,7 +64,15 @@ export function ModelSearchList<T extends ModelOption>(props: {
                             disabled={props.disabled}
                             aria-label={modelOptionName(option)}
                             aria-pressed={selected}
-                            className="flex w-full cursor-pointer items-center gap-2 px-3 py-2 text-left text-sm transition-colors enabled:hover:bg-[var(--app-secondary-bg)] disabled:cursor-not-allowed disabled:opacity-50"
+                            className="flex w-full scroll-mt-14 cursor-pointer items-center gap-2 px-3 py-2 text-left text-sm transition-colors enabled:hover:bg-[var(--app-secondary-bg)] disabled:cursor-not-allowed disabled:opacity-50"
+                            onFocus={event => {
+                                // Shift+Tab can focus a row already inside the scroller but behind the sticky field.
+                                const header = searchHeader.current
+                                const row = event.currentTarget
+                                if (header && row.getBoundingClientRect().top < header.getBoundingClientRect().bottom) {
+                                    row.scrollIntoView({ block: 'start' })
+                                }
+                            }}
                             onClick={() => props.onSelect(option)}
                             onMouseDown={event => event.preventDefault()}
                         >

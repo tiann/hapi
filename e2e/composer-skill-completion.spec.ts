@@ -1,5 +1,34 @@
 import { expect, test } from '@playwright/test'
 
+test('Shift+Tab reveals the focused composer model under the sticky search field', async ({ page }) => {
+    await page.setViewportSize({ width: 540, height: 720 })
+    await page.addInitScript(() => localStorage.setItem('hapi.fue.v1.rich-composer-mentions', '1'))
+    await page.route('**/api/sessions/fixture/skills', route => route.fulfill({ json: { success: true, skills: [] } }))
+    await page.goto('/e2e-fixtures/composer-skill-completion-fixture.html?models')
+    await page.getByRole('button', { name: 'Settings', exact: true }).click()
+    const search = page.getByRole('searchbox')
+    await search.fill('sample')
+    const previous = page.getByRole('button', { name: 'Sample 8', exact: true })
+    await page.getByRole('button', { name: 'Sample 9', exact: true }).focus()
+    // Leave the preceding row inside the scrollport but covered by the sticky header.
+    await previous.evaluate(row => {
+        const scroller = row.closest('.overflow-y-auto')!
+        const header = scroller.querySelector('input[type="search"]')!.parentElement!
+        scroller.scrollTop += row.getBoundingClientRect().bottom - header.getBoundingClientRect().bottom
+    })
+    const gap = () => previous.evaluate(row => {
+        const header = row.closest('.overflow-y-auto')!.querySelector('input[type="search"]')!.parentElement!
+        return row.getBoundingClientRect().top - header.getBoundingClientRect().bottom
+    })
+    expect(await gap()).toBeLessThan(0)
+    await page.keyboard.press('Shift+Tab')
+    await expect(previous).toBeFocused()
+    await expect.poll(gap).toBeGreaterThanOrEqual(0)
+    await expect(previous).toBeInViewport({ ratio: 1 })
+    await page.keyboard.press('Enter')
+    await expect(search).toBeHidden()
+})
+
 for (const rich of [true, false]) {
     test(`completes two skills without overwriting draft prose (${rich ? 'rich' : 'textarea'})`, async ({ page }) => {
         await page.addInitScript(enabled => localStorage.setItem('hapi.composer.richMentions', enabled ? '1' : '0'), rich)

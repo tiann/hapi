@@ -12,6 +12,9 @@ import '../src/index.css'
 const api = new ApiClient('fixture')
 const client = new QueryClient()
 const session = { id: 'fixture', active: true, thinking: false } as Session
+const models = new URLSearchParams(location.search).has('models')
+    ? Array.from({ length: 24 }, (_, i) => ({ value: `sample-${i}`, label: `Sample ${i}` }))
+    : undefined
 
 function Fixture() {
     const runtime = useHappyRuntime({ session, blocks: [], messagesVersion: 0, historyVersion: 0,
@@ -19,7 +22,14 @@ function Fixture() {
     const { skills, getSuggestions } = useSkills(api, 'fixture')
     return <AssistantRuntimeProvider runtime={runtime}>
         <main className="mx-auto max-w-3xl pt-80">
-            <HappyComposer agentFlavor="codex" active autocompleteSuggestions={getSuggestions} autocompleteSkillNames={skills.map(skill => skill.name)} />
+            <HappyComposer
+                agentFlavor="codex"
+                active
+                autocompleteSuggestions={getSuggestions}
+                autocompleteSkillNames={skills.map(skill => skill.name)}
+                availableModelOptions={models}
+                onModelChange={models ? () => {} : undefined}
+            />
         </main>
     </AssistantRuntimeProvider>
 }

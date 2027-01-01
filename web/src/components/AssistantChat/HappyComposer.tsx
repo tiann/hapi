@@ -374,7 +374,7 @@ export function HappyComposer(props: {
     agentFlavor?: string | null
     /** Session machine, for the plan-quota readout in the status bar. */
     machineId?: string | null
-    availableModelOptions?: Array<{ value: string | null; label: string; group?: string }>
+    availableModelOptions?: Array<{ value: string | null; label: string; group?: string; variantIds?: string[] }>
     /** Full Pi model data with thinkingLevelMap for provider grouping + thinking level filtering */
     piModels?: PiModelSummary[]
     /** Pi: provider-qualified selected model from metadata (survives reload;
@@ -1145,10 +1145,15 @@ export function HappyComposer(props: {
         () => agentFlavor === 'copilot' ? getCopilotAgentModeOptions() : [],
         [agentFlavor]
     )
-    const modelOptions = useMemo(
-        () => getModelOptionsForFlavor(agentFlavor, model, availableModelOptions),
-        [agentFlavor, model, availableModelOptions]
-    )
+    const modelOptions = useMemo(() => {
+        // A loaded Cursor variant already has a family row in the picker.
+        // The model shortcut still uses its original exact-ID order.
+        const cursorId = agentFlavor === 'cursor' ? model?.trim() : null
+        if (cursorId && availableModelOptions?.some(option => option.variantIds?.includes(cursorId))) {
+            return availableModelOptions
+        }
+        return getModelOptionsForFlavor(agentFlavor, model, availableModelOptions)
+    }, [agentFlavor, model, availableModelOptions])
 
     // Cursor dual picker: choosing a multi-variant base only drills into its
     // variant rows in-place (picker stays open, nothing is sent). The variant

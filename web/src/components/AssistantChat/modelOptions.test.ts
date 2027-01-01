@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { buildCursorCatalogFromSources, buildCursorPickerState } from '@/lib/cursorPickerState'
 import { getClaudeLaunchModelOptions, getModelOptionsForFlavor, getNextModelForFlavor } from './modelOptions'
 
 describe('getModelOptionsForFlavor', () => {
@@ -464,14 +465,15 @@ describe('getNextModelForFlavor', () => {
         ])).toBe('deepseek-v4.1-flash')
     })
 
-    it('cycles from the family of an active Cursor CLI variant', () => {
-        const options = [
-            { value: 'auto', label: 'Auto' },
-            { value: 'composer-2.5', label: 'Composer' },
-            { value: 'gpt-5.5', label: 'GPT-5.5', variantIds: ['gpt-5.5-high-fast'] },
-            { value: 'other', label: 'Other' },
-        ]
-        expect(getNextModelForFlavor('cursor', 'gpt-5.5-high-fast', options)).toBe('other')
+    it('keeps the Cursor shortcut order independent of searchable family IDs', () => {
+        const current = 'gpt-5.5-high-fast'
+        const catalog = buildCursorCatalogFromSources({
+            sessionModels: [{ modelId: 'composer-2.5' }, { modelId: 'gpt-5.5[reasoning=medium,fast=false]' }],
+            cliModelSkus: [{ modelId: current }, { modelId: 'gpt-5.5-low' }],
+        })
+        const { modelOptions } = buildCursorPickerState({ catalog, currentWireId: current })
+        expect(modelOptions.map(option => option.value)).toEqual(['auto', 'composer-2.5', 'gpt-5.5'])
+        expect(getNextModelForFlavor('cursor', current, modelOptions)).toBe('composer-2.5')
     })
 
     it('keeps a cursor current model on cycle (no Claude fallback)', () => {

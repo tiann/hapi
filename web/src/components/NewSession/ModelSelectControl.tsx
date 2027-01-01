@@ -93,7 +93,7 @@ export function ModelSelectControl(props: {
                     align="start"
                     sideOffset={4}
                     collisionPadding={8}
-                    className="z-50 max-h-[min(20rem,var(--radix-popover-content-available-height))] w-[var(--radix-popover-trigger-width)] overflow-y-auto overscroll-contain rounded-lg border border-[var(--app-divider)] bg-[var(--app-bg)] pb-1 text-[var(--app-fg)] shadow-lg [&_button]:scroll-mt-14"
+                    className="z-50 max-h-[min(20rem,var(--radix-popover-content-available-height))] w-[var(--radix-popover-trigger-width)] overflow-y-auto overscroll-contain rounded-lg border border-[var(--app-divider)] bg-[var(--app-bg)] pb-1 text-[var(--app-fg)] shadow-lg"
                     onKeyDown={navigateResults}
                     onEscapeKeyDown={event => {
                         if (event.isComposing) event.preventDefault()
