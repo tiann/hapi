@@ -92,6 +92,18 @@ Before dissolving, ask the leader for a closing summary. A leader's context is n
 
 The iOS app also groups members under their leader with waiting/working/unread counts, search/filter expansion, and **Dissolve group** (from the leader's context menu). The Android app lists members as ordinary rows.
 
+### Moving and ungrouping
+
+A session row's action menu also offers:
+
+- **Move to group…** on a session without members, whether it stands alone or already belongs to another group. A leader with members, archived ones included, must be ungrouped before it can move.
+- **Leave group** on a member of a group.
+- **Ungroup** on a leader with members. Ungrouping releases every member without archiving or stopping anything, while **Dissolve group** archives the running members and then the leader. A released archived session becomes an ordinary archived row.
+
+These actions are hidden while this browser still has an unconfirmed archive retry for the session; **Ungroup** is also hidden while the leader or any member has one.
+
+On a phone, use the Web app for these actions; the iOS app shows the result.
+
 ## Text search
 
 On the Web, press `Ctrl+K` (`⌘+K` on macOS) to open and focus session search in

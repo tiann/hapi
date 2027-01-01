@@ -1,5 +1,5 @@
 import { MutationObserver, useMutation, useQueryClient } from '@tanstack/react-query'
-import type { ApiClient } from '@/api/client'
+import { ApiError, type ApiClient } from '@/api/client'
 import type { SessionSummary } from '@/types/api'
 import { useTranslation } from '@/lib/use-translation'
 import { useAddToast } from '@/lib/toast-context'
@@ -33,6 +33,16 @@ function readAllUnconfirmed(scope: string | null): Record<string, string[]> {
 function readUnconfirmed(scope: string | null, leaderId: string): Set<string> {
     const ids = readAllUnconfirmed(scope)[leaderId]
     return new Set(Array.isArray(ids) ? ids.filter((id): id is string => typeof id === 'string') : [])
+}
+
+/** Whether this browser still owes any of these sessions of the group an archive retry. */
+export function hasUnconfirmedDissolve(
+    scope: string | null,
+    leaderId: string,
+    sessions: readonly SessionSummary[]
+): boolean {
+    const unconfirmed = readUnconfirmed(scope, leaderId)
+    return sessions.some(session => unconfirmed.has(session.id))
 }
 
 function updateUnconfirmed(scope: string | null, leaderId: string, change: (ids: Set<string>) => void): void {
@@ -119,20 +129,29 @@ export function DissolveGroupDialog(props: {
             const report = (body: string) => addToast({ title: t('dialog.archive.error'), body, sessionId: '', url: '' })
             // Per-session archive key so row spinners and the delete dialog's
             // waiting-for-archive guard see each request.
-            // Recorded before the request and cleared only by its success.
-            const archive = async (session: SessionSummary) => {
+            // Recorded before the request and cleared on success or once the
+            // session has already left the group.
+            const archive = async (session: SessionSummary, groupLeaderId?: string) => {
                 updateUnconfirmed(scope, leader.id, ids => ids.add(session.id))
                 const observer = new MutationObserver(queryClient, {
                     mutationKey: sessionArchiveMutationKey(session.id),
-                    mutationFn: () => api.archiveSession(session.id)
+                    mutationFn: () => api.archiveSession(session.id, groupLeaderId)
                 })
-                await observer.mutate().finally(() => observer.reset())
+                try {
+                    await observer.mutate()
+                } catch (error) {
+                    if (!(error instanceof ApiError && error.status === 409 && error.code === 'group_changed')) {
+                        throw error
+                    }
+                } finally {
+                    observer.reset()
+                }
                 updateUnconfirmed(scope, leader.id, ids => ids.delete(session.id))
             }
             // Members first. A member that could not be stopped may still be
             // working, and its reply reaches the operator through the leader,
             // so the leader keeps running until every member is archived.
-            const memberResults = await Promise.allSettled(targetMembers.map(archive))
+            const memberResults = await Promise.allSettled(targetMembers.map(member => archive(member, leader.id)))
             const failed = memberResults.filter(result => result.status === 'rejected').length
             void queryClient.invalidateQueries({ queryKey: queryKeys.sessions })
             if (failed > 0) {

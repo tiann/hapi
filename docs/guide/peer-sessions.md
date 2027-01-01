@@ -113,9 +113,11 @@ A session and the sessions it spawns form a group: the spawning session is the l
 
 The web and iOS session lists show members under their leader. See [Session list → Session groups](./session-list.md#session-groups).
 
+Grouping is for the session list only. Moving a session to another group does not tell its agent; a reply to the session that asked for the work still goes to that session, and sessions it spawns later join its new group.
+
 Resuming a session can give it a new session id. The group follows: a resumed member stays in its group, and the members of a resumed leader stay with it.
 
-HAPI records the leader when the session is created, so sessions spawned before this feature, and sessions spawned by a `hapi spawn-peer` run outside a session, are not grouped.
+HAPI records the leader when the session is created, so sessions spawned before this feature, and sessions spawned by a `hapi spawn-peer` run outside a session, are not grouped until you [move them](./session-list.md#moving-and-ungrouping).
 
 ### Leader skill
 
