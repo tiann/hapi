@@ -81,6 +81,7 @@ export function SessionMedia(props: {
                     fileSize={size}
                     imageClassName="max-h-[min(28rem,60vh)] max-w-full rounded-xl object-contain"
                     onThumbnailError={onError}
+                    fromHub
                 />
             )}
             <a href={`${url}?${new URLSearchParams({ download: fileName })}`} download={fileName} className="text-xs text-[var(--app-link)] hover:underline">

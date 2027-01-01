@@ -72,9 +72,11 @@ export function ImagePreview(props: {
     onTriggerPointerDown?: (event: PointerEvent<HTMLButtonElement>) => void
     onTriggerContextMenu?: (event: MouseEvent<HTMLButtonElement>) => void
     onTriggerClick?: (event: MouseEvent<HTMLButtonElement>) => void
+    /** `src` is a media URL from the hub, so HEIC may be fetched and decoded. */
+    fromHub?: boolean
 }) {
     const router = useRouter({ warn: false })
-    const image = useHeicFallback(props.src, props.onThumbnailError)
+    const image = useHeicFallback(props.src, props.onThumbnailError, props.fromHub)
     const [viewerOpen, setViewerOpen] = useState(false)
     const [previewImages, setPreviewImages] = useState<PreviewImage[]>([])
     const [previewIndex, setPreviewIndex] = useState(0)
@@ -331,7 +333,7 @@ export function ImagePreview(props: {
         fileSize: props.fileSize
     }
     // The gallery snapshot may hold a HEIC source whose thumbnail is still converting.
-    const activeImage = useHeicFallback(viewerOpen ? activePreview.src : '')
+    const activeImage = useHeicFallback(viewerOpen ? activePreview.src : '', undefined, props.fromHub)
     const activeImageDimensions = imageDimensions?.src === activePreview.src ? imageDimensions : null
     const activeImageFileSize = formatFileSize(activePreview.fileSize)
     const imageMetadata = [

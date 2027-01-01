@@ -328,6 +328,18 @@ describe('ImagePreview HEIC fallback', () => {
         revokeObjectURL.mockRestore()
     })
 
+    it('fetches a URL to decode only when it comes from the hub', async () => {
+        const fetchSpy = vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('offline'))
+        const src = 'https://example.com/api/media/photo.heic'
+        render(<><ImagePreview src={src} fileName="a" label="Remote" /><ImagePreview src={src} fileName="b" label="Hub" fromHub /></>)
+
+        fireEvent.error(screen.getByRole('img', { name: 'Remote' }))
+        expect(fetchSpy).not.toHaveBeenCalled()
+        fireEvent.error(screen.getByRole('img', { name: 'Hub' }))
+        await waitFor(() => expect(fetchSpy).toHaveBeenCalledTimes(1))
+        fetchSpy.mockRestore()
+    })
+
     it('does not read an oversized file into memory', async () => {
         const arrayBuffer = vi.fn()
         const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue({

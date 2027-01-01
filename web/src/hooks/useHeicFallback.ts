@@ -37,11 +37,12 @@ function convertHeic(src: string): Promise<Blob | null> {
 
 /**
  * Only Safari decodes HEIC natively. Elsewhere, when an <img> fails on in-page
- * HEIC data (`data:` or `blob:`) or a file streamed by the hub, decode it in the
- * browser and swap the source.
+ * HEIC data (`data:` or `blob:`), decode it in the browser and swap the source.
+ * `fromHub` allows the same for a media URL. Other URLs are never fetched, because
+ * that would tell a remote image host where HAPI runs.
  * `onError` runs only when the image cannot be shown at all.
  */
-export function useHeicFallback(src: string, onError?: ImageErrorHandler) {
+export function useHeicFallback(src: string, onError?: ImageErrorHandler, fromHub = false) {
     const [converted, setConverted] = useState<{ src: string; blob: Blob } | null>(null)
     const [objectUrl, setObjectUrl] = useState<{ src: string; url: string } | null>(null)
     const [convertingSrc, setConvertingSrc] = useState<string | null>(null)
@@ -71,7 +72,7 @@ export function useHeicFallback(src: string, onError?: ImageErrorHandler) {
     const url = objectUrl?.src === src ? objectUrl.url : null
 
     const handleError = useCallback<ImageErrorHandler>((event) => {
-        if (url || !/^(?:data|blob):|\/api\/media\//i.test(src)) {
+        if (url || !(/^(?:data|blob):/i.test(src) || (fromHub && src.includes('/api/media/')))) {
             onErrorRef.current?.(event)
             return
         }
@@ -85,7 +86,7 @@ export function useHeicFallback(src: string, onError?: ImageErrorHandler) {
                 onErrorRef.current?.(event)
             }
         })
-    }, [src, url])
+    }, [src, url, fromHub])
 
     return { src: url ?? src, converting: convertingSrc === src, onError: handleError }
 }
