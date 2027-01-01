@@ -11,7 +11,8 @@ async function decodeHeic(src: string): Promise<Blob | null> {
     // `blob:` responses report the size up front, so a huge file is never read into memory.
     if (Number(response.headers.get('content-length')) > MAX_HEIC_BYTES) return null
     const bytes = await response.arrayBuffer()
-    if (!isHeicImage(new Uint8Array(bytes))) return null
+    // `data:` responses report no size, so check the bytes as well.
+    if (bytes.byteLength > MAX_HEIC_BYTES || !isHeicImage(new Uint8Array(bytes))) return null
     // The decoder is about 3 MB, so load it only when a HEIC image needs it.
     const { heicTo } = await import('heic-to/csp')
     return await heicTo({ blob: new Blob([bytes]), type: 'image/jpeg', quality: 0.92 })
