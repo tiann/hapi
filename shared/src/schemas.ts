@@ -68,6 +68,8 @@ export const WorktreeMetadataSchema = z.object({
     branch: z.string(),
     name: z.string(),
     worktreePath: z.string().optional(),
+    /** Cursor made this worktree itself: the session's `path` stays at the base checkout. */
+    cursorNative: z.boolean().optional(),
     createdAt: z.number().optional()
 })
 
