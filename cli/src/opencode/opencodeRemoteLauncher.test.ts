@@ -5526,7 +5526,7 @@ describe('selectAbortStatusMessage', () => {
         }
     })
 
-    it('defers messages-consumed across pre-prompt Stop during history read and commits exactly once at dispatch', async () => {
+    it('defers thinking and messages-consumed across Stop during history read until the retry dispatches', async () => {
         roundSummaryHarness.snapshotImpl = async () => ({ messageIds: [] })
         harness.promptCount = 0
         harness.promptContents = []
@@ -5541,7 +5541,7 @@ describe('selectAbortStatusMessage', () => {
                     : Promise.resolve(null)
             })
 
-        const { session, rpcHandlers, emitMessagesConsumedCalls } = createSessionStub(
+        const { session, rpcHandlers, emitMessagesConsumedCalls, thinkingChangeCalls } = createSessionStub(
             [{ message: 'deferred prompt', mode: createMode(), localId: 'local-hist-1' }],
             { keepOpen: true }
         )
@@ -5551,12 +5551,15 @@ describe('selectAbortStatusMessage', () => {
         try {
             await vi.waitFor(() => expect(countCalls).toBe(1))
             expect(emitMessagesConsumedCalls).toEqual([])
+            // A thinking edge clears the hub's blocker even without an ACK.
+            expect(thinkingChangeCalls).not.toContain(true)
             expect(session.queue.cancelByLocalId('local-hist-1')).toBe('in-flight')
 
             const abortHandler = rpcHandlers.get(RPC_METHODS.Abort) as (() => Promise<void>) | undefined
             expect(abortHandler).toBeDefined()
             await abortHandler!()
             expect(emitMessagesConsumedCalls).toEqual([])
+            expect(thinkingChangeCalls).not.toContain(true)
 
             countGate.release!(null)
             await vi.waitFor(() => expect(harness.promptCount).toBe(1))
@@ -5564,6 +5567,7 @@ describe('selectAbortStatusMessage', () => {
             await launchPromise
 
             expect(emitMessagesConsumedCalls).toEqual([{ localIds: ['local-hist-1'], options: undefined }])
+            expect(thinkingChangeCalls.filter(Boolean)).toHaveLength(1)
             expect(session.queue.cancelByLocalId('local-hist-1')).toBe(false)
             const text = (harness.promptContents[0] as Array<{ type: string; text?: string }>)[0]?.text
             expect(text).toContain('deferred prompt')
@@ -5615,7 +5619,7 @@ describe('selectAbortStatusMessage', () => {
         const countSpy = vi.spyOn(OpencodeConversationHistory.prototype, 'getNativeUserMessageCount')
             .mockRejectedValueOnce(new Error('history failed'))
 
-        const { session, emitMessagesConsumedCalls } = createSessionStub(
+        const { session, emitMessagesConsumedCalls, thinkingChangeCalls } = createSessionStub(
             [{ message: 'history error', mode: createMode(), localId: 'local-err-1' }]
         )
         session.queue.onBatchConsumed = (localIds) => session.client.emitMessagesConsumed(localIds)
@@ -5624,6 +5628,7 @@ describe('selectAbortStatusMessage', () => {
             await opencodeRemoteLauncher(session as never)
             expect(harness.promptCount).toBe(0)
             expect(emitMessagesConsumedCalls).toEqual([])
+            expect(thinkingChangeCalls).not.toContain(true)
             expect(session.queue.cancelByLocalId('local-err-1')).toBe(false)
         } finally {
             countSpy.mockRestore()
@@ -5772,6 +5777,7 @@ describe('opencodeRemoteLauncher mid-turn steer', () => {
         try {
             await expect(opencodeRemoteLauncher(stub.session as never)).rejects.toThrow('OpenCode stopped');
             expect(ack).not.toHaveBeenCalled();
+            expect(stub.thinkingChangeCalls).not.toContain(true);
             expect(stub.steerIndeterminateCalls).toEqual([['first']]);
         } finally { harness.beforeWrite = null; }
     });

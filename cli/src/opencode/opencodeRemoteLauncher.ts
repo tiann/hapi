@@ -1624,7 +1624,6 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
                 // must not request a round summary for a prompt that never ran.
                 let promptDispatched = false;
                 this.roundSummaryPhase = 'prompt';
-                session.onThinkingChange(true);
                 // Only a normal prompt is steerable: /compact and /clear leave this
                 // false, so a steer arriving during either is rejected rather than
                 // injected into a turn the agent is not running.
@@ -1677,6 +1676,11 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
                                     batchSettled = true;
                                     messageBuffer.addMessage(batch.message, 'user');
                                     session.queue.commitBatch(batch);
+                                    // A thinking edge clears the hub's blocker. Wait for dispatch
+                                    // and don't restart the indicator after a concurrent Stop.
+                                    if (!waitSignal.aborted && !this.shouldExit) {
+                                        session.onThinkingChange(true);
+                                    }
                                 }
                             }
                         });
