@@ -689,6 +689,7 @@ export function HappyComposer(props: {
     const modelValueButtonRef = useRef<HTMLButtonElement>(null)
     const effortValueButtonRef = useRef<HTMLButtonElement>(null)
     const settingsOverlayRef = useRef<HTMLDivElement>(null)
+    const keyboardPickerTriggerRef = useRef<HTMLButtonElement | null>(null)
     // `composer.text === ''` alone is not enough to identify the empty state
     // created by a send. A user can type and delete a fresh draft before the
     // failed mutation reports back. Keep monotonic interaction generations so
@@ -1736,13 +1737,20 @@ export function HappyComposer(props: {
     }, [haptic, showSettings, settingsSection])
 
     useLayoutEffect(() => {
-        if (!showSettings || settingsSection === 'effort') return
-        const trigger = settingsSection === 'model' ? modelValueButtonRef.current : settingsButtonRef.current
-        // Keyboard users can type immediately without raising a touch keyboard on a tap.
-        if (trigger?.matches(':focus-visible')) {
-            settingsOverlayRef.current?.querySelector<HTMLInputElement>('input[type="search"]')?.focus({ preventScroll: true })
+        const origin = keyboardPickerTriggerRef.current
+        keyboardPickerTriggerRef.current = null
+        if (!showSettings) {
+            origin?.focus({ preventScroll: true })
+            return
         }
-    }, [showSettings, settingsSection])
+        if (settingsSection === 'effort') return
+        const trigger = settingsSection === 'model' ? modelValueButtonRef.current : settingsButtonRef.current
+        // The first control is Back in the variant list and search in the model list.
+        if (origin || trigger?.matches(':focus-visible')) {
+            const target = origin ? 'input[type="search"], button:enabled' : 'input[type="search"]'
+            settingsOverlayRef.current?.querySelector<HTMLElement>(target)?.focus()
+        }
+    }, [showSettings, settingsSection, cursorVariantDrillDownActive])
 
     const handleModelChange = useCallback((nextModel: { provider: string; modelId: string } | string | null) => {
         if (!onModelChange || configurationControlsDisabled) return
@@ -2125,7 +2133,19 @@ export function HappyComposer(props: {
         const sheetOtherSettings = sheetFastModeSettings || sheetCollaborationSettings || sheetCopilotAgentModeSettings
         if (showSettings && (sheetCollaborationSettings || sheetCopilotAgentModeSettings || sheetPermissionSettings || sheetModelSettings || sheetModelEffortSettings || sheetModelReasoningEffortSettings || sheetEffortSettings || sheetFastModeSettings)) {
             return (
-                <div ref={settingsOverlayRef} className={`${overlayPositionClass} w-full`}>
+                <div
+                    ref={settingsOverlayRef}
+                    className={`${overlayPositionClass} w-full`}
+                    onClickCapture={event => {
+                        // Keyboard and assistive clicks have detail zero. Remember the opener
+                        // before the focused result unmounts, without focusing search on taps.
+                        if (!sheetModelSettings && !cursorVariantDrillDownActive) return
+                        const keyboardClick = event.detail === 0 && event.target instanceof Element && event.target.closest('button')
+                        keyboardPickerTriggerRef.current = keyboardClick
+                            ? (settingsSection === 'model' ? modelValueButtonRef.current : settingsButtonRef.current)
+                            : null
+                    }}
+                >
                     <FloatingOverlay maxHeight={320} fitAbove={sheetModelSettings || cursorVariantDrillDownActive}>
                         {sheetModelSettings ? (
                             <div className="py-2">
