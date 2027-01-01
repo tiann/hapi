@@ -414,6 +414,47 @@ describe('HappyComposer generic model/effort value buttons', () => {
         expect(input).toHaveValue('model-19')
     })
 
+    it('keeps results reachable when a landscape keyboard leaves only 40px above the composer', () => {
+        runtime.narrowViewport = true
+        const viewport = Object.assign(new EventTarget(), { height: 216, offsetTop: 30 })
+        vi.stubGlobal('visualViewport', viewport)
+        const bounds = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect')
+            .mockReturnValue(new DOMRect(0, -250, 640, 320))
+        const onModelChange = vi.fn()
+        renderComposer('claude', {
+            onModelChange,
+            availableModelOptions: [{ value: 'opus', label: 'Opus' }, { value: 'sonnet', label: 'Sonnet' }],
+        })
+        fireEvent.click(screen.getByRole('button', { name: 'Settings' }))
+        const input = screen.getByRole('searchbox')
+        const results = input.closest<HTMLElement>('.overflow-y-auto')!
+        const panel = results.parentElement!
+        input.focus()
+        fireEvent.change(input, { target: { value: 'opu' } })
+        // The panel now spans y=38..238, leaving 8px clear at both viewport edges.
+        expect(results.style.maxHeight).toBe('200px')
+        expect(panel.style.transform).toBe('translateY(168px)')
+        viewport.height = 96
+        act(() => { viewport.dispatchEvent(new Event('resize')) })
+        expect(results.style.maxHeight).toBe('80px')
+        expect(results).toHaveClass('[&_.sticky]:static')
+        bounds.mockReturnValue(new DOMRect(0, 280, 640, 320))
+        viewport.height = 700
+        viewport.offsetTop = 0
+        act(() => { viewport.dispatchEvent(new Event('resize')) })
+        expect(panel.style.transform).toBe('')
+        expect(results.style.maxHeight).toBe('320px')
+        expect(input).toHaveFocus()
+        expect(input).toHaveValue('opu')
+        bounds.mockReturnValue(new DOMRect(0, -250, 640, 320))
+        viewport.height = 216
+        viewport.offsetTop = 30
+        act(() => { viewport.dispatchEvent(new Event('resize')) })
+        expect(panel.style.transform).toBe('translateY(168px)')
+        fireEvent.click(screen.getByRole('button', { name: 'Opus' }))
+        expect(onModelChange).toHaveBeenCalledExactlyOnceWith('opus')
+    })
+
     it('refits the search panel when the composer grows without a viewport change', () => {
         runtime.narrowViewport = true
         const observers = new Map<Element, () => void>()
