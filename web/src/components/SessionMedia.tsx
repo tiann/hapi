@@ -36,7 +36,15 @@ export function SessionMedia(props: {
 
     if (query.isPending) return <Spinner size="sm" />
     if (!query.data?.success) {
-        return <div className="text-sm text-[var(--app-hint)]">{t('media.unavailable')}</div>
+        // The machine may only be disconnected for a moment, so let the user ask again.
+        return (
+            <div className="flex items-center gap-2 text-sm text-[var(--app-hint)]">
+                {t('media.unavailable')}
+                <button type="button" onClick={() => void query.refetch()} disabled={query.isFetching} className="text-xs text-[var(--app-link)] hover:underline disabled:opacity-60">
+                    {t('media.displayed.retry')}
+                </button>
+            </div>
+        )
     }
 
     const { url: latestUrl, size } = query.data
@@ -45,7 +53,7 @@ export function SessionMedia(props: {
     const pinUrl = () => setPinnedUrl(url)
     const onError = async (event: SyntheticEvent<HTMLElement>) => {
         const element = event.currentTarget
-        const position = element instanceof HTMLMediaElement ? element.currentTime : 0
+        resumeAtRef.current = element instanceof HTMLMediaElement ? element.currentTime : 0
         const wasLatest = url === latestUrl && Date.now() - query.dataUpdatedAt < URL_REFRESH_MS
         pinUrl()
         // Asking again also finds out whether the file is gone, which the player cannot tell.
@@ -56,7 +64,6 @@ export function SessionMedia(props: {
             return
         }
         // The URL expired while the player stayed open: go on with a valid one.
-        resumeAtRef.current = position
         setPinnedUrl(latest.url)
     }
     const onLoadedMetadata = (event: SyntheticEvent<HTMLMediaElement>) => {
