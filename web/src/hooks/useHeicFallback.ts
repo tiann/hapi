@@ -17,33 +17,18 @@ async function decodeHeic(src: string): Promise<Blob | null> {
     return await heicTo({ blob: new Blob([bytes]), type: 'image/jpeg', quality: 0.92 })
 }
 
-const MAX_CACHED_CONVERSIONS = 8
-const conversions = new Map<string, Promise<Blob | null>>()
-const finishedSources: string[] = []
+const running = new Map<string, Promise<Blob | null>>()
 
 /**
  * Convert a HEIC source to JPEG, or return null when it is not HEIC or cannot be
- * decoded. Recent conversions are kept so that a thumbnail, the fullscreen viewer
- * and a remounted image share one decode.
+ * decoded. A thumbnail and the fullscreen viewer share a conversion that is still running.
  */
 function convertHeic(src: string): Promise<Blob | null> {
-    const cached = conversions.get(src)
-    if (cached) return cached
+    const shared = running.get(src)
+    if (shared) return shared
 
-    const conversion = decodeHeic(src).catch(() => null)
-    conversions.set(src, conversion)
-    void conversion.then((blob) => {
-        // Do not keep failures: loading the decoder can succeed on a later attempt.
-        if (!blob) {
-            conversions.delete(src)
-            return
-        }
-        // Only finished conversions count toward the limit; running ones stay shared.
-        finishedSources.push(src)
-        if (finishedSources.length > MAX_CACHED_CONVERSIONS) {
-            conversions.delete(finishedSources.shift()!)
-        }
-    })
+    const conversion = decodeHeic(src).catch(() => null).finally(() => running.delete(src))
+    running.set(src, conversion)
     return conversion
 }
 
