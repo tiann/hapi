@@ -64,3 +64,20 @@ it('continues at the same position with a new URL after the first one expired', 
     fireEvent.loadedMetadata(video)
     expect(video.currentTime).toBe(33)
 })
+
+it('says that the file is unavailable when it disappears while the player is open', async () => {
+    const api = { getSessionMediaUrl: vi.fn()
+        .mockResolvedValueOnce({ success: true, url: '/api/media/token', size: 10 })
+        .mockResolvedValue({ success: false, error: 'File not found' }) }
+    const { container } = render(
+        <QueryClientProvider client={new QueryClient()}>
+            <I18nProvider>
+                <SessionMedia api={api as never} sessionId="s1" path="clip.mp4" fileName="clip.mp4" />
+            </I18nProvider>
+        </QueryClientProvider>
+    )
+    await waitFor(() => expect(container.querySelector('video')).not.toBeNull())
+    fireEvent.error(container.querySelector('video')!)
+    await screen.findByText('This file is no longer available.')
+    expect(screen.queryByRole('link')).toBeNull()
+})

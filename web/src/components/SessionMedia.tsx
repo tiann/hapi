@@ -46,15 +46,18 @@ export function SessionMedia(props: {
     const onError = async (event: SyntheticEvent<HTMLElement>) => {
         const element = event.currentTarget
         const position = element instanceof HTMLMediaElement ? element.currentTime : 0
-        // The URL may have expired while the player stayed open: go on with a valid one.
-        const isLatestValid = Date.now() - query.dataUpdatedAt < URL_REFRESH_MS
-        const latest = isLatestValid ? query.data : (await query.refetch()).data
-        if (latest?.success && latest.url !== url) {
-            resumeAtRef.current = position
-            setPinnedUrl(latest.url)
-        } else {
+        const wasLatest = url === latestUrl && Date.now() - query.dataUpdatedAt < URL_REFRESH_MS
+        pinUrl()
+        // Asking again also finds out whether the file is gone, which the player cannot tell.
+        const latest = (await query.refetch()).data
+        if (!latest?.success) return
+        if (wasLatest || latest.url === url) {
             setFailedUrl(url)
+            return
         }
+        // The URL expired while the player stayed open: go on with a valid one.
+        resumeAtRef.current = position
+        setPinnedUrl(latest.url)
     }
     const onLoadedMetadata = (event: SyntheticEvent<HTMLMediaElement>) => {
         pinUrl()

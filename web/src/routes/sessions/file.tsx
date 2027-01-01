@@ -519,7 +519,7 @@ export default function FilePage() {
                     ) : displayMode === 'diff' && diffError ? null
                     : displayMode === 'file' ? (
                         streamedMedia && api ? (
-                            <SessionMedia api={api} sessionId={sessionId} path={filePath} fileName={fileName} />
+                            <SessionMedia key={filePath} api={api} sessionId={sessionId} path={filePath} fileName={fileName} />
                         ) : imagePreviewUrl ? (
                             <ImagePreview
                                 src={imagePreviewUrl}
