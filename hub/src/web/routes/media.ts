@@ -1,7 +1,7 @@
 import { Hono } from 'hono'
 import { z } from 'zod'
 import { getPlayableMedia } from '@hapi/protocol'
-import { FILE_RANGE_MAX_BYTES, getFileVersion, type MediaUrlResponse } from '@hapi/protocol/apiTypes'
+import { FILE_RANGE_MAX_BYTES, type MediaUrlResponse } from '@hapi/protocol/apiTypes'
 import { RpcTargetMissingError } from '../../sync/rpcGateway'
 import type { SyncEngine } from '../../sync/syncEngine'
 import { MEDIA_TOKEN_TTL_SECONDS, signMediaToken, verifyMediaToken } from '../authTokens'
@@ -57,7 +57,7 @@ export function createMediaUrlRoutes(jwtSecret: Uint8Array, getSyncEngine: () =>
                     ...(file.reason ? { reason: file.reason } : {})
                 })
             }
-            if (version && version !== getFileVersion(file)) {
+            if (version && version !== file.version) {
                 return c.json<MediaUrlResponse>({ success: false, error: 'File has changed', reason: 'file-changed' })
             }
             const token = await signMediaToken(jwtSecret, { sessionId, namespace: c.get('namespace'), path, version })
@@ -94,7 +94,7 @@ export function createMediaStreamRoutes(jwtSecret: Uint8Array, getSyncEngine: ()
         const read = async (offset: number, length: number) => {
             const file = await engine.readFileRange(access.sessionId, { path: claims.path, offset, length })
             if (!file.success || file.size === undefined) throw new Error(file.error ?? 'Failed to read file')
-            return { size: file.size, modified: file.modified, bytes: Buffer.from(file.content ?? '', 'base64') }
+            return { size: file.size, version: file.version, bytes: Buffer.from(file.content ?? '', 'base64') }
         }
 
         let file: Awaited<ReturnType<typeof read>>
@@ -104,8 +104,7 @@ export function createMediaStreamRoutes(jwtSecret: Uint8Array, getSyncEngine: ()
             return c.json({ error: 'File is not available' }, 404)
         }
 
-        const { size, modified } = file
-        const version = getFileVersion(file)
+        const { size, version } = file
         if (claims.version && claims.version !== version) return c.json({ error: 'File has changed' }, 404)
         const etag = `"${version}"`
         const headers: Record<string, string> = {
@@ -143,7 +142,7 @@ export function createMediaStreamRoutes(jwtSecret: Uint8Array, getSyncEngine: ()
                 }
                 try {
                     const next = await read(offset, Math.min(FILE_RANGE_MAX_BYTES, end - offset + 1))
-                    if (next.bytes.length === 0 || next.size !== size || next.modified !== modified) {
+                    if (next.bytes.length === 0 || next.size !== size || next.version !== version) {
                         throw new Error('File changed while reading')
                     }
                     offset += next.bytes.length

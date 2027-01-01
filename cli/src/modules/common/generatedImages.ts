@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url'
 import { open, realpath, type FileHandle } from 'node:fs/promises'
 import { randomUUID } from 'node:crypto'
 import { asString, getPlayableMedia, isObject } from '@hapi/protocol'
-import { FILE_RANGE_MAX_BYTES, getFileVersion, type FileReadResponse } from '@hapi/protocol/apiTypes'
+import { FILE_RANGE_MAX_BYTES, type FileReadResponse } from '@hapi/protocol/apiTypes'
 
 export type BoundedFileReadFailureReason = 'too-large' | 'not-regular-file' | 'file-changed'
 
@@ -54,6 +54,7 @@ export async function readFileRange(
             content: bytes.toString('base64', 0, bytesRead),
             size: info.size,
             modified: info.mtime.getTime(),
+            version: `${info.ino}-${info.size}-${info.mtimeMs}`,
         }
     } finally {
         await handle.close()
@@ -411,7 +412,8 @@ const streamedMedia = new Map<string, FileIdentity>()
 
 /** Checks the first bytes, because a large file is never read whole. */
 function isPlayableContainer(head: Uint8Array): boolean {
-    return ascii(head, 4, 8) === 'ftyp' || detectVideoMimeType(head) !== null || detectAudioMimeType(head) !== null
+    const isAac = head[0] === 0xff && (head[1] & 0xf6) === 0xf0
+    return isAac || ascii(head, 4, 8) === 'ftyp' || detectVideoMimeType(head) !== null || detectAudioMimeType(head) !== null
 }
 
 function streamedMediaKey(sessionId: string, path: string): string {
@@ -445,7 +447,7 @@ export async function registerStreamedMedia(args: {
     streamedMedia.set(streamedMediaKey(args.sessionId, path), identity)
     return {
         id: randomUUID(),
-        stream: { path, version: getFileVersion(file) },
+        stream: { path, version: file.version! },
         fileName: preserveSourceExtension(args.fileName || basename(path), path),
         mimeType: media.mimeType,
     }

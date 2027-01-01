@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { chmod, mkdir, rename, rm, stat, symlink, truncate, writeFile } from 'fs/promises'
+import { chmod, mkdir, rename, rm, stat, symlink, truncate, utimes, writeFile } from 'fs/promises'
 import { dirname, join } from 'path'
 import { tmpdir } from 'os'
 import { RpcHandlerManager } from '../../../api/rpc/RpcHandlerManager'
@@ -93,7 +93,7 @@ describe('file RPC handlers', () => {
             const read = async (sessionId: string, path = file) => JSON.parse(await rpc.handleRequest({
                 method: 'session-test:readFileRange',
                 params: JSON.stringify({ sessionId, path, offset: 4, length: 4 })
-            })) as { success: boolean; content?: string; reason?: string }
+            })) as { success: boolean; content?: string; version?: string; reason?: string }
 
             expect(await read('shown-a')).toMatchObject({ content: Buffer.from('ftyp').toString('base64') })
             expect(await read('shown-b')).toMatchObject({ success: false, reason: 'outside-workspace' })
@@ -106,9 +106,16 @@ describe('file RPC handlers', () => {
             const besideUpload = await writeVideo(join(dirname(upload.path), 'edited.mp4'))
             expect((await read('shown-a', besideUpload)).success).toBe(true)
 
-            await writeFile(join(outsideDir, 'other'), 'secret')
-            await rename(join(outsideDir, 'other'), file)
+            // Another render of the same size, with the same modification time.
+            const time = new Date(1_700_000_000_000)
+            const other = await writeVideo(join(outsideDir, 'other.mp4'))
+            await utimes(file, time, time)
+            await utimes(other, time, time)
+            const { version } = await read('shown-a')
+            await rename(other, file)
             expect((await read('shown-a')).success).toBe(false)
+            await registerStreamedMedia({ sessionId: 'shown-a', path: file })
+            expect((await read('shown-a')).version).not.toBe(version)
         } finally {
             await cleanupUploadDir('shown-a')
             await rm(outsideDir, { recursive: true, force: true })

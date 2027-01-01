@@ -13,7 +13,7 @@ const video = Buffer.from(Array.from({ length: FILE_RANGE_MAX_BYTES + 500 }, (_,
 
 function setup() {
     const reads: ReadFileRangeRequest[] = []
-    const file = { modified: 1 }
+    const file = { version: 'v1' }
     const engine = {
         resolveSessionAccess: (id: string, namespace: string) => id === 's1' && namespace === 'default'
             ? { ok: true as const, sessionId: 's1', session: { id: 's1' } as Session }
@@ -21,7 +21,7 @@ function setup() {
         readFileRange: async (_id: string, request: ReadFileRangeRequest) => {
             reads.push(request)
             const bytes = video.subarray(request.offset, request.offset + request.length)
-            return { success: true, content: bytes.toString('base64'), size: video.length, modified: file.modified }
+            return { success: true, content: bytes.toString('base64'), size: video.length, version: file.version }
         }
     } as unknown as SyncEngine
     const app = new Hono<WebAppEnv>()
@@ -90,13 +90,13 @@ describe('media routes', () => {
     it('does not serve a file that replaced the requested version', async () => {
         const { app, file } = setup()
         const requestUrl = async () => await (await app.request(
-            `/api/sessions/s1/media-url?path=clip.mp4&version=${video.length}-1`,
+            `/api/sessions/s1/media-url?path=clip.mp4&version=v1`,
             { headers: { authorization: `Bearer ${await signWebJwt(secret, 1, 'default')}` } }
         )).json() as { success: boolean; url: string; reason?: string }
         const { url } = await requestUrl()
         expect((await app.request(url)).status).toBe(200)
 
-        file.modified = 2
+        file.version = 'v2'
         expect((await app.request(url)).status).toBe(404)
         expect(await requestUrl()).toMatchObject({ success: false, reason: 'file-changed' })
     })
