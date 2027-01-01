@@ -159,6 +159,8 @@ In Web/PWA, uploaded videos and audio, and those in the session workspace, play 
 
 Agents receive the original file. HAPI does not transcode it, so playback depends on the formats the browser supports; anything it cannot play can still be downloaded.
 
+Video and audio over 25 MiB that an agent sends with `display_video` or `display_media` are streamed from the original file instead of copied. The card stops working if that file is changed, moved or deleted, or, for a file outside the workspace, when the session ends. The native apps cannot play these yet.
+
 ### Mathematical formulas in HAPI Markdown
 
 HAPI renders LaTeX-style mathematics through KaTeX. When generating or revising Markdown intended for display in HAPI, follow these rules exactly:

@@ -13,6 +13,7 @@ import { logger } from "@/ui/logger";
 import { ApiSessionClient } from "@/api/apiSession";
 import { randomUUID } from "node:crypto";
 import {
+    MAX_GENERATED_IMAGE_BYTES,
     detectDisplayMediaMimeType,
     detectImageMimeType,
     detectVideoMimeType,
@@ -570,8 +571,6 @@ function createHapiMcpServer(
         replyVia: z.enum(['caller', 'hub']).optional().describe(PEER_REPLY_VIA_PARAM_DESCRIPTION),
     });
 
-    const maxInlineMediaBytes = 25 * 1024 * 1024;
-
     // HAPI_DISABLE_PEER_TOOLS=1: peer tools are neither registered nor
     // advertised, so wrapped agents cannot browse or message other sessions.
     const peerToolsDisabled = isPeerToolsDisabled();
@@ -628,7 +627,7 @@ function createHapiMcpServer(
             return streamed;
         }
 
-        const bytes = await readBoundedRegularFile(args.path, maxInlineMediaBytes);
+        const bytes = await readBoundedRegularFile(args.path, MAX_GENERATED_IMAGE_BYTES);
         const mimeType = mediaKind === 'video'
             ? detectVideoMimeType(bytes)
             : mediaKind === 'image'
