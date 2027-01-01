@@ -15,6 +15,7 @@ import { useHappyChatContext } from '@/components/AssistantChat/context'
 import { CliOutputBlock } from '@/components/CliOutputBlock'
 import { UserBubbleContent, getUserBubbleClassName, shouldShowMessageStatus } from '@/components/AssistantChat/messages/user-bubble'
 import { ImagePreview } from '@/components/ImagePreview'
+import { SessionMedia } from '@/components/SessionMedia'
 import { FileIcon } from '@/components/FileIcon'
 import { useTranslation } from '@/lib/use-translation'
 import { useOpenExternalLinksInNewTab } from '@/hooks/useOpenExternalLinksInNewTab'
@@ -151,8 +152,9 @@ export function GeneratedImageCard(props: { block: GeneratedImageBlock }) {
     const isFile = !isVideo && !isAudio && !isImage
     const mediaLabel = t(inlineMediaLabelKey(props.block.mimeType))
     const mediaHeader = t('media.displayed.header', { label: mediaLabel, fileName: props.block.fileName })
+    const streamPath = props.block.path
     // Non-image media can be tens of MB; wait for explicit user intent before downloading.
-    const shouldFetch = isImage || loadMedia
+    const shouldFetch = !streamPath && (isImage || loadMedia)
 
     useEffect(() => {
         return () => {
@@ -261,7 +263,9 @@ export function GeneratedImageCard(props: { block: GeneratedImageBlock }) {
             <div className="mb-2 min-w-0 truncate text-xs font-medium text-[var(--app-hint)]">
                 {mediaHeader}
             </div>
-            {objectUrl ? (
+            {streamPath && loadMedia ? (
+                <SessionMedia api={ctx.api} sessionId={ctx.sessionId} path={streamPath} fileName={props.block.fileName} autoPlay />
+            ) : objectUrl ? (
                 isVideo ? (
                     <div className="flex min-h-32 min-w-[12rem] items-center justify-center rounded-xl bg-[var(--app-subtle-bg)]">
                         <video

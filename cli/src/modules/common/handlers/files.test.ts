@@ -1,8 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { chmod, mkdir, rm, stat, symlink, truncate, writeFile } from 'fs/promises'
+import { chmod, mkdir, rename, rm, stat, symlink, truncate, writeFile } from 'fs/promises'
 import { dirname, join } from 'path'
 import { tmpdir } from 'os'
 import { RpcHandlerManager } from '../../../api/rpc/RpcHandlerManager'
+import { registerStreamedMedia } from '../generatedImages'
 import { registerFileHandlers } from './files'
 import { cleanupUploadDir, registerUploadHandlers } from './uploads'
 
@@ -77,6 +78,29 @@ describe('file RPC handlers', () => {
             expect(otherSession).toMatchObject({ success: false, reason: 'outside-workspace' })
         } finally {
             await cleanupUploadDir('range-a')
+        }
+    })
+
+    it('reads large media outside the workspace only for the session that was shown it', async () => {
+        const outsideDir = await createTempDir('hapi-shown-media')
+        try {
+            const file = join(outsideDir, 'long.mp4')
+            await writeFile(file, 'abcdef')
+            await truncate(file, 25 * 1024 * 1024 + 1)
+            const shown = await registerStreamedMedia({ sessionId: 'shown-a', path: file })
+            const read = async (sessionId: string) => JSON.parse(await rpc.handleRequest({
+                method: 'session-test:readFileRange',
+                params: JSON.stringify({ sessionId, path: shown!.path, offset: 2, length: 3 })
+            })) as { success: boolean; content?: string; reason?: string }
+
+            expect(await read('shown-a')).toMatchObject({ content: Buffer.from('cde').toString('base64') })
+            expect(await read('shown-b')).toMatchObject({ success: false, reason: 'outside-workspace' })
+
+            await writeFile(join(outsideDir, 'other'), 'secret')
+            await rename(join(outsideDir, 'other'), file)
+            expect((await read('shown-a')).success).toBe(false)
+        } finally {
+            await rm(outsideDir, { recursive: true, force: true })
         }
     })
 

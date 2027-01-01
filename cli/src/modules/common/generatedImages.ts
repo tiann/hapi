@@ -1,9 +1,9 @@
 import { basename, extname } from 'node:path'
 import { constants } from 'node:fs'
 import { fileURLToPath } from 'node:url'
-import { open, type FileHandle } from 'node:fs/promises'
+import { open, realpath, stat, type FileHandle } from 'node:fs/promises'
 import { randomUUID } from 'node:crypto'
-import { asString, isObject } from '@hapi/protocol'
+import { asString, getPlayableMedia, isObject } from '@hapi/protocol'
 import { FILE_RANGE_MAX_BYTES, type FileReadResponse } from '@hapi/protocol/apiTypes'
 
 export type BoundedFileReadFailureReason = 'too-large' | 'not-regular-file' | 'file-changed'
@@ -403,6 +403,45 @@ function evictOldGeneratedImages(): void {
         }
         generatedImages.delete(oldestId)
     }
+}
+
+type FileIdentity = { dev: number; ino: number }
+
+const streamedMedia = new Map<string, FileIdentity>()
+
+function streamedMediaKey(sessionId: string, path: string): string {
+    return `${sessionId}\0${path}`
+}
+
+/**
+ * Let a session stream a video or audio file that is too large to keep in memory.
+ * The file stays where it is. Returns null if it is not playable or fits in memory.
+ */
+export async function registerStreamedMedia(args: {
+    sessionId: string
+    path: string
+    fileName?: string | null
+    videoOnly?: boolean
+}): Promise<{ id: string; path: string; fileName: string; mimeType: string } | null> {
+    const path = await realpath(args.path)
+    const media = getPlayableMedia(path)
+    const info = await stat(path)
+    const canStream = media?.kind === 'video' || (media?.kind === 'audio' && !args.videoOnly)
+    if (!media || !canStream || !info.isFile() || info.size <= MAX_GENERATED_IMAGE_BYTES) {
+        return null
+    }
+    streamedMedia.set(streamedMediaKey(args.sessionId, path), { dev: info.dev, ino: info.ino })
+    return {
+        id: randomUUID(),
+        path,
+        fileName: preserveSourceExtension(args.fileName || basename(path), path),
+        mimeType: media.mimeType,
+    }
+}
+
+/** The file that was shown, so that another file put at the same path is not served. */
+export function getStreamedMedia(sessionId: string, path: string): FileIdentity | null {
+    return streamedMedia.get(streamedMediaKey(sessionId, path)) ?? null
 }
 
 export function getGeneratedImage(id: string): GeneratedImageMetadata | null {

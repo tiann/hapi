@@ -7,7 +7,7 @@ import type { FileReadResponse, GeneratedImageResponse, ReadFileRangeRequest } f
 import { RPC_METHODS } from '@hapi/protocol/rpcMethods'
 import type { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager'
 import { validatePath } from '../pathSecurity'
-import { getGeneratedImage, readBoundedRegularFile, readFileRange } from '../generatedImages'
+import { getGeneratedImage, getStreamedMedia, readBoundedRegularFile, readFileRange } from '../generatedImages'
 import { classifyFileReadError, FileReadFailureError } from '../fileReadFailures'
 import { getErrorMessage, rpcError } from '../rpcResponses'
 import { isAuthorizedUploadFile, isPathWithinUploadDir } from './uploads'
@@ -118,7 +118,7 @@ export function registerFileHandlers(rpcHandlerManager: RpcHandlerManager, worki
         }
     })
 
-    // Uploaded files live outside the workspace, so this also accepts files uploaded to this session.
+    // Uploads and media shown by the agent can be outside the workspace, so this also accepts those of this session.
     rpcHandlerManager.registerHandler<ReadFileRangeRequest & { sessionId: string }, ReadFileResponse>(RPC_METHODS.ReadFileRange, async (data) => {
         try {
             if (isPathWithinUploadDir(data.path, data.sessionId)) {
@@ -127,6 +127,11 @@ export function registerFileHandlers(rpcHandlerManager: RpcHandlerManager, worki
             }
             const validation = validatePath(data.path, workingDirectory)
             if (!validation.valid) {
+                const shown = getStreamedMedia(data.sessionId, data.path)
+                if (shown) {
+                    return await readFileRange(data.path, data.offset, data.length, (identity) =>
+                        identity.dev === shown.dev && identity.ino === shown.ino)
+                }
                 throw new FileReadFailureError('outside-workspace', validation.error ?? 'Invalid file path')
             }
             const path = await resolveReadablePath(resolve(workingDirectory, data.path), workingDirectory)
