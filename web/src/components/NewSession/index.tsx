@@ -2554,6 +2554,7 @@ export function NewSession(props: {
                                 agent={agent}
                                 model={cursorEffortSelectValue}
                                 label={t('misc.variant')}
+                                searchable={false}
                                 options={cursorVariantSelectOptions}
                                 isDisabled={cursorModelPickersDisabled}
                                 isLoading={cursorModelsState.isLoading}

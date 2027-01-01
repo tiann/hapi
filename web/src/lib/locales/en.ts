@@ -1682,6 +1682,8 @@ export default {
   'misc.copilotAgentMode': 'Agent Mode',
   'misc.permissionMode': 'Permission Mode',
   'misc.model': 'Model',
+  'misc.searchModels': 'Search models by name or ID',
+  'misc.noMatchingModels': 'No matching models',
   'misc.otherModels': 'Other models',
   'misc.effort': 'Effort',
   'misc.fastMode': 'Fast Mode',

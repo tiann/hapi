@@ -184,6 +184,37 @@ describe('HappyComposer generic model/effort value buttons', () => {
         expect(screen.queryByText('Effort')).toBeNull()
     })
 
+    it('filters the sheet by ID without sending the draft or changing the model on Enter', () => {
+        const onModelChange = vi.fn()
+        renderComposer('claude', {
+            model: 'opus',
+            availableModelOptions: [
+                { value: 'opus', label: 'Opus' },
+                { value: 'old-a', label: 'Earlier A', group: 'Other models' },
+                { value: 'old-b', label: 'Earlier B', group: 'Other models' },
+            ],
+            onModelChange,
+        })
+        fireEvent.click(screen.getByRole('button', { name: 'Opus' }))
+        const search = screen.getByRole('searchbox')
+        fireEvent.change(search, { target: { value: 'missing' } })
+        expect(screen.getByText('No matching models')).toHaveAttribute('role', 'status')
+        expect(screen.queryByText('Other models')).toBeNull()
+        fireEvent.change(search, { target: { value: '' } })
+        expect(screen.getByRole('button', { name: 'Opus', pressed: true })).toBeInTheDocument()
+        expect(screen.getByText('Earlier A')).toBeInTheDocument()
+        fireEvent.change(search, { target: { value: ' OLD-B ' } })
+        expect(screen.queryByText('Earlier A')).toBeNull()
+        expect(screen.getByText('Other models')).toBeInTheDocument()
+        expect(fireEvent.keyDown(search, { key: 'Enter' })).toBe(false)
+        expect(runtime.sentIntents).toEqual([])
+        expect(onModelChange).not.toHaveBeenCalled()
+        fireEvent.click(screen.getByRole('button', { name: 'Earlier B' }))
+        expect(onModelChange).toHaveBeenCalledWith('old-b')
+        fireEvent.click(screen.getByRole('button', { name: 'Opus' }))
+        expect(screen.getByRole('searchbox')).toHaveValue('')
+    })
+
     it('heads grouped model rows with their group name once', () => {
         renderComposer('claude', {
             model: 'opus',
@@ -335,6 +366,24 @@ describe('HappyComposer generic model/effort value buttons', () => {
         expect(screen.getByRole('button', { name: 'Settings' })).toBeTruthy()
     })
 
+    it('keeps the Pi provider when searching from the settings gear on a narrow screen', () => {
+        runtime.narrowViewport = true
+        const onModelChange = vi.fn()
+        renderComposer('pi', {
+            piModels: [
+                { provider: 'first', modelId: 'same', name: 'Fast', reasoning: true },
+                { provider: 'second', modelId: 'same', name: 'Fast', reasoning: true },
+            ],
+            piSelectedModel: { provider: 'first', modelId: 'same' },
+            onModelChange,
+        })
+        fireEvent.click(screen.getByRole('button', { name: 'Settings' }))
+        fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'second/same' } })
+        expect(screen.queryByText('First')).toBeNull()
+        fireEvent.click(screen.getByRole('button', { name: 'Fast' }))
+        expect(onModelChange).toHaveBeenCalledWith({ provider: 'second', modelId: 'same' })
+    })
+
     it('opens the settings sheet with provider-grouped model rows for Pi', () => {
         renderComposer('pi', {
             piModels: [
@@ -474,8 +523,10 @@ describe('HappyComposer generic model/effort value buttons', () => {
                 : [],
         })
         fireEvent.click(screen.getByRole('button', { name: 'Composer 2.5' }))
+        fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'gpt' } })
         fireEvent.click(screen.getByRole('button', { name: 'GPT-5.5' }))
         // Browsing: no request, and no variant of the unapplied base is marked.
+        expect(screen.queryByRole('searchbox')).toBeNull()
         expect(onModelChange).not.toHaveBeenCalled()
         expect(screen.getByRole('button', { name: 'Medium' }).innerHTML).not.toContain('bg-[var(--app-link)]')
         // Going back leaves the session untouched.

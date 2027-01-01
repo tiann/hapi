@@ -13,7 +13,6 @@ import {
     type KeyboardEvent as ReactKeyboardEvent,
     type MutableRefObject,
     type SyntheticEvent as ReactSyntheticEvent,
-    Fragment,
     useCallback,
     useEffect,
     useImperativeHandle,
@@ -53,6 +52,7 @@ import { useComposerDraft } from '@/hooks/useComposerDraft'
 import { saveDraftAttachments, type AttachmentDraftInput } from '@/lib/composer-attachment-drafts'
 import { persistInactiveComposerAttachments, setComposerDraftSnapshot, updateComposerDraftTextSnapshot, attachmentDraftRevision, resetInactiveComposerAttachmentVisibility } from '@/lib/composer-draft-transfer'
 import { useComposerEnterBehavior } from '@/hooks/useComposerEnterBehavior'
+import { ModelSearchList } from '@/components/ModelSearchList'
 import { FloatingOverlay } from '@/components/ChatInput/FloatingOverlay'
 import { Autocomplete } from '@/components/ChatInput/Autocomplete'
 import { ClaudePluginStatus } from '@/components/AssistantChat/ClaudePluginStatus'
@@ -2123,97 +2123,34 @@ export function HappyComposer(props: {
                                 <div className="px-3 pb-1 text-xs font-semibold text-[var(--app-hint)]">
                                     {t('misc.model')}
                                 </div>
-                                {agentFlavor === 'pi'
-                                    ? piModelGroups?.map((group) => (
-                                        <div key={group.provider}>
-                                            <div className="px-3 pt-2 pb-0.5 text-xs font-medium text-[var(--app-hint)]">
-                                                {group.label}
-                                            </div>
-                                            {group.models.map((piModel) => {
-                                                const piRowSelected = piSelectedModel
-                                                    ? piSelectedModel.provider === piModel.provider
-                                                        && piSelectedModel.modelId === piModel.modelId
-                                                    : model === piModel.modelId
-                                                return (
-                                                <button
-                                                    key={`${piModel.provider}:${piModel.modelId}`}
-                                                    type="button"
-                                                    disabled={modelEffortControlsDisabled}
-                                                    className={`flex w-full items-center gap-2 px-3 py-2 text-left text-sm transition-colors ${
-                                                        modelEffortControlsDisabled
-                                                            ? 'cursor-not-allowed opacity-50'
-                                                            : 'cursor-pointer hover:bg-[var(--app-secondary-bg)]'
-                                                    }`}
-                                                    onClick={() => handleModelChange({ provider: piModel.provider, modelId: piModel.modelId })}
-                                                    onMouseDown={(e) => e.preventDefault()}
-                                                >
-                                                    <div
-                                                        className={`flex h-4 w-4 items-center justify-center rounded-full border-2 ${
-                                                            piRowSelected
-                                                                ? 'border-[var(--app-link)]'
-                                                                : 'border-[var(--app-hint)]'
-                                                    }`}
-                                                    >
-                                                        {piRowSelected && (
-                                                            <div className="h-2 w-2 rounded-full bg-[var(--app-link)]" />
-                                                        )}
-                                                    </div>
-                                                    <span className={piRowSelected ? 'text-[var(--app-link)]' : ''}>
-                                                        {piModel.name ?? piModel.modelId}
-                                                    </span>
-                                                </button>
-                                                )
-                                            })}
-                                        </div>
-                                    ))
-                                    : modelOptions.map((option, index) => {
-                                        const isSelected = selectedModelBase !== undefined
-                                            ? selectedModelBase === option.value
-                                            : model === option.value
-                                        const startsGroup = option.group !== undefined
-                                            && option.group !== modelOptions[index - 1]?.group
-                                        return (
-                                        <Fragment key={option.value ?? 'auto'}>
-                                        {startsGroup ? (
-                                            <div className="px-3 pt-2 pb-0.5 text-xs font-medium text-[var(--app-hint)]">
-                                                {option.group}
-                                            </div>
-                                        ) : null}
-                                        <button
-                                            type="button"
-                                            disabled={modelEffortControlsDisabled}
-                                            className={`flex w-full items-center gap-2 px-3 py-2 text-left text-sm transition-colors ${
-                                                modelEffortControlsDisabled
-                                                    ? 'cursor-not-allowed opacity-50'
-                                                    : 'cursor-pointer hover:bg-[var(--app-secondary-bg)]'
-                                            }`}
-                                            onClick={() => {
-                                                if (resolveModelVariantsForBase) {
-                                                    handleCursorModelRowClick(option.value)
-                                                } else {
-                                                    handleModelChange(option.value)
-                                                }
-                                            }}
-                                            onMouseDown={(e) => e.preventDefault()}
-                                        >
-                                            <div
-                                                className={`flex h-4 w-4 items-center justify-center rounded-full border-2 ${
-                                                    isSelected
-                                                        ? 'border-[var(--app-link)]'
-                                                        : 'border-[var(--app-hint)]'
-                                                }`}
-                                            >
-                                                {isSelected && (
-                                                    <div className="h-2 w-2 rounded-full bg-[var(--app-link)]" />
-                                                )}
-                                            </div>
-                                            <span className={isSelected ? 'text-[var(--app-link)]' : ''}>
-                                                {option.label}
-                                            </span>
-                                        </button>
-                                        </Fragment>
-                                        )
-                                    })}
+                                {agentFlavor === 'pi' ? (
+                                    <ModelSearchList
+                                        key={sessionId}
+                                        options={(piModelGroups ?? []).flatMap(group => group.models.map(item => ({
+                                            value: `${item.provider}/${item.modelId}`,
+                                            label: item.name ?? item.modelId,
+                                            group: group.label,
+                                            item
+                                        })))}
+                                        selectedValue={selectedPiModel && `${selectedPiModel.provider}/${selectedPiModel.modelId}`}
+                                        disabled={modelEffortControlsDisabled}
+                                        onSelect={({ item }) => handleModelChange({ provider: item.provider, modelId: item.modelId })}
+                                    />
+                                ) : (
+                                    <ModelSearchList
+                                        key={sessionId}
+                                        options={modelOptions}
+                                        selectedValue={selectedModelBase !== undefined ? selectedModelBase : model}
+                                        disabled={modelEffortControlsDisabled}
+                                        onSelect={option => {
+                                            if (resolveModelVariantsForBase) {
+                                                handleCursorModelRowClick(option.value)
+                                            } else {
+                                                handleModelChange(option.value)
+                                            }
+                                        }}
+                                    />
+                                )}
                             </div>
                         ) : null}
 
@@ -2506,9 +2443,8 @@ export function HappyComposer(props: {
     }, [
         showSettings,
         settingsSection,
+        sessionId,
         agentFlavor,
-        piModels,
-        piSelectedModel,
         selectedPiModel,
         showCollaborationSettings,
         showCopilotAgentModeSettings,

@@ -22,6 +22,20 @@ function renderSelector(overrides: Partial<Parameters<typeof AgyModelSelector>[0
 }
 
 describe('AgyModelSelector', () => {
+    it('can return to the default from search when the selected model is no longer listed', () => {
+        const onModelChange = vi.fn()
+        renderSelector({
+            availableModels: [{ modelId: 'new-model', name: 'New' }],
+            selectedModel: 'old-model',
+            onModelChange
+        })
+        fireEvent.click(screen.getByRole('button', { name: /Search models/ }))
+        expect(screen.getByRole('button', { name: /old-model.*no longer listed/, pressed: true })).toBeInTheDocument()
+        fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'def' } })
+        fireEvent.click(screen.getByRole('button', { name: 'Default' }))
+        expect(onModelChange).toHaveBeenCalledWith(null)
+    })
+
     it('says it is fetching models, which is what the wait is actually spent on', () => {
         renderSelector({ isLoading: true })
 

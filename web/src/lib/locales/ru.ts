@@ -1443,6 +1443,8 @@ export default {
   'misc.copilotAgentMode': 'Режим агента',
   'misc.permissionMode': 'Режим разрешений',
   'misc.model': 'Модель',
+  'misc.searchModels': 'Поиск моделей по названию или ID',
+  'misc.noMatchingModels': 'Подходящих моделей нет',
   'misc.effort': 'Уровень рассуждений',
   'misc.fastMode': 'Быстрый режим',
   'misc.fastModeStandard': 'Стандартный',

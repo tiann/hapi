@@ -1,6 +1,7 @@
 import { getAgyModelLabel } from '@hapi/protocol'
 import { useTranslation } from '@/lib/use-translation'
 import type { AgyModelSummary } from '@/types/api'
+import { ModelSelectControl } from './ModelSelectControl'
 
 export type AgyModelSelectorProps = {
     machineId: string | null
@@ -104,23 +105,19 @@ export function AgyModelSelector(props: AgyModelSelectorProps) {
                             <RetryButton onRetry={props.onRetry} isFetching={props.isFetching} />
                         </div>
                     ) : null}
-                    <select
-                        data-testid="agy-model-list"
+                    <ModelSelectControl
+                        testId="agy-model-list"
                         value={props.selectedModel ?? ''}
-                        onChange={(e) => props.onModelChange(e.target.value || null)}
-                        className="w-full px-3 py-2 text-sm rounded-lg border border-[var(--app-divider)] bg-[var(--app-bg)] text-[var(--app-text)] focus:outline-none focus:ring-2 focus:ring-[var(--app-link)] disabled:opacity-50"
-                    >
-                        <option value="">{t('newSession.model.default')}</option>
-                        {withSelectedModel(
-                            props.availableModels,
-                            props.selectedModel,
-                            t('newSession.agyModel.notListed')
-                        ).map((model) => (
-                            <option key={model.modelId} value={model.modelId}>
-                                {model.name ?? model.modelId}
-                            </option>
-                        ))}
-                    </select>
+                        onChange={value => props.onModelChange(value || null)}
+                        options={[
+                            { value: '', label: t('newSession.model.default') },
+                            ...withSelectedModel(
+                                props.availableModels,
+                                props.selectedModel,
+                                t('newSession.agyModel.notListed')
+                            ).map(model => ({ value: model.modelId, label: model.name ?? model.modelId }))
+                        ]}
+                    />
                 </div>
             )}
         </div>

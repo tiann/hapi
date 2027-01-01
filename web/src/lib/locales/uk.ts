@@ -1681,6 +1681,8 @@ export default {
   'misc.copilotAgentMode': 'Режим агента',
   'misc.permissionMode': 'Режим дозволу',
   'misc.model': 'Модель',
+  'misc.searchModels': 'Пошук моделей за назвою або ID',
+  'misc.noMatchingModels': 'Немає відповідних моделей',
   'misc.otherModels': 'Інші моделі',
   'misc.effort': 'Зусилля',
   'misc.fastMode': 'Швидкий режим',
