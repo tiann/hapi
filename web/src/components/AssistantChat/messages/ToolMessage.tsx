@@ -317,7 +317,8 @@ export function GeneratedImageCard(props: { block: GeneratedImageBlock }) {
                             <a
                                 href={objectUrl}
                                 download={props.block.fileName}
-                                data-hapi-share-action="true"
+                                data-hapi-generated-media-download="true"
+                                data-hapi-share-export-exclude="true"
                                 className="py-1 text-xs text-[var(--app-link)] hover:underline"
                             >
                                 {t('file.page.download')}
