@@ -64,6 +64,19 @@ describe('mergeSessions keeps session groups together', () => {
         expect(leaderOf(sibling.id)).toBe(heir.id)
     })
 
+    it('does not hand members to a survivor that is a member of another group', async () => {
+        const { cache, make, leaderOf } = setup()
+        const leader = make('leader')
+        const member = make('member', leader.id)
+        const otherLeader = make('other-leader')
+        const survivor = make('survivor', otherLeader.id)
+
+        await cache.mergeSessions(leader.id, survivor.id, 'default')
+
+        expect(leaderOf(survivor.id)).toBe(otherLeader.id)
+        expect(leaderOf(member.id)).not.toBe(survivor.id)
+    })
+
     it('leaves the groups alone when the source row is kept', async () => {
         const { cache, make, leaderOf } = setup()
         const leader = make('leader')

@@ -891,6 +891,13 @@ describe('machines routes', () => {
                         ? { id, namespace, metadata: { groupLeaderId: row.groupLeaderId } }
                         : undefined
                 },
+                resolveSpawnGroupLeader: (parentId: string, namespace: string) => {
+                    const row = sessions[parentId]
+                    if (!row || row.namespace !== namespace) return undefined
+                    const leader = row.groupLeaderId
+                    if (leader && sessions[leader]?.namespace === namespace) return leader
+                    return parentId
+                },
                 spawnSession: async (...args: unknown[]) => {
                     captured = args
                     return { type: 'success', sessionId: 's-1' }
@@ -1497,5 +1504,41 @@ describe('machines routes', () => {
         expect((await app.request('/api/machines/machine-2/agent-quotas')).status).toBe(200)
         expect((await app.request('/api/machines/machine-2/agent-quotas?refresh=1')).status).toBe(200)
         expect(calls).toEqual([{ refresh: false }, { refresh: true }])
+    })
+})
+
+describe('spawn group leader resolution', () => {
+    it('uses parent as leader when parent leader was deleted', async () => {
+        const machine = createMachine()
+        let capturedGroupLeaderId: string | undefined
+        const parent = { id: 'parent-1', namespace: 'default', metadata: { groupLeaderId: 'deleted-leader' } }
+        const engine = {
+            getMachine: () => machine,
+            getSessionByNamespace: (id: string) => id === 'parent-1' ? parent : undefined,
+            resolveSpawnGroupLeader: (parentId: string, namespace: string) => {
+                if (parentId === 'parent-1' && namespace === 'default') return 'parent-1'
+                return undefined
+            },
+            spawnSession: async (...args: unknown[]) => {
+                capturedGroupLeaderId = args[18] as string | undefined
+                return { type: 'success' as const, sessionId: 'child-1' }
+            }
+        } as Partial<SyncEngine>
+
+        const app = new Hono<WebAppEnv>()
+        app.use('*', async (c, next) => {
+            c.set('namespace', 'default')
+            await next()
+        })
+        app.route('/api', createMachinesRoutes(() => engine as SyncEngine))
+
+        const response = await app.request('/api/machines/machine-1/spawn', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ directory: '/tmp/project', parentSessionId: 'parent-1' })
+        })
+
+        expect(response.status).toBe(200)
+        expect(capturedGroupLeaderId).toBe('parent-1')
     })
 })
