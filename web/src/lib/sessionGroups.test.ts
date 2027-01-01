@@ -69,6 +69,20 @@ describe('layoutSessionGroups', () => {
         expect(ids(layout.membersByLeader.get('leader'))).toEqual(['m1'])
     })
 
+    it('retains group membership without restoring an empty container for separate rows', () => {
+        const leader = makeSession('leader', { globalPinned: true })
+        const members = ['m1', 'm2'].map(id => makeSession(id, { groupLeaderId: leader.id }))
+        const sessions = [leader, ...members]
+        const separate = new Set(['m1', 'm2'])
+
+        const layout = layoutSessionGroups(sessions, members, separate)
+
+        expect(layout.topLevel).toEqual([])
+        expect(layout.membersByLeader.get(leader.id)).toEqual(members)
+        expect(layout.leaderIdByMember.get('m1')).toBe(leader.id)
+        expect(layoutSessionGroups(sessions, sessions, separate).topLevel).toEqual([leader])
+    })
+
     it('shows only the members that passed the filter', () => {
         const leader = makeSession('leader')
         const m1 = makeSession('m1', { groupLeaderId: 'leader' })

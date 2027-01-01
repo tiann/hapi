@@ -131,6 +131,32 @@ describe('SessionList session groups', () => {
         expect(toggle).not.toHaveTextContent(/waiting/)
     })
 
+    it('shows only the waiting member when Blocked only filters out its leader', () => {
+        renderList(groupSessions({ pendingRequestsCount: 1, pendingRequestKinds: ['permission'] }))
+        fireEvent.click(screen.getByRole('button', { name: 'Sort and filter' }))
+        fireEvent.click(screen.getByRole('menuitemcheckbox', { name: 'Blocked only' }))
+
+        expect(within(screen.getByTestId('blocked-section')).getByRole('button', { name: /Fix login/ })).toBeInTheDocument()
+        expect(screen.queryByRole('button', { name: /Release leader/ })).not.toBeInTheDocument()
+    })
+
+    it('restores a filtered leader only while a matching member still nests under it', () => {
+        const [leader, blocked, other] = groupSessions({
+            lastNotify: { status: 'blocked', note: 'Needs a decision', at: Date.now() },
+        })
+        renderList([leader, blocked, { ...other, metadata: { ...other.metadata!, name: 'Fix docs' } }])
+        fireEvent.click(screen.getByRole('button', { name: /^Search sessions/ }))
+        const search = screen.getByPlaceholderText(/^Search title/)
+        fireEvent.change(search, { target: { value: 'login' } })
+        expect(screen.getAllByRole('button', { name: /Fix login/ })).toHaveLength(1)
+        expect(screen.queryByRole('button', { name: /Release leader/ })).not.toBeInTheDocument()
+
+        fireEvent.change(search, { target: { value: 'Fix' } })
+        expect(screen.getByRole('button', { name: /Release leader/ })).toBeInTheDocument()
+        expect(within(screen.getByTestId('session-group-members')).getByRole('button', { name: /Fix docs/ })).toBeInTheDocument()
+        expect(screen.getAllByRole('button', { name: /Fix login/ })).toHaveLength(1)
+    })
+
     it('keeps the leader as the container of a member that matches a search', () => {
         renderList(groupSessions())
 
