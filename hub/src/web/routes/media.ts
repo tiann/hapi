@@ -105,7 +105,8 @@ export function createMediaStreamRoutes(jwtSecret: Uint8Array, getSyncEngine: ()
         const etag = `"${size}-${modified}"`
         const headers: Record<string, string> = {
             'Accept-Ranges': 'bytes',
-            'Cache-Control': `private, max-age=${MEDIA_TOKEN_TTL_SECONDS}`,
+            // `no-transform` also stops the hub from compressing a range, which would break its offsets.
+            'Cache-Control': `private, no-transform, max-age=${MEDIA_TOKEN_TTL_SECONDS}`,
             'Content-Type': media.mimeType,
             'Referrer-Policy': 'no-referrer',
             'X-Content-Type-Options': 'nosniff',

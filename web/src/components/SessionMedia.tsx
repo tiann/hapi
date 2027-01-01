@@ -28,6 +28,8 @@ export function SessionMedia(props: {
         queryFn: () => api.getSessionMediaUrl(sessionId, path),
         staleTime: URL_REFRESH_MS,
         refetchInterval: URL_REFRESH_MS,
+        // Polling pauses in a background tab, so catch up as soon as the user returns.
+        refetchOnWindowFocus: true,
         gcTime: 0,
         retry: false
     })
@@ -41,15 +43,18 @@ export function SessionMedia(props: {
     const url = pinnedUrl ?? latestUrl
     const kind = getPlayableMedia(path)?.kind
     const pinUrl = () => setPinnedUrl(url)
-    const onError = (event: SyntheticEvent<HTMLElement>) => {
-        // The first URL may have expired while the player stayed open: go on with the latest one.
-        if (url !== latestUrl) {
-            const element = event.currentTarget
-            resumeAtRef.current = element instanceof HTMLMediaElement ? element.currentTime : 0
-            setPinnedUrl(latestUrl)
-            return
+    const onError = async (event: SyntheticEvent<HTMLElement>) => {
+        const element = event.currentTarget
+        const position = element instanceof HTMLMediaElement ? element.currentTime : 0
+        // The URL may have expired while the player stayed open: go on with a valid one.
+        const isLatestValid = Date.now() - query.dataUpdatedAt < URL_REFRESH_MS
+        const latest = isLatestValid ? query.data : (await query.refetch()).data
+        if (latest?.success && latest.url !== url) {
+            resumeAtRef.current = position
+            setPinnedUrl(latest.url)
+        } else {
+            setFailedUrl(url)
         }
-        setFailedUrl(url)
     }
     const onLoadedMetadata = (event: SyntheticEvent<HTMLMediaElement>) => {
         pinUrl()

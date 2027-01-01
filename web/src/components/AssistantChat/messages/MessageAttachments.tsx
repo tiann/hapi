@@ -53,17 +53,28 @@ function FileAttachment(props: { attachment: AttachmentMetadata }) {
             </div>
         </>
     )
-    const className = 'flex w-full items-center gap-2 rounded-lg bg-[var(--app-bg)] px-3 py-2 text-left'
+    const className = 'flex items-center gap-2 rounded-lg bg-[var(--app-bg)] px-3 py-2'
     if (!playable) return <div className={className}>{content}</div>
     return (
         <div className="flex flex-col gap-2">
-            {/* Nothing is downloaded until the user opens the file. */}
-            <button type="button" className={className} aria-expanded={open} onClick={() => setOpen(!open)}>
+            <div className={`relative ${className} pr-9`}>
                 {content}
-                <ArrowRightIcon className={`h-4 w-4 shrink-0 text-[var(--app-hint)] transition-transform ${open ? 'rotate-90' : ''}`} />
-            </button>
+                {/* Covers the card instead of wrapping it: shared screenshots drop buttons but keep the file name. */}
+                <button
+                    type="button"
+                    className="absolute inset-0 flex items-center justify-end rounded-lg px-3"
+                    aria-label={attachment.filename}
+                    aria-expanded={open}
+                    onClick={() => setOpen(!open)}
+                >
+                    <ArrowRightIcon className={`h-4 w-4 text-[var(--app-hint)] transition-transform ${open ? 'rotate-90' : ''}`} />
+                </button>
+            </div>
+            {/* Nothing is downloaded until the user opens the file. */}
             {open ? (
-                <SessionMedia api={api} sessionId={sessionId} path={attachment.path} fileName={attachment.filename} autoPlay />
+                <div data-hapi-share-exclude="true">
+                    <SessionMedia api={api} sessionId={sessionId} path={attachment.path} fileName={attachment.filename} autoPlay />
+                </div>
             ) : null}
         </div>
     )

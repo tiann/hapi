@@ -31,7 +31,7 @@ it('loads an uploaded video only after it is opened, and offers a download when 
     expect(getSessionMediaUrl).toHaveBeenCalledWith('s1', '/tmp/hapi-blobs/s1-x/clip.mov')
 
     fireEvent.error(container.querySelector('video')!)
-    expect(container.querySelector('video')).toBeNull()
+    await waitFor(() => expect(container.querySelector('video')).toBeNull())
     expect(screen.getByRole('link').getAttribute('href')).toBe('/api/media/token?download=clip.mov')
 })
 
@@ -50,13 +50,16 @@ it('continues at the same position with a new URL after the first one expired', 
     await waitFor(() => expect(container.querySelector('video')).not.toBeNull())
     const video = container.querySelector('video')!
     fireEvent.loadedMetadata(video)
-    await client.refetchQueries()
-    await waitFor(() => expect(screen.getByRole('link').getAttribute('href')).toContain('/api/media/new'))
     expect(video.getAttribute('src')).toBe('/api/media/old')
 
+    // The tab was in the background, so nothing renewed the URL before the seek failed.
+    const now = Date.now()
+    vi.spyOn(Date, 'now').mockReturnValue(now + 5 * 60 * 60 * 1000)
     video.currentTime = 33
     fireEvent.error(video)
-    expect(video.getAttribute('src')).toBe('/api/media/new')
+    await waitFor(() => expect(video.getAttribute('src')).toBe('/api/media/new'))
+    expect(screen.getByRole('link').getAttribute('href')).toContain('/api/media/new')
+    vi.restoreAllMocks()
     video.currentTime = 0
     fireEvent.loadedMetadata(video)
     expect(video.currentTime).toBe(33)

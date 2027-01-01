@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'bun:test'
 import { Hono } from 'hono'
+import { compress } from 'hono/compress'
 import { jwtVerify } from 'jose'
 import { FILE_RANGE_MAX_BYTES, type ReadFileRangeRequest } from '@hapi/protocol/apiTypes'
 import type { Session, SyncEngine } from '../../sync/syncEngine'
@@ -23,6 +24,7 @@ function setup() {
         }
     } as unknown as SyncEngine
     const app = new Hono<WebAppEnv>()
+    app.use('*', compress())
     app.route('/api', createMediaStreamRoutes(secret, () => engine))
     app.use('/api/*', createAuthMiddleware(secret))
     app.route('/api', createMediaUrlRoutes(secret, () => engine))
@@ -82,6 +84,15 @@ describe('media routes', () => {
         // The voice WebSocket gate checks only the signature.
         await expect(jwtVerify(url.split('/').pop()!, secret)).rejects.toThrow()
         expect(redactMediaToken(`--> GET ${url}?download=a 206 3ms`)).toBe('--> GET /api/media/[redacted]?download=a 206 3ms')
+    })
+
+    it('sends BMP ranges uncompressed', async () => {
+        const token = await signMediaToken(secret, { sessionId: 's1', namespace: 'default', path: 'image.bmp' })
+        const response = await setup().app.request(`/api/media/${token}`, {
+            headers: { range: 'bytes=0-4095', 'accept-encoding': 'gzip' }
+        })
+        expect(response.headers.get('content-encoding')).toBeNull()
+        expect(Buffer.from(await response.arrayBuffer()).equals(video.subarray(0, 4096))).toBe(true)
     })
 
     it('refuses files that could run scripts', async () => {
