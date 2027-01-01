@@ -36,6 +36,7 @@ final class GeneratedMediaPresentation {
     private(set) var isLoading = false
     private(set) var loadFailed = false
     private(set) var playbackUnavailable = false
+    private(set) var originalFailed = false
     @ObservationIgnored private var loadGeneration = UUID()
 
     init(block: GeneratedImageBlock, initialImage: UIImage? = nil) {
@@ -84,6 +85,20 @@ final class GeneratedMediaPresentation {
         } catch {
             if !Task.isCancelled, loadGeneration == generation { loadFailed = true }
         }
+    }
+
+    /// HEIC photos are often wanted as files, so their cards keep Save or share.
+    var offersOriginal: Bool {
+        kind == .image && ["image/heic", "image/heif"].contains(block.mimeType?.lowercased())
+    }
+
+    /// Stages the original bytes for sharing. Returns whether they are ready.
+    func loadOriginal(using loader: GeneratedMediaLoader) async -> Bool {
+        if file == nil {
+            file = try? await loader.file(for: block.imageId, fileName: block.fileName, mimeType: block.mimeType)
+        }
+        originalFailed = file == nil
+        return file != nil
     }
 
     func playbackFailed() {

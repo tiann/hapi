@@ -3,7 +3,7 @@ import { constants, type Stats } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { open, realpath, type FileHandle } from 'node:fs/promises'
 import { randomUUID } from 'node:crypto'
-import { asString, getPlayableMedia, isObject } from '@hapi/protocol'
+import { asString, getPlayableMedia, isHeicImage, isObject } from '@hapi/protocol'
 import { FILE_RANGE_MAX_BYTES, type FileReadResponse } from '@hapi/protocol/apiTypes'
 
 export type BoundedFileReadFailureReason = 'too-large' | 'not-regular-file' | 'file-changed'
@@ -168,6 +168,10 @@ export function detectImageMimeType(bytes: Uint8Array): string | null {
         && ascii(bytes, 4, 8) === 'ftyp'
         && (ascii(bytes, 8, 12) === 'avif' || ascii(bytes, 8, 12) === 'avis')) {
         return 'image/avif'
+    }
+
+    if (isHeicImage(bytes)) {
+        return 'image/heic'
     }
 
     return null

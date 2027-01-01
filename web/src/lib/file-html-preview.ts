@@ -34,6 +34,8 @@ function extensionOf(path: string): string {
 
 /** Images and fonts only: other file types (JSON, keys, configs) are never read into the preview. */
 function isInlinableMediaAsset(path: string): boolean {
+    // Most browsers cannot decode HEIC inside the sandboxed preview; do not spend the asset budget on it.
+    if (/\.hei[cf]$/i.test(path)) return false
     return resolveImageMimeType(path) !== null || FONT_EXTENSIONS.has(extensionOf(path))
 }
 

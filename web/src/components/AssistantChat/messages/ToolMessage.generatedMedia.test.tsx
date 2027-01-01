@@ -383,4 +383,23 @@ describe('GeneratedImageCard media fetch', () => {
         expect(screen.getByRole('link', { name: /Download clip\.mp4/ }).closest('[data-hapi-generated-media-id]')).toHaveAttribute('data-hapi-generated-media-loaded', 'true')
         expect(screen.getByRole('link', { name: /Download clip\.mp4/ })).toHaveAttribute('data-hapi-generated-media-download', 'true')
     })
+
+    it('offers the original HEIC file, and a file card when it cannot be decoded', async () => {
+        renderCard({ mimeType: 'image/heic' })
+
+        const image = await screen.findByRole('img', { name: 'clip.mp4' })
+        expect(screen.getByRole('link', { name: 'Download file' })).toHaveAttribute('download', 'clip.mp4')
+        fireEvent.error(image)
+
+        expect(await screen.findByRole('link', { name: /Download clip\.mp4/ })).toHaveAttribute('download', 'clip.mp4')
+    })
+
+    it('offers the file when the browser cannot play a video', async () => {
+        renderCard({ mimeType: 'video/mp4' })
+        fireEvent.click(screen.getByRole('button', { name: 'Load video' }))
+        await waitFor(() => expect(document.querySelector('video')).not.toBeNull())
+        fireEvent.error(document.querySelector('video')!)
+
+        expect(screen.getByRole('link', { name: /Download clip\.mp4/ })).toHaveAttribute('download', 'clip.mp4')
+    })
 })

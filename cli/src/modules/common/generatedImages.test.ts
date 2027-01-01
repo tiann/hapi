@@ -18,6 +18,7 @@ describe('generatedImages', () => {
         expect(detectImageMimeType(Buffer.from('GIF89a'))).toBe('image/gif')
         expect(detectImageMimeType(Buffer.from('RIFFxxxxWEBP'))).toBe('image/webp')
         expect(detectImageMimeType(Buffer.from([0x00, 0x00, 0x00, 0x1c, 0x66, 0x74, 0x79, 0x70, 0x61, 0x76, 0x69, 0x66]))).toBe('image/avif')
+        expect(detectImageMimeType(Buffer.from('\0\0\0\x18ftypheic\0\0\0\0mif1heic', 'latin1'))).toBe('image/heic')
     })
 
     it('detects supported video MIME types from file bytes', () => {

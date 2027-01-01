@@ -34,6 +34,7 @@ import { useQuery } from '@tanstack/react-query'
 import { useAppContext } from '@/lib/app-context'
 import { queryKeys } from '@/lib/query-keys'
 import { useSessionDirectory } from '@/hooks/queries/useSessionDirectory'
+import { useHeicFallback } from '@/hooks/useHeicFallback'
 import { resolveImageMimeType } from '@/lib/file-markdown-preview'
 import { remarkSessionPathLinks } from '@/lib/remark-session-path-links'
 import { buildSessionReferencePath, parseSessionPathHref } from '@/lib/sessionReference'
@@ -1012,7 +1013,8 @@ function SessionFileImage(props: ComponentPropsWithoutRef<'img'> & { sessionId: 
     const src = query.data?.success && query.data.content && mimeType
         ? `data:${mimeType};base64,${query.data.content}`
         : undefined
-    return <img {...imgProps} src={src} className={cn('aui-md-img my-3 max-w-full rounded-xl', props.className)} />
+    const image = useHeicFallback(src ?? '', props.onError)
+    return <img {...imgProps} src={image.src || undefined} onError={image.onError} className={cn('aui-md-img my-3 max-w-full rounded-xl', props.className)} />
 }
 
 function Image(props: ComponentPropsWithoutRef<'img'>) {
