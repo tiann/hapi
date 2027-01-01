@@ -223,7 +223,7 @@ describe('HappyComposer generic model/effort value buttons', () => {
         expect(fireEvent.keyDown(search, { key: 'Enter' })).toBe(false)
         expect(runtime.sentIntents).toEqual([])
         expect(onModelChange).not.toHaveBeenCalled()
-        fireEvent.click(screen.getByRole('button', { name: 'Earlier B' }))
+        fireEvent.click(screen.getByRole('button', { name: 'Earlier B (Other models)' }))
         expect(onModelChange).toHaveBeenCalledWith('old-b')
         fireEvent.click(screen.getByRole('button', { name: 'Opus' }))
         expect(screen.getByRole('searchbox')).toHaveValue('')
@@ -240,7 +240,7 @@ describe('HappyComposer generic model/effort value buttons', () => {
         })
         fireEvent.click(screen.getByRole('button', { name: 'Opus 5.5' }))
         expect(screen.getAllByText('Other models')).toHaveLength(1)
-        expect(screen.getByRole('button', { name: 'Opus 4.7' })).toBeTruthy()
+        expect(screen.getByRole('button', { name: 'Opus 4.7 (Other models)' })).toBeTruthy()
     })
 
     it('offers only the effort levels the current Claude model accepts', () => {
@@ -454,9 +454,11 @@ describe('HappyComposer generic model/effort value buttons', () => {
             onModelChange,
         })
         fireEvent.click(screen.getByRole('button', { name: 'Settings' }))
+        expect(screen.getByRole('button', { name: 'Fast (First)', pressed: true })).toBeInTheDocument()
+        expect(screen.getByRole('button', { name: 'Fast (Second)', pressed: false })).toBeInTheDocument()
         fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'second/same' } })
         expect(screen.queryByText('First')).toBeNull()
-        fireEvent.click(screen.getByRole('button', { name: 'Fast' }))
+        fireEvent.click(screen.getByRole('button', { name: 'Fast (Second)' }))
         expect(onModelChange).toHaveBeenCalledWith({ provider: 'second', modelId: 'same' })
     })
 
@@ -519,11 +521,8 @@ describe('HappyComposer generic model/effort value buttons', () => {
             piSelectedModel: { provider: 'vertex', modelId: 'gemini-2.5-pro' },
         })
         fireEvent.click(screen.getByRole('button', { name: 'Vertex Gemini 2.5 Pro' }))
-        const sheetRow = (name: string) => screen.getAllByText(name)
-            .map((el) => el.closest('button'))
-            .find((btn) => btn?.className.includes('w-full'))!
-        const geminiRow = sheetRow('Gemini 2.5 Pro')
-        const vertexRow = sheetRow('Vertex Gemini 2.5 Pro')
+        const geminiRow = screen.getByRole('button', { name: 'Gemini 2.5 Pro (Gemini)', pressed: false })
+        const vertexRow = screen.getByRole('button', { name: 'Vertex Gemini 2.5 Pro (Vertex)', pressed: true })
         const selectedClass = 'text-[var(--app-link)]'
         expect(geminiRow.querySelector('span')!.className).not.toContain(selectedClass)
         expect(vertexRow.querySelector('span')!.className).toContain(selectedClass)
@@ -701,8 +700,7 @@ describe('HappyComposer generic model/effort value buttons', () => {
         )
         // Open the sheet while controls are live.
         fireEvent.click(screen.getByRole('button', { name: 'Gemini 2.5 Pro' }))
-        const sheetRow = () => screen.getAllByRole('button', { name: 'Gemini 2.5 Pro' })
-            .find((btn) => btn.className.includes('w-full'))!
+        const sheetRow = () => screen.getByRole('button', { name: 'Gemini 2.5 Pro (Gemini)' })
         expect(sheetRow()).not.toBeDisabled()
         // Inactive session disables configuration controls; the sheet rows must follow.
         rerender(

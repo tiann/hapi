@@ -3,6 +3,10 @@ import { useTranslation } from '@/lib/use-translation'
 
 type ModelOption = { value: string | null; label: string; group?: string; variantIds?: string[] }
 
+export function modelOptionName(option: ModelOption): string {
+    return option.group ? `${option.label} (${option.group})` : option.label
+}
+
 /** Keep the query local to the open picker and return the original option on selection. */
 export function ModelSearchList<T extends ModelOption>(props: {
     options: T[]
@@ -57,6 +61,7 @@ export function ModelSearchList<T extends ModelOption>(props: {
                         <button
                             type="button"
                             disabled={props.disabled}
+                            aria-label={modelOptionName(option)}
                             aria-pressed={selected}
                             className="flex w-full cursor-pointer items-center gap-2 px-3 py-2 text-left text-sm transition-colors enabled:hover:bg-[var(--app-secondary-bg)] disabled:cursor-not-allowed disabled:opacity-50"
                             onClick={() => props.onSelect(option)}

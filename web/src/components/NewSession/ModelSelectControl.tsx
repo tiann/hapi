@@ -1,6 +1,6 @@
 import { useEffect, useState, type KeyboardEvent } from 'react'
 import * as Popover from '@radix-ui/react-popover'
-import { ModelSearchList } from '@/components/ModelSearchList'
+import { ModelSearchList, modelOptionName } from '@/components/ModelSearchList'
 import { SelectControl } from '@/components/ui/select-control'
 import { useTranslation } from '@/lib/use-translation'
 
@@ -71,7 +71,7 @@ export function ModelSelectControl(props: {
                 role="combobox"
                 data-testid={props.testId}
                 aria-label={label}
-                title={displayValue}
+                title={selected ? modelOptionName(selected) : displayValue}
                 disabled={props.disabled}
                 className={`${controlClass} flex min-w-0 items-center justify-between gap-2 pr-3 text-left`}
                 onKeyDown={event => {
