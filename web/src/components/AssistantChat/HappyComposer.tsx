@@ -1735,6 +1735,15 @@ export function HappyComposer(props: {
         setShowSettings(true)
     }, [haptic, showSettings, settingsSection])
 
+    useLayoutEffect(() => {
+        if (!showSettings || settingsSection === 'effort') return
+        const trigger = settingsSection === 'model' ? modelValueButtonRef.current : settingsButtonRef.current
+        // Keyboard users can type immediately without raising a touch keyboard on a tap.
+        if (trigger?.matches(':focus-visible')) {
+            settingsOverlayRef.current?.querySelector<HTMLInputElement>('input[type="search"]')?.focus({ preventScroll: true })
+        }
+    }, [showSettings, settingsSection])
+
     const handleModelChange = useCallback((nextModel: { provider: string; modelId: string } | string | null) => {
         if (!onModelChange || configurationControlsDisabled) return
         onModelChange(nextModel)

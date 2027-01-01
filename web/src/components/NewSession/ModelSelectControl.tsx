@@ -104,7 +104,8 @@ export function ModelSelectControl(props: {
                         selectedValue={props.value}
                         disabled={props.disabled}
                         onSelect={option => {
-                            props.onChange(option.value)
+                            // Reapplying the same Cursor family would clear its selected variant.
+                            if (option.value !== props.value) props.onChange(option.value)
                             setOpen(false)
                         }}
                     />

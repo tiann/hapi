@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import { fireEvent, render, screen, within } from '@testing-library/react'
 import { ModelSelector } from './ModelSelector'
+import { buildNewSessionCursorPickerState } from './newSessionCursorModels'
 
 vi.mock('@/lib/use-translation', () => ({
     useTranslation: () => ({ t: (key: string) => key }),
@@ -96,6 +97,23 @@ describe('ModelSelector', () => {
         expect(screen.getByRole('status')).toHaveTextContent('misc.noMatchingModels')
         fireEvent.change(input, { target: { value: '' } })
         expect(screen.getByRole('button', { name: 'Default', pressed: true })).toBeInTheDocument()
+    })
+
+    it('finds Cursor families by variant ID without resetting the selected variant on reselection', () => {
+        const picker = buildNewSessionCursorPickerState(
+            [{ modelId: 'gpt-5.5' }],
+            'gpt-5.5-high-fast',
+            [{ modelId: 'gpt-5.5-high-fast' }, { modelId: 'gpt-5.5-medium' }]
+        )
+        const onModelChange = vi.fn()
+        render(<ModelSelector {...baseProps} agent="cursor" model="gpt-5.5"
+            options={picker.modelOptions} onModelChange={onModelChange}
+        />)
+        fireEvent.click(screen.getByRole('combobox'))
+        fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'GPT-5.5-HIGH-FAST' } })
+        fireEvent.click(screen.getByRole('button', { name: 'gpt-5.5', pressed: true }))
+        expect(onModelChange).not.toHaveBeenCalled()
+        expect(screen.queryByRole('searchbox')).toBeNull()
     })
 
     it('keeps Cursor variants as a native select without model search', () => {

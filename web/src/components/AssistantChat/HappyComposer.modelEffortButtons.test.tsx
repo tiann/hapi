@@ -3,6 +3,7 @@ import type { ReactNode, TextareaHTMLAttributes } from 'react'
 import { useRef, useState } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { I18nProvider } from '@/lib/i18n-context'
+import { buildCursorCatalogFromSources, buildCursorPickerState } from '@/lib/cursorPickerState'
 import type { PendingSchedule } from '@/components/AssistantChat/ScheduleTimePicker'
 import type { ComposerSendIntent } from '@/lib/messageDelivery'
 import type { ComposerToolbarLayout } from '@/hooks/useComposerToolbarLayout'
@@ -182,6 +183,18 @@ describe('HappyComposer generic model/effort value buttons', () => {
         expect(screen.queryByRole('button', { name: 'High' })).toBeNull()
         fireEvent.click(screen.getByRole('button', { name: 'Settings' }))
         expect(screen.queryByText('Effort')).toBeNull()
+    })
+
+    it.each(['Sonnet 4', 'Settings'])('focuses search on keyboard activation of %s and returns on Escape', label => {
+        localStorage.setItem('hapi.fue.v1.rich-composer-mentions', '1')
+        renderComposer('claude')
+        const trigger = screen.getByRole('button', { name: label })
+        trigger.focus()
+        fireEvent.click(trigger, { detail: 0 })
+        const input = screen.getByRole('searchbox')
+        expect(input).toHaveFocus()
+        fireEvent.keyDown(input, { key: 'Escape' })
+        expect(trigger).toHaveFocus()
     })
 
     it('filters the sheet by ID without sending the draft or changing the model on Enter', () => {
@@ -505,16 +518,17 @@ describe('HappyComposer generic model/effort value buttons', () => {
     it('sends nothing when a Cursor base is opened and one request when a variant is picked', () => {
         const onModelChange = vi.fn()
         const onModelEffortChange = vi.fn()
+        const catalog = buildCursorCatalogFromSources({
+            sessionModels: [{ modelId: 'composer-2.5' }, { modelId: 'gpt-5.5' }],
+            cliModelSkus: [{ modelId: 'gpt-5.5-medium' }, { modelId: 'gpt-5.5-high-fast' }],
+        })
         renderComposer('cursor', {
             model: 'composer-2.5-fast',
             selectedModelBase: 'composer-2.5',
             selectedModelVariant: 'composer-2.5-fast',
             onModelChange,
             onModelEffortChange,
-            availableModelOptions: [
-                { value: 'composer-2.5', label: 'Composer 2.5' },
-                { value: 'gpt-5.5', label: 'GPT-5.5' },
-            ],
+            availableModelOptions: buildCursorPickerState({ catalog }).modelOptions,
             resolveModelVariantsForBase: (base) => base === 'gpt-5.5'
                 ? [
                     { value: 'gpt-5.5-medium', label: 'Medium' },
@@ -522,9 +536,9 @@ describe('HappyComposer generic model/effort value buttons', () => {
                 ]
                 : [],
         })
-        fireEvent.click(screen.getByRole('button', { name: 'Composer 2.5' }))
-        fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'gpt' } })
-        fireEvent.click(screen.getByRole('button', { name: 'GPT-5.5' }))
+        fireEvent.click(screen.getByRole('button', { name: 'composer-2.5' }))
+        fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'gpt-5.5-high-fast' } })
+        fireEvent.click(screen.getByRole('button', { name: 'gpt-5.5' }))
         // Browsing: no request, and no variant of the unapplied base is marked.
         expect(screen.queryByRole('searchbox')).toBeNull()
         expect(onModelChange).not.toHaveBeenCalled()
@@ -532,7 +546,7 @@ describe('HappyComposer generic model/effort value buttons', () => {
         // Going back leaves the session untouched.
         fireEvent.click(screen.getByText('← Models'))
         expect(onModelChange).not.toHaveBeenCalled()
-        fireEvent.click(screen.getByRole('button', { name: 'GPT-5.5' }))
+        fireEvent.click(screen.getByRole('button', { name: 'gpt-5.5' }))
         fireEvent.click(screen.getByRole('button', { name: 'High Fast' }))
         expect(onModelEffortChange).toHaveBeenCalledTimes(1)
         expect(onModelEffortChange).toHaveBeenCalledWith('gpt-5.5-high-fast')

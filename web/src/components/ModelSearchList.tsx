@@ -1,7 +1,7 @@
 import { Fragment, useState } from 'react'
 import { useTranslation } from '@/lib/use-translation'
 
-type ModelOption = { value: string | null; label: string; group?: string }
+type ModelOption = { value: string | null; label: string; group?: string; variantIds?: string[] }
 
 /** Keep the query local to the open picker and return the original option on selection. */
 export function ModelSearchList<T extends ModelOption>(props: {
@@ -14,7 +14,9 @@ export function ModelSearchList<T extends ModelOption>(props: {
     const [query, setQuery] = useState('')
     const term = query.trim().toLowerCase()
     const matches = term ? props.options.filter(option =>
-        option.label.toLowerCase().includes(term) || option.value?.toLowerCase().includes(term)
+        option.label.toLowerCase().includes(term)
+        || option.value?.toLowerCase().includes(term)
+        || option.variantIds?.some(id => id.toLowerCase().includes(term))
     ) : props.options
 
     return (
