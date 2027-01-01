@@ -152,9 +152,9 @@ export function GeneratedImageCard(props: { block: GeneratedImageBlock }) {
     const isFile = !isVideo && !isAudio && !isImage
     const mediaLabel = t(inlineMediaLabelKey(props.block.mimeType))
     const mediaHeader = t('media.displayed.header', { label: mediaLabel, fileName: props.block.fileName })
-    const streamPath = props.block.path
+    const stream = props.block.stream
     // Non-image media can be tens of MB; wait for explicit user intent before downloading.
-    const shouldFetch = !streamPath && (isImage || loadMedia)
+    const shouldFetch = !stream && (isImage || loadMedia)
 
     useEffect(() => {
         return () => {
@@ -263,8 +263,8 @@ export function GeneratedImageCard(props: { block: GeneratedImageBlock }) {
             <div className="mb-2 min-w-0 truncate text-xs font-medium text-[var(--app-hint)]">
                 {mediaHeader}
             </div>
-            {streamPath && loadMedia ? (
-                <SessionMedia api={ctx.api} sessionId={ctx.sessionId} path={streamPath} fileName={props.block.fileName} autoPlay />
+            {stream && loadMedia ? (
+                <SessionMedia api={ctx.api} sessionId={ctx.sessionId} path={stream.path} version={stream.version} fileName={props.block.fileName} autoPlay />
             ) : objectUrl ? (
                 isVideo ? (
                     <div className="flex min-h-32 min-w-[12rem] items-center justify-center rounded-xl bg-[var(--app-subtle-bg)]">

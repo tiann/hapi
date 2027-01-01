@@ -106,7 +106,7 @@ export type GeneratedImageContent = {
     fileName: string
     mimeType: string | null
     /** Set when the file is streamed from the session's machine instead of fetched by `imageId`. */
-    path?: string
+    stream?: { path: string; version: string }
     uuid: string
     parentUUID: string | null
     source?: InlineMediaSource
@@ -339,7 +339,7 @@ export type GeneratedImageBlock = {
     imageId: string
     fileName: string
     mimeType: string | null
-    path?: string
+    stream?: GeneratedImageContent['stream']
     source?: InlineMediaSource
     roundSummary?: RoundSummary
     meta?: unknown

@@ -56,7 +56,7 @@ export async function verifyPasskeySession(
 
 export const MEDIA_TOKEN_TTL_SECONDS = 4 * 60 * 60
 
-export type MediaTokenClaims = { sessionId: string; namespace: string; path: string }
+export type MediaTokenClaims = { sessionId: string; namespace: string; path: string; version?: string }
 
 /** Media URLs get their own key, so nothing that checks web tokens can accept one, and vice versa. */
 function mediaTokenKey(jwtSecret: Uint8Array): Uint8Array {
@@ -65,7 +65,7 @@ function mediaTokenKey(jwtSecret: Uint8Array): Uint8Array {
 
 /** Lets a media element read one file of one session. */
 export async function signMediaToken(jwtSecret: Uint8Array, claims: MediaTokenClaims): Promise<string> {
-    return await new SignJWT({ sid: claims.sessionId, ns: claims.namespace, path: claims.path })
+    return await new SignJWT({ sid: claims.sessionId, ns: claims.namespace, path: claims.path, ver: claims.version })
         .setProtectedHeader({ alg: 'HS256' })
         .setIssuedAt()
         .setExpirationTime(`${MEDIA_TOKEN_TTL_SECONDS}s`)
@@ -75,7 +75,8 @@ export async function signMediaToken(jwtSecret: Uint8Array, claims: MediaTokenCl
 const mediaTokenSchema = z.object({
     sid: z.string().min(1),
     ns: z.string(),
-    path: z.string().min(1)
+    path: z.string().min(1),
+    ver: z.string().optional()
 })
 
 export async function verifyMediaToken(jwtSecret: Uint8Array, token: string): Promise<MediaTokenClaims | null> {
@@ -83,7 +84,7 @@ export async function verifyMediaToken(jwtSecret: Uint8Array, token: string): Pr
         const verified = await jwtVerify(token, mediaTokenKey(jwtSecret), { algorithms: ['HS256'] })
         const parsed = mediaTokenSchema.safeParse(verified.payload)
         if (!parsed.success) return null
-        return { sessionId: parsed.data.sid, namespace: parsed.data.ns, path: parsed.data.path }
+        return { sessionId: parsed.data.sid, namespace: parsed.data.ns, path: parsed.data.path, version: parsed.data.ver }
     } catch {
         return null
     }

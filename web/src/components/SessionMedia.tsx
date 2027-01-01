@@ -14,18 +14,20 @@ export function SessionMedia(props: {
     api: ApiClient
     sessionId: string
     path: string
+    /** Plays the file only if it is still this version. */
+    version?: string
     fileName: string
     autoPlay?: boolean
 }) {
-    const { api, sessionId, path, fileName } = props
+    const { api, sessionId, path, version, fileName } = props
     const { t } = useTranslation()
     // The element keeps its first URL, because a new one would restart playback.
     const [pinnedUrl, setPinnedUrl] = useState<string | null>(null)
     const [failedUrl, setFailedUrl] = useState<string | null>(null)
     const resumeAtRef = useRef(0)
     const query = useQuery({
-        queryKey: ['session-media-url', sessionId, path],
-        queryFn: () => api.getSessionMediaUrl(sessionId, path),
+        queryKey: ['session-media-url', sessionId, path, version],
+        queryFn: () => api.getSessionMediaUrl(sessionId, path, version),
         staleTime: URL_REFRESH_MS,
         refetchInterval: URL_REFRESH_MS,
         // Polling pauses in a background tab, so catch up as soon as the user returns.

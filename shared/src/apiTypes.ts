@@ -1267,6 +1267,11 @@ export type ReadFileRangeRequest = {
 
 export type WorkspaceReadFileRangeRequest = ReadFileRangeRequest & { cwd: string }
 
+/** Changes when a file is replaced or edited, so a chat card never plays a newer file from the same path. */
+export function getFileVersion(file: { size?: number; modified?: number }): string {
+    return `${file.size}-${file.modified}`
+}
+
 export type MediaUrlResponse =
     | { success: true; url: string; size: number }
     | { success: false; error: string; reason?: FileReadFailureReason }

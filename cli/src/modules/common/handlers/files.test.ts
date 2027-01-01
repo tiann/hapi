@@ -84,22 +84,33 @@ describe('file RPC handlers', () => {
     it('reads large media outside the workspace only for the session that was shown it', async () => {
         const outsideDir = await createTempDir('hapi-shown-media')
         try {
-            const file = join(outsideDir, 'long.mp4')
-            await writeFile(file, 'abcdef')
-            await truncate(file, 25 * 1024 * 1024 + 1)
-            const shown = await registerStreamedMedia({ sessionId: 'shown-a', path: file })
-            const read = async (sessionId: string) => JSON.parse(await rpc.handleRequest({
+            const writeVideo = async (path: string) => {
+                await writeFile(path, '\0\0\0\x18ftypisom')
+                await truncate(path, 25 * 1024 * 1024 + 1)
+                return (await registerStreamedMedia({ sessionId: 'shown-a', path }))!.stream.path
+            }
+            const file = await writeVideo(join(outsideDir, 'long.mp4'))
+            const read = async (sessionId: string, path = file) => JSON.parse(await rpc.handleRequest({
                 method: 'session-test:readFileRange',
-                params: JSON.stringify({ sessionId, path: shown!.path, offset: 2, length: 3 })
+                params: JSON.stringify({ sessionId, path, offset: 4, length: 4 })
             })) as { success: boolean; content?: string; reason?: string }
 
-            expect(await read('shown-a')).toMatchObject({ content: Buffer.from('cde').toString('base64') })
+            expect(await read('shown-a')).toMatchObject({ content: Buffer.from('ftyp').toString('base64') })
             expect(await read('shown-b')).toMatchObject({ success: false, reason: 'outside-workspace' })
+
+            registerUploadHandlers(rpc)
+            const upload = JSON.parse(await rpc.handleRequest({
+                method: 'session-test:uploadFile',
+                params: JSON.stringify({ sessionId: 'shown-a', filename: 'a.mp4', content: 'YQ==', mimeType: 'video/mp4' })
+            })) as { path: string }
+            const besideUpload = await writeVideo(join(dirname(upload.path), 'edited.mp4'))
+            expect((await read('shown-a', besideUpload)).success).toBe(true)
 
             await writeFile(join(outsideDir, 'other'), 'secret')
             await rename(join(outsideDir, 'other'), file)
             expect((await read('shown-a')).success).toBe(false)
         } finally {
+            await cleanupUploadDir('shown-a')
             await rm(outsideDir, { recursive: true, force: true })
         }
     })

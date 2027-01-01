@@ -1,10 +1,10 @@
 import { basename, extname } from 'node:path'
 import { constants } from 'node:fs'
 import { fileURLToPath } from 'node:url'
-import { open, realpath, stat, type FileHandle } from 'node:fs/promises'
+import { open, realpath, type FileHandle } from 'node:fs/promises'
 import { randomUUID } from 'node:crypto'
 import { asString, getPlayableMedia, isObject } from '@hapi/protocol'
-import { FILE_RANGE_MAX_BYTES, type FileReadResponse } from '@hapi/protocol/apiTypes'
+import { FILE_RANGE_MAX_BYTES, getFileVersion, type FileReadResponse } from '@hapi/protocol/apiTypes'
 
 export type BoundedFileReadFailureReason = 'too-large' | 'not-regular-file' | 'file-changed'
 
@@ -409,6 +409,11 @@ type FileIdentity = { dev: number; ino: number }
 
 const streamedMedia = new Map<string, FileIdentity>()
 
+/** Checks the first bytes, because a large file is never read whole. */
+function isPlayableContainer(head: Uint8Array): boolean {
+    return ascii(head, 4, 8) === 'ftyp' || detectVideoMimeType(head) !== null || detectAudioMimeType(head) !== null
+}
+
 function streamedMediaKey(sessionId: string, path: string): string {
     return `${sessionId}\0${path}`
 }
@@ -422,18 +427,25 @@ export async function registerStreamedMedia(args: {
     path: string
     fileName?: string | null
     videoOnly?: boolean
-}): Promise<{ id: string; path: string; fileName: string; mimeType: string } | null> {
+}): Promise<{ id: string; stream: { path: string; version: string }; fileName: string; mimeType: string } | null> {
     const path = await realpath(args.path)
     const media = getPlayableMedia(path)
-    const info = await stat(path)
     const canStream = media?.kind === 'video' || (media?.kind === 'audio' && !args.videoOnly)
-    if (!media || !canStream || !info.isFile() || info.size <= MAX_GENERATED_IMAGE_BYTES) {
-        return null
+    if (!media || !canStream) return null
+
+    let identity: FileIdentity | null = null
+    const file = await readFileRange(path, 0, 4096, ({ dev, ino }) => {
+        identity = { dev, ino }
+        return true
+    })
+    if (!identity || file.size! <= MAX_GENERATED_IMAGE_BYTES) return null
+    if (!isPlayableContainer(Buffer.from(file.content!, 'base64'))) {
+        throw new Error('The file content is not a supported video or audio format')
     }
-    streamedMedia.set(streamedMediaKey(args.sessionId, path), { dev: info.dev, ino: info.ino })
+    streamedMedia.set(streamedMediaKey(args.sessionId, path), identity)
     return {
         id: randomUUID(),
-        path,
+        stream: { path, version: getFileVersion(file) },
         fileName: preserveSourceExtension(args.fileName || basename(path), path),
         mimeType: media.mimeType,
     }

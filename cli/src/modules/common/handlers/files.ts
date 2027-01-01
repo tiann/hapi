@@ -121,17 +121,16 @@ export function registerFileHandlers(rpcHandlerManager: RpcHandlerManager, worki
     // Uploads and media shown by the agent can be outside the workspace, so this also accepts those of this session.
     rpcHandlerManager.registerHandler<ReadFileRangeRequest & { sessionId: string }, ReadFileResponse>(RPC_METHODS.ReadFileRange, async (data) => {
         try {
+            const shown = getStreamedMedia(data.sessionId, data.path)
+            const isShown = (identity: { dev: number; ino: number }) =>
+                identity.dev === shown?.dev && identity.ino === shown.ino
             if (isPathWithinUploadDir(data.path, data.sessionId)) {
                 return await readFileRange(data.path, data.offset, data.length, (identity) =>
-                    isAuthorizedUploadFile(data.path, data.sessionId, identity))
+                    isAuthorizedUploadFile(data.path, data.sessionId, identity) || isShown(identity))
             }
             const validation = validatePath(data.path, workingDirectory)
             if (!validation.valid) {
-                const shown = getStreamedMedia(data.sessionId, data.path)
-                if (shown) {
-                    return await readFileRange(data.path, data.offset, data.length, (identity) =>
-                        identity.dev === shown.dev && identity.ino === shown.ino)
-                }
+                if (shown) return await readFileRange(data.path, data.offset, data.length, isShown)
                 throw new FileReadFailureError('outside-workspace', validation.error ?? 'Invalid file path')
             }
             const path = await resolveReadablePath(resolve(workingDirectory, data.path), workingDirectory)

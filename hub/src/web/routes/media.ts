@@ -1,14 +1,14 @@
 import { Hono } from 'hono'
 import { z } from 'zod'
 import { getPlayableMedia } from '@hapi/protocol'
-import { FILE_RANGE_MAX_BYTES, type MediaUrlResponse } from '@hapi/protocol/apiTypes'
+import { FILE_RANGE_MAX_BYTES, getFileVersion, type MediaUrlResponse } from '@hapi/protocol/apiTypes'
 import { RpcTargetMissingError } from '../../sync/rpcGateway'
 import type { SyncEngine } from '../../sync/syncEngine'
 import { MEDIA_TOKEN_TTL_SECONDS, signMediaToken, verifyMediaToken } from '../authTokens'
 import type { WebAppEnv } from '../middleware/auth'
 import { requireSessionFromParam, requireSyncEngine } from './guards'
 
-const mediaPathSchema = z.object({ path: z.string().min(1) })
+const mediaPathSchema = z.object({ path: z.string().min(1), version: z.string().optional() })
 
 /** The token in a media URL is a credential, so request logs must not contain it. */
 export function redactMediaToken(line: string): string {
@@ -46,7 +46,7 @@ export function createMediaUrlRoutes(jwtSecret: Uint8Array, getSyncEngine: () =>
             return c.json({ error: 'Invalid media path' }, 400)
         }
 
-        const { path } = parsed.data
+        const { path, version } = parsed.data
         const { sessionId } = sessionResult
         try {
             const file = await engine.readFileRange(sessionId, { path, offset: 0, length: 0 })
@@ -57,7 +57,10 @@ export function createMediaUrlRoutes(jwtSecret: Uint8Array, getSyncEngine: () =>
                     ...(file.reason ? { reason: file.reason } : {})
                 })
             }
-            const token = await signMediaToken(jwtSecret, { sessionId, namespace: c.get('namespace'), path })
+            if (version && version !== getFileVersion(file)) {
+                return c.json<MediaUrlResponse>({ success: false, error: 'File has changed', reason: 'file-changed' })
+            }
+            const token = await signMediaToken(jwtSecret, { sessionId, namespace: c.get('namespace'), path, version })
             return c.json<MediaUrlResponse>({ success: true, url: `/api/media/${token}`, size: file.size })
         } catch (error) {
             return c.json<MediaUrlResponse>({
@@ -102,7 +105,9 @@ export function createMediaStreamRoutes(jwtSecret: Uint8Array, getSyncEngine: ()
         }
 
         const { size, modified } = file
-        const etag = `"${size}-${modified}"`
+        const version = getFileVersion(file)
+        if (claims.version && claims.version !== version) return c.json({ error: 'File has changed' }, 404)
+        const etag = `"${version}"`
         const headers: Record<string, string> = {
             'Accept-Ranges': 'bytes',
             // `no-transform` also stops the hub from compressing a range, which would break its offsets.

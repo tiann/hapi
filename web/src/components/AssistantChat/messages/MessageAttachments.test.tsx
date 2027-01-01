@@ -28,7 +28,7 @@ it('loads an uploaded video only after it is opened, and offers a download when 
 
     fireEvent.click(screen.getByRole('button', { name: /clip\.mov/ }))
     await waitFor(() => expect(container.querySelector('video')?.getAttribute('src')).toBe('/api/media/token'))
-    expect(getSessionMediaUrl).toHaveBeenCalledWith('s1', '/tmp/hapi-blobs/s1-x/clip.mov')
+    expect(getSessionMediaUrl).toHaveBeenCalledWith('s1', '/tmp/hapi-blobs/s1-x/clip.mov', undefined)
 
     fireEvent.error(container.querySelector('video')!)
     await waitFor(() => expect(container.querySelector('video')).toBeNull())

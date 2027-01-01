@@ -621,7 +621,7 @@ function createHapiMcpServer(
                 imageId: streamed.id,
                 fileName: streamed.fileName,
                 mimeType: streamed.mimeType,
-                path: streamed.path,
+                stream: streamed.stream,
                 id: randomUUID(),
                 source,
             });

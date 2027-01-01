@@ -463,14 +463,16 @@ describe('startHappyServer skill_lookup', () => {
         await truncate(path, 25 * 1024 * 1024 + 1)
         const mcp = await connect(false)
 
-        const result = await mcp.callTool({ name: 'display_video', arguments: { path } }) as ToolResult
+        const display = async () => await mcp.callTool({ name: 'display_video', arguments: { path } }) as ToolResult
+        expect((await display()).isError).toBe(true)
 
-        expect(result.isError).toBe(false)
+        await writeFile(path, '\0\0\0\x18ftypisom', { flag: 'r+' })
+        expect((await display()).isError).toBe(false)
         expect(sendAgentMessage).toHaveBeenCalledWith(expect.objectContaining({
             type: 'generated-image',
             fileName: 'long.mp4',
             mimeType: 'video/mp4',
-            path: await realpath(path)
+            stream: { path: await realpath(path), version: expect.any(String) }
         }))
     })
 

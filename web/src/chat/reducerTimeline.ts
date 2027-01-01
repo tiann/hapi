@@ -1044,7 +1044,7 @@ export function reduceTimeline(
                         imageId: c.imageId,
                         fileName: c.fileName,
                         mimeType: c.mimeType,
-                        ...(c.path ? { path: c.path } : {}),
+                        ...(c.stream ? { stream: c.stream } : {}),
                         source: c.source,
                         meta: msg.meta
                     })

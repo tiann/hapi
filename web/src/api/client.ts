@@ -924,9 +924,9 @@ export class ApiClient {
     }
 
     /** Short-lived URL for media elements, which cannot send the auth header. */
-    async getSessionMediaUrl(sessionId: string, path: string): Promise<MediaUrlResponse> {
+    async getSessionMediaUrl(sessionId: string, path: string, version?: string): Promise<MediaUrlResponse> {
         const response = await this.request<MediaUrlResponse>(
-            `/api/sessions/${encodeURIComponent(sessionId)}/media-url?${new URLSearchParams({ path })}`
+            `/api/sessions/${encodeURIComponent(sessionId)}/media-url?${new URLSearchParams({ path, ...(version ? { version } : {}) })}`
         )
         return response.success ? { ...response, url: this.buildUrl(response.url) } : response
     }

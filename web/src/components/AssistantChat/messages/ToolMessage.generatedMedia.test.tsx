@@ -11,7 +11,7 @@ function renderCard(options: {
     mimeType: string | null
     locale?: 'en' | 'zh-CN' | 'ru'
     getGeneratedImageBlob?: ReturnType<typeof vi.fn>
-    path?: string
+    stream?: { path: string; version: string }
     getSessionMediaUrl?: ReturnType<typeof vi.fn>
 }) {
     if (options.locale) {
@@ -48,7 +48,7 @@ function renderCard(options: {
                         imageId: 'img-1',
                         fileName: 'clip.mp4',
                         mimeType: options.mimeType,
-                        path: options.path,
+                        stream: options.stream,
                     }}
                 />
             </HappyChatProvider>
@@ -91,15 +91,15 @@ describe('GeneratedImageCard media fetch', () => {
         })
     })
 
-    it('streams a video that has a path after the user clicks Load video', async () => {
+    it('streams a large video after the user clicks Load video', async () => {
         const getSessionMediaUrl = vi.fn(async () => ({ success: true, url: '/api/media/token', size: 1 }))
-        const { getGeneratedImageBlob } = renderCard({ mimeType: 'video/mp4', path: '/tmp/long.mp4', getSessionMediaUrl })
+        const { getGeneratedImageBlob } = renderCard({ mimeType: 'video/mp4', stream: { path: '/tmp/long.mp4', version: '1-2' }, getSessionMediaUrl })
         expect(getSessionMediaUrl).not.toHaveBeenCalled()
 
         fireEvent.click(screen.getByRole('button', { name: 'Load video' }))
 
         await waitFor(() => expect(document.querySelector('video')).toHaveAttribute('src', '/api/media/token'))
-        expect(getSessionMediaUrl).toHaveBeenCalledWith('session-1', '/tmp/long.mp4')
+        expect(getSessionMediaUrl).toHaveBeenCalledWith('session-1', '/tmp/long.mp4', '1-2')
         expect(getGeneratedImageBlob).not.toHaveBeenCalled()
     })
 

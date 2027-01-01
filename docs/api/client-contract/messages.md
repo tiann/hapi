@@ -100,7 +100,7 @@ Reference: `web/src/chat/normalizeUser.ts`.
 | `error` | `message: string` | Error event row. |
 | `tool-call` | `callId`, `name?`, `input?`, `description?`, `nativeTitle?/title?`, `nativeKind?/kind?`, `progress?` | Open a tool card keyed by `callId`. |
 | `tool-call-result` | `callId`, `output`, `is_error?` | Complete the tool card with the same `callId`. |
-| `generated-image` | `imageId`/`image_id`, `fileName`/`file_name`, `mimeType`/`mime_type`, `id?`, `source?`, `path?` | Inline generated image (fetch via the images REST endpoint). With `path`, the file is a large video or audio file: stream it with a [media URL](./rest.md) for that path, because the images endpoint does not have it. Missing `imageId` ⇒ drop. |
+| `generated-image` | `imageId`/`image_id`, `fileName`/`file_name`, `mimeType`/`mime_type`, `id?`, `source?`, `stream?: {path, version}` | Inline generated image (fetch via the images REST endpoint). With `stream`, the file is a large video or audio file: request a [media URL](./rest.md) with that `path` and `version`, because the images endpoint does not have it. Missing `imageId` ⇒ drop. |
 | `context_compacted` | `trigger?`, `preTokens`/`pre_tokens` | `compact` event row. |
 | `compact-summary` | `summary`, `tokensBefore?`, `estimatedTokensAfter?` | `compact-summary` event row. |
 | `token_count` | `info: {last \| total \| …}`, `thread_id?`, `scope?` | Usage sample (event). Prefer `info.last*` over `info.total*`; `context_tokens` falls back to `input_tokens`; `modelContextWindow` → `context_window`. Unparseable usage ⇒ drop. |
