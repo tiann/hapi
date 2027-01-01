@@ -1291,6 +1291,29 @@ struct ChatInteractorTests {
         #expect(await eventually { harness.drafts.storage[chatSessionID] == "newer draft" })
     }
 
+    @Test func openCodePreparationAllowsStopBeforeThinkingButNotSteer() async throws {
+        let harness = try await ChatInteractionHarness(detail: chatDetail(
+            flavor: "opencode", agentState: AgentState(opencodePromptPreparing: true)
+        ))
+        #expect(harness.interactor.composer.canStop)
+        #expect(!harness.interactor.composer.canSteer)
+        harness.interactor.abortSession()
+        #expect(await eventually {
+            await harness.performer.count("POST", pathSuffix: "/api/sessions/sess-1/abort") == 1
+        })
+
+        harness.store.updateDetailLocal(chatSessionID) { $0.active = false }
+        #expect(!harness.interactor.composer.canStop)
+        harness.store.updateDetailLocal(chatSessionID) {
+            $0.active = true
+            $0.thinking = true
+        }
+        #expect(!harness.interactor.composer.canSteer)
+        harness.store.updateDetailLocal(chatSessionID) { $0.agentState?.opencodePromptPreparing = false }
+        #expect(harness.interactor.composer.canStop)
+        #expect(harness.interactor.composer.canSteer)
+    }
+
     @Test func abortPostsConfirmFree() async throws {
         let harness = try await ChatInteractionHarness(detail: chatDetail(thinking: true))
 

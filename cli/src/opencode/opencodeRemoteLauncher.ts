@@ -437,7 +437,7 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
         const messageBuffer = this.messageBuffer;
         // Published up front so a session that never reaches a normal prompt
         // advertises "not steerable" rather than a stale value.
-        this.setSteeringActive(false);
+        this.publishPromptState('idle');
 
         const titleSync = createAcpSessionTitleSync(session.client);
         const { server: happyServer, mcpServers } = await buildHapiMcpBridge(session.client, {
@@ -1632,9 +1632,10 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
                 this.activePromptModeHash = session.queue.modeHasher({ ...batch.mode, model: steeringModel });
                 this.activePromptText = messageText;
                 this.steerTurnEpoch += 1;
-                // Advertise steerability so the web's queued-message Steer button
-                // is reachable at all; only a normal active prompt may set it.
-                this.setSteeringActive(true);
+                // A scheduled prompt has no optimistic thinking signal. Advertise
+                // Stop separately until ACP dispatch, even without v2 REST.
+                this.publishPromptState('preparing');
+                const canDispatch = () => this.promptInFlight && !waitSignal.aborted && !this.shouldExit && !this.childExited;
                 const nativeInput = { uncertain: false };
                 try {
                     // Native automatic compaction can append both a user-role
@@ -1644,8 +1645,8 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
                     // read must omit this point, never reuse a stale position. A
                     // second snapshot below verifies the completed native history.
                     const nativeUserCount = await this.conversationHistory.getNativeUserMessageCount(waitSignal);
-                    if (waitSignal.aborted || this.shouldExit) {
-                        if (!this.shouldExit) {
+                    if (!canDispatch()) {
+                        if (!this.shouldExit && !this.childExited) {
                             // A plain Stop must not lose input it already
                             // dequeued: put the never-ACKed batch back so it
                             // drains once the Stop settles (or stays cancellable).
@@ -1663,9 +1664,11 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
                     this.nativeInputWriters.add(nativeInput);
                     promptAttempted = true;
                     try {
-                        await backend.prompt(acpSessionId, promptContent, (message: AgentMessage) => {
+                        const sent = await backend.prompt(acpSessionId, promptContent, (message: AgentMessage) => {
                             this.handleAgentMessage(message);
                         }, {
+                            // Stop can land while ACP drains earlier updates.
+                            shouldSend: canDispatch,
                             timing: {
                                 onSent: () => {
                                     // Dispatch commit point: every pre-dispatch bail-out above
@@ -1678,12 +1681,20 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
                                     session.queue.commitBatch(batch);
                                     // A thinking edge clears the hub's blocker. Wait for dispatch
                                     // and don't restart the indicator after a concurrent Stop.
-                                    if (!waitSignal.aborted && !this.shouldExit) {
+                                    if (canDispatch()) {
                                         session.onThinkingChange(true);
+                                        this.publishPromptState('running');
                                     }
                                 }
                             }
                         });
+                        if (!sent) {
+                            // shouldSend declined before the transport was touched.
+                            promptAttempted = false;
+                            this.completeNativeInput(nativeInput);
+                            if (!this.shouldExit && !this.childExited) requeue();
+                            continue;
+                        }
                     } catch (error) {
                         if (!batchSettled || isDefiniteAcpError(error)) {
                             this.completeNativeInput(nativeInput);
@@ -1699,7 +1710,7 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
                     // receipts/restores, then snapshot the combined native turn.
                     this.promptInFlight = false;
                     this.activePromptModeHash = null;
-                    this.setSteeringActive(false);
+                    this.publishPromptState('idle');
                     await this.drainSteerOperations();
                     if (this.hasUnresolvedNativeInput()) throw new Error('OpenCode input outcome is unresolved');
                     await this.nativeTranscript?.refresh();
@@ -1742,7 +1753,7 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
                     this.promptInFlight = false;
                     if (this.childExited) await this.requestExit('exit', () => this.abortController.abort());
                     this.activePromptModeHash = null;
-                    this.setSteeringActive(false);
+                    this.publishPromptState('idle');
                     await this.drainSteerOperations();
                     this.nativeHistoryUnverified = false;
                     if (
@@ -2352,7 +2363,7 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
         this.promptInFlight = false;
         this.activePromptModeHash = null;
         this.activePromptText = null;
-        this.setSteeringActive(false);
+        this.publishPromptState('idle');
         if (options?.detachStrandedSteers === true) {
             for (const operation of Array.from(this.pendingSteerOperations)) {
                 if (operation.transportPending) {
@@ -2382,18 +2393,13 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
         }
     }
 
-    /**
-     * Publishes whether a queued message could be steered right now. The web
-     * only surfaces the queued Steer button for a session advertising this,
-     * so it must track the normal prompt turn exactly — true while one runs,
-     * false in its `finally`, on abort, on teardown, and the instant remote
-     * mode starts leaving.
-     */
-    private setSteeringActive(active: boolean): void {
+    private publishPromptState(phase: 'idle' | 'preparing' | 'running'): void {
         // v2 uses its experimental durable REST inbox, never concurrent ACP.
-        const steeringActive = active && !this.runtimeGate.isBlocked()
+        const steeringActive = phase === 'running' && !this.runtimeGate.isBlocked()
             && (this.majorVersion !== 'v2' || this.v2RestInfo !== null);
-        this.session.client.updateAgentState?.((state) => ({ ...state, steeringActive }));
+        this.session.client.updateAgentState?.(state => ({
+            ...state, steeringActive, opencodePromptPreparing: phase === 'preparing'
+        }));
     }
 
     /**

@@ -562,7 +562,7 @@ internal fun composerSendGate(state: ComposerUiState, attachments: List<Composer
         !state.isSending && !state.isImportingShare
     val action = when {
         state.isSending || state.isImportingShare -> ComposerPrimaryAction.Sending
-        state.canSteer && !hasDraft -> ComposerPrimaryAction.Stop
+        state.canStop && !hasDraft -> ComposerPrimaryAction.Stop
         else -> ComposerPrimaryAction.Send
     }
     return ComposerSendGate(action, canSubmit)

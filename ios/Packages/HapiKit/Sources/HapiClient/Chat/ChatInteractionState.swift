@@ -13,13 +13,16 @@ public struct ComposerState: Equatable, Sendable {
     /// A send (or its inactive-session resume) is in flight — spinner on the
     /// send button.
     public let isSending: Bool
-    /// A turn is active: long-press send offers Steer; an empty draft shows Stop.
+    /// A turn is active and long-press Send offers Steer.
     public let canSteer: Bool
+    /// Stop is also available while an active remote prompt is preparing.
+    public let canStop: Bool
 
-    public init(text: String, isSending: Bool, canSteer: Bool) {
+    public init(text: String, isSending: Bool, canSteer: Bool, preparingPrompt: Bool = false) {
         self.text = text
         self.isSending = isSending
         self.canSteer = canSteer
+        self.canStop = canSteer || preparingPrompt
     }
 }
 

@@ -24,6 +24,7 @@ import { hashObject } from '@/utils/deterministicJson';
 const harness = vi.hoisted(() => ({
     exit: null as (() => void) | null,
     beforeWrite: null as (() => void) | null,
+    beforeSendCheck: null as (() => Promise<void>) | null,
     backendOverride: null as AcpSdkBackend | null,
     transcriptFetchImpl: null as null | (() => Promise<Response>),
     servePid: null as number | null,
@@ -182,6 +183,7 @@ vi.mock('./utils/opencodeBackend', () => ({
         }),
         prompt: vi.fn(async (_sessionId: string, content: PromptContent[], onMessage?: (message: unknown) => void,
             options?: { shouldSend?: () => boolean; timing?: { onSent?: () => void } }) => {
+            if (harness.beforeSendCheck) await harness.beforeSendCheck();
             if (options?.shouldSend?.() === false) return false;
             harness.beforeWrite?.();
             options?.timing?.onSent?.();
@@ -723,7 +725,7 @@ function createSessionStub(
         }
     };
 
-    return { killHandlers, session, sessionEvents, sentAgentMessages, deliveryEvents, agentMessages: sentAgentMessages, claudeSessionMessages, rpcHandlers, setModel, setModelReasoningEffort, pushKeepAlive, emitMessagesConsumedCalls, thinkingChangeCalls, steeringActiveCalls, steerIndeterminateCalls, steerStateImpl };
+    return { killHandlers, session, sessionEvents, sentAgentMessages, deliveryEvents, agentMessages: sentAgentMessages, claudeSessionMessages, rpcHandlers, setModel, setModelReasoningEffort, pushKeepAlive, emitMessagesConsumedCalls, thinkingChangeCalls, steeringActiveCalls, steerIndeterminateCalls, steerStateImpl, agentState };
 
 }
 
@@ -5541,7 +5543,7 @@ describe('selectAbortStatusMessage', () => {
                     : Promise.resolve(null)
             })
 
-        const { session, rpcHandlers, emitMessagesConsumedCalls, thinkingChangeCalls, steeringActiveCalls } = createSessionStub(
+        const { session, rpcHandlers, emitMessagesConsumedCalls, thinkingChangeCalls, agentState } = createSessionStub(
             [{ message: 'deferred prompt', mode: createMode(), localId: 'local-hist-1' }],
             { keepOpen: true }
         )
@@ -5554,7 +5556,7 @@ describe('selectAbortStatusMessage', () => {
             // A thinking edge clears the hub's blocker even without an ACK.
             expect(thinkingChangeCalls).not.toContain(true)
             // The composer can still Stop this prompt while history is pending.
-            expect(steeringActiveCalls.at(-1)).toBe(true)
+            expect(agentState).toMatchObject({ opencodePromptPreparing: true, steeringActive: false })
             expect(session.queue.cancelByLocalId('local-hist-1')).toBe('in-flight')
 
             const abortHandler = rpcHandlers.get(RPC_METHODS.Abort) as (() => Promise<void>) | undefined
@@ -5562,7 +5564,7 @@ describe('selectAbortStatusMessage', () => {
             await abortHandler!()
             expect(emitMessagesConsumedCalls).toEqual([])
             expect(thinkingChangeCalls).not.toContain(true)
-            expect(steeringActiveCalls.at(-1)).toBe(false)
+            expect(agentState.opencodePromptPreparing).toBe(false)
 
             countGate.release!(null)
             await vi.waitFor(() => expect(harness.promptCount).toBe(1))
@@ -5571,6 +5573,7 @@ describe('selectAbortStatusMessage', () => {
 
             expect(emitMessagesConsumedCalls).toEqual([{ localIds: ['local-hist-1'], options: undefined }])
             expect(thinkingChangeCalls.filter(Boolean)).toHaveLength(1)
+            expect(agentState.opencodePromptPreparing).toBe(false)
             expect(session.queue.cancelByLocalId('local-hist-1')).toBe(false)
             const text = (harness.promptContents[0] as Array<{ type: string; text?: string }>)[0]?.text
             expect(text).toContain('deferred prompt')
@@ -5976,6 +5979,45 @@ describe('opencodeRemoteLauncher mid-turn steer', () => {
             gate.release();
             await stopTurn(stub, releasePrompt, runPromise);
             nativeFetch.mockRestore();
+        }
+    });
+
+    it('lets Stop requeue a v2 prompt during the ACP drain without REST or steering', async () => {
+        harness.detectedVersion = 'v2';
+        harness.discoveredPort = null;
+        harness.discoveredPassword = null;
+        let release!: () => void;
+        harness.beforeSendCheck = () => new Promise<void>(resolve => { release = resolve; });
+        const stub = createSessionStub([{ message: 'due', mode: createMode(), localId: 'due' }], { keepOpen: true });
+        const consumed = vi.fn();
+        stub.session.queue.onBatchConsumed = consumed;
+        const run = opencodeRemoteLauncher(stub.session as never);
+        try {
+            await vi.waitFor(() => expect(release).toBeTypeOf('function'));
+            expect(stub.agentState).toMatchObject({ opencodePromptPreparing: true, steeringActive: false });
+            expect(stub.thinkingChangeCalls).not.toContain(true);
+            await (stub.rpcHandlers.get(RPC_METHODS.Abort) as () => Promise<void>)();
+            expect(stub.agentState.opencodePromptPreparing).toBe(false);
+            expect(consumed).not.toHaveBeenCalled();
+
+            // Hold the retry at the same send check. The first attempt must
+            // have returned without writing to ACP or consuming the row.
+            const first = release;
+            first();
+            await vi.waitFor(() => expect(release).not.toBe(first));
+            expect(harness.promptCount).toBe(0);
+            expect(consumed).not.toHaveBeenCalled();
+            expect(stub.steerIndeterminateCalls).toEqual([]);
+            release();
+            await vi.waitFor(() => expect(harness.promptCount).toBe(1));
+            expect(consumed).toHaveBeenCalledExactlyOnceWith(['due']);
+            expect(stub.steeringActiveCalls).not.toContain(true);
+            expect(stub.agentState.opencodePromptPreparing).toBe(false);
+        } finally {
+            harness.beforeSendCheck = null;
+            release?.();
+            stub.session.queue.close();
+            await run;
         }
     });
 

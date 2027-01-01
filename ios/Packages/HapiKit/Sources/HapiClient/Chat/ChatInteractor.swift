@@ -263,7 +263,8 @@ public final class ChatInteractor {
         return ComposerState(
             text: composerText,
             isSending: isSending,
-            canSteer: live.thinking && live.active
+            canSteer: live.canSteer,
+            preparingPrompt: live.preparingPrompt
         )
     }
 
@@ -685,7 +686,7 @@ public final class ChatInteractor {
     /// first in submission order, then scheduled by fire time.
     public var queuedRows: [QueuedMessageRow] {
         guard let windowState else { return [] }
-        let thinking = currentSessionState().thinking
+        let canSteer = currentSessionState().canSteer
         let queued = windowState.messages.filter {
             $0.isQueuedForInvocation && $0.localId.map(directSendLocalIds.contains) != true
         }
@@ -708,7 +709,7 @@ public final class ChatInteractor {
                 attachmentNames: preview.attachmentNames,
                 scheduledAt: row.scheduledAt,
                 canAct: canAct,
-                canSteer: canAct && thinking && row.scheduledAt == nil && row.status != .indeterminate,
+                canSteer: canAct && canSteer && row.scheduledAt == nil && row.status != .indeterminate,
                 indeterminate: row.status == .indeterminate
             )
         }
@@ -1422,11 +1423,19 @@ public final class ChatInteractor {
     private struct SessionLiveState {
         let active: Bool
         let thinking: Bool
+        var preparingPrompt = false
+        var canSteer: Bool { active && thinking && !preparingPrompt }
     }
 
     private func currentSessionState() -> SessionLiveState {
         if let detail = sessionStore.detail(for: sessionId) {
-            return SessionLiveState(active: detail.active, thinking: detail.thinking)
+            return SessionLiveState(
+                active: detail.active,
+                thinking: detail.thinking,
+                preparingPrompt: detail.active && detail.metadata?.flavor == "opencode"
+                    && detail.agentState?.controlledByUser != true
+                    && detail.agentState?.opencodePromptPreparing == true
+            )
         }
         let summary = sessionStore.sessions.first { $0.id == sessionId }
         return SessionLiveState(

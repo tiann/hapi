@@ -638,7 +638,7 @@ struct ChatComposerView: View {
 
     @ViewBuilder
     private func trailingActions(_ composer: ComposerState, attachments: [ComposerAttachmentUI]) -> some View {
-        if scratchlistMode, composer.canSteer {
+        if scratchlistMode, composer.canStop {
             Button { interactor.abortSession() } label: {
                 toolGlyph("stop.circle")
             }
@@ -718,7 +718,7 @@ struct ChatComposerView: View {
             : (hasText || attachmentsReady) && !attachmentsBusy && !composer.isSending
         return if composer.isSending {
             .sending
-        } else if composer.canSteer && !hasDraft {
+        } else if composer.canStop && !hasDraft {
             .stop
         } else {
             .send(enabled: canSubmit)

@@ -24,6 +24,8 @@ data class AgentState(
     val completedRequests: Map<String, AgentStateCompletedRequest>? = null,
     /** Current actionable shared Codex proposal's tool-call id; null withdraws its menu. */
     val codexPlanProposalId: String? = null,
+    /** A normal OpenCode prompt can be stopped before ACP dispatch. */
+    val opencodePromptPreparing: Boolean? = null,
 )
 
 /** A pending tool-permission / user-input request (`AgentStateRequestSchema`). */

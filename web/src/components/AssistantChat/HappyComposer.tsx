@@ -1101,9 +1101,8 @@ export function HappyComposer(props: {
     const canAbortRun = threadIsRunning || (
         active && agentFlavor === 'opencode'
         && (
-            // OpenCode advertises the turn before reading native history. A due
-            // prompt can be stopped here even before dispatch starts thinking.
-            (!controlledByUser && agentState?.steeringActive === true)
+            // Scheduled prompts can be stopped before dispatch, including on ACP-only v2.
+            (!controlledByUser && agentState?.opencodePromptPreparing === true)
             || Object.values(agentState?.requests ?? {}).some(request => isAskUserQuestionToolName(request.tool))
         )
     )

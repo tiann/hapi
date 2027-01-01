@@ -6,6 +6,8 @@ import app.hapi.companion.feature.chat.attachments.PrepareResult
 import app.hapi.companion.feature.chat.attachments.ScratchlistPromoter
 import app.hapi.companion.feature.chat.composer.RecentSkills
 import app.hapi.companion.feature.chat.composer.ChatDrafts
+import app.hapi.companion.feature.chat.composer.ComposerPrimaryAction
+import app.hapi.companion.feature.chat.composer.composerSendGate
 import app.hapi.companion.feature.chat.composer.PendingSchedule
 import app.hapi.companion.feature.share.PendingShare
 import app.hapi.companion.feature.share.SharedFile
@@ -2370,6 +2372,32 @@ class ChatViewModelInteractionTest {
         harness.viewModel.composer.first { it.text == "newer draft" }
         kotlinx.coroutines.delay(50)
         assertEquals("newer draft", harness.drafts.map[IX_SESSION])
+    }
+
+    @Test
+    fun `OpenCode preparation allows Stop before thinking but not Steer`() = runTest {
+        val pending = detail(flavor = "opencode", agentState = AgentState(opencodePromptPreparing = true))
+        val harness = InteractionHarness(this, pending)
+        val vm = harness.viewModel
+        vm.start()
+        testScheduler.runCurrent()
+        val state = vm.composer.value
+        assertFalse(state.canSteer)
+        assertEquals(ComposerPrimaryAction.Stop, composerSendGate(state, emptyList()).action)
+        assertEquals(ComposerPrimaryAction.Send, composerSendGate(state.copy(text = "next"), emptyList()).action)
+        vm.abortSession()
+        harness.api.configCalls.first { "abort:$IX_SESSION" in it }
+
+        harness.sessionStore.setDetail(pending.copy(active = false))
+        testScheduler.runCurrent()
+        assertFalse(vm.composer.value.canStop)
+        harness.sessionStore.setDetail(pending.copy(thinking = true))
+        testScheduler.runCurrent()
+        assertFalse(vm.composer.value.canSteer)
+        harness.sessionStore.setDetail(pending.copy(thinking = true, agentState = null))
+        testScheduler.runCurrent()
+        assertTrue(vm.composer.value.canStop)
+        assertTrue(vm.composer.value.canSteer)
     }
 
     @Test

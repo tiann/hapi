@@ -651,7 +651,7 @@ describe('HappyComposer generic model/effort value buttons', () => {
         renderComposer('opencode', {
             active: true,
             thinking: false,
-            agentState: { steeringActive: true }
+            agentState: { opencodePromptPreparing: true, steeringActive: false }
         })
 
         const stop = screen.getByRole('button', { name: 'Abort' })
@@ -664,11 +664,11 @@ describe('HappyComposer generic model/effort value buttons', () => {
         { flavor: 'opencode', active: false, controlledByUser: false },
         { flavor: 'opencode', active: true, controlledByUser: true },
         { flavor: 'claude', active: true, controlledByUser: false }
-    ])('ignores a retained steering flag for $flavor with active=$active and local=$controlledByUser', ({ flavor, ...props }) => {
+    ])('ignores a retained preparation flag for $flavor with active=$active and local=$controlledByUser', ({ flavor, ...props }) => {
         renderComposer(flavor, {
             ...props,
             allowSendWhenInactive: true,
-            agentState: { steeringActive: true }
+            agentState: { opencodePromptPreparing: true, steeringActive: false }
         })
 
         expect(screen.getByRole('button', { name: 'Abort' })).toBeDisabled()

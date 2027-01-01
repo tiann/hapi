@@ -255,7 +255,7 @@ data class ComposerUiState(
     val text: String,
     /** A send (or its inactive-session resume) is in flight — spinner on the send button. */
     val isSending: Boolean,
-    /** A turn is active: long-press send offers Steer; an empty draft shows Stop. */
+    /** A turn is active and long-press Send offers Steer. */
     val canSteer: Boolean,
     /** Local focus intent; does not replace or send the draft. */
     val focusRequest: Long = 0,
@@ -287,7 +287,10 @@ data class ComposerUiState(
      * the text can never go out without its attachments.
      */
     val isRestoringAttachments: Boolean = false,
-)
+    val preparingPrompt: Boolean = false,
+) {
+    val canStop: Boolean get() = canSteer || preparingPrompt
+}
 
 data class ShareImportFailure(val fileId: String, val status: SharedFileStatus)
 
@@ -1056,7 +1059,8 @@ class ChatViewModel(
         ComposerUiState(
             text = draft.text,
             isSending = values[1] as Boolean,
-            canSteer = session.thinking && session.active,
+            canSteer = session.canSteer,
+            preparingPrompt = session.preparingPrompt,
             focusRequest = values[3] as Long,
             isImportingShare = values[4] as Boolean,
             caretPosition = draft.selectionEnd,
@@ -1076,7 +1080,7 @@ class ChatViewModel(
         .filterNotNull()
         .flatMapLatest { store ->
             combine(store.state, queuedOpPending, sessionStateFlow()) { window, opPending, session ->
-                buildQueuedRows(window, opPending, session.thinking)
+                buildQueuedRows(window, opPending, session.canSteer)
             }
         }
         .stateIn(scope, SharingStarted.Eagerly, emptyList())
@@ -2971,7 +2975,7 @@ class ChatViewModel(
     private fun buildQueuedRows(
         window: MessageWindowState,
         opPending: Boolean,
-        thinking: Boolean,
+        canSteer: Boolean,
     ): List<QueuedRowUi> {
         val queued = window.messages.filter { it.isQueuedForInvocation }
         // Web `sortQueuedMessages`: immediate first (submission order), then
@@ -2991,7 +2995,7 @@ class ChatViewModel(
                 attachmentNames = preview.attachmentNames,
                 scheduledAt = row.wire.scheduledAt,
                 canAct = canAct,
-                canSteer = canAct && thinking && row.wire.scheduledAt == null
+                canSteer = canAct && canSteer && row.wire.scheduledAt == null
                     && row.status != MessageStatus.Indeterminate,
                 indeterminate = row.status == MessageStatus.Indeterminate,
             )
@@ -3597,11 +3601,21 @@ class ChatViewModel(
         currentDetail()?.metadata?.flavor
             ?: sessionStore.sessions.value.firstOrNull { it.id == sessionId }?.metadata?.flavor
 
-    private class SessionLiveState(val active: Boolean, val thinking: Boolean)
+    private class SessionLiveState(val active: Boolean, val thinking: Boolean, val preparingPrompt: Boolean = false) {
+        val canSteer: Boolean get() = active && thinking && !preparingPrompt
+    }
+
+    private fun Session.liveState() = SessionLiveState(
+        active = active,
+        thinking = thinking,
+        preparingPrompt = active && metadata?.flavor == "opencode"
+            && agentState?.controlledByUser != true
+            && agentState?.opencodePromptPreparing == true,
+    )
 
     private fun currentSessionState(): SessionLiveState {
         val detail = currentDetail()
-        if (detail != null) return SessionLiveState(detail.active, detail.thinking)
+        if (detail != null) return detail.liveState()
         val summary = sessionStore.sessions.value.firstOrNull { it.id == sessionId }
         return SessionLiveState(summary?.active ?: false, summary?.thinking ?: false)
     }
@@ -3610,10 +3624,7 @@ class ChatViewModel(
         sessionStore.sessionDetail(sessionId),
         summaryFlow(),
     ) { detail, summary ->
-        SessionLiveState(
-            active = detail?.active ?: summary?.active ?: false,
-            thinking = detail?.thinking ?: summary?.thinking ?: false,
-        )
+        detail?.liveState() ?: SessionLiveState(summary?.active ?: false, summary?.thinking ?: false)
     }
 
     private fun summaryFlow() = sessionStore.sessions

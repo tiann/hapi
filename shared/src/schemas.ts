@@ -564,6 +564,9 @@ export const AgentStateSchema = z.object({
     // True while the CLI is delivering a queued message into the active turn
     // (Steer). Surfaced so the web can reflect the inject in progress.
     steeringActive: z.boolean().nullish(),
+    // A remote OpenCode prompt can be stopped before ACP dispatch, even
+    // when the runtime has no REST endpoint for steering.
+    opencodePromptPreparing: z.boolean().nullish(),
     // The mode the session was started in. Persisted so reopen/resume can
     // re-spawn in the same mode — notably 'pty', which has no agent terminal
     // otherwise (a reopened PTY session would silently fall back to 'remote').
