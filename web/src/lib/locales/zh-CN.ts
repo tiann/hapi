@@ -876,7 +876,7 @@ export default {
   'file.page.missingPath': '未提供文件路径。',
   'file.page.binary': '该文件看起来是二进制文件，无法显示。',
   'media.unplayable': '此处无法播放或显示该媒体，但仍可下载。',
-  'media.unavailable': '该文件已不可用。',
+  'media.unavailable': '该文件目前不可用。',
   'file.page.imagePreviewAlt': '{name} 图片预览',
   'file.page.empty': '文件为空。',
   'file.page.noChanges': '没有可显示的变更。',

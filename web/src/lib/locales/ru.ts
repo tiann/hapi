@@ -730,7 +730,7 @@ export default {
   'file.page.missingPath': 'Путь к файлу не указан.',
   'file.page.binary': 'Похоже, это бинарный файл. Его нельзя отобразить.',
   'media.unplayable': 'Этот медиафайл нельзя воспроизвести или показать здесь, но его можно скачать.',
-  'media.unavailable': 'Этот файл больше недоступен.',
+  'media.unavailable': 'Этот файл сейчас недоступен.',
   'file.page.imagePreviewAlt': 'Предпросмотр изображения {name}',
   'file.page.empty': 'Файл пуст.',
   'file.page.noChanges': 'Нет изменений для отображения.',

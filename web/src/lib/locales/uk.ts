@@ -917,7 +917,7 @@ export default {
   'file.page.missingPath': 'Не вказано шлях до файлу.',
   'file.page.binary': 'Це виглядає як двійковий файл. Його не можна відобразити.',
   'media.unplayable': 'Цей медіафайл не можна відтворити або показати тут, але його можна завантажити.',
-  'media.unavailable': 'Цей файл більше недоступний.',
+  'media.unavailable': 'Цей файл зараз недоступний.',
   'file.page.imagePreviewAlt': 'Попередній перегляд зображення для {name}',
   'file.page.empty': 'Файл порожній.',
   'file.page.noChanges': 'Немає змін для відображення.',
