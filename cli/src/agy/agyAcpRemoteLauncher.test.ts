@@ -5662,7 +5662,7 @@ describe('AgyAcpRemoteLauncher HAPI MCP bridge, systemPrompt.append, safe auto-a
         expect(mcpBridgeHarness.calls[0]?.options).toMatchObject({
             workingDirectory: '/tmp/agy-project',
             skillLookup: { workingDirectory: '/tmp/agy-project', flavor: 'agy' },
-            enabledTools: ['change_title', 'session_job', 'skill_lookup', 'list_peers', 'ping_peer', 'inspect_peer', 'spawn_peer']
+            enabledTools: ['change_title', 'session_job', 'skill_lookup', 'display_image', 'display_video', 'display_media', 'list_peers', 'ping_peer', 'inspect_peer', 'spawn_peer']
         });
 
         const expectedMcpServers = [{
@@ -5730,7 +5730,7 @@ describe('AgyAcpRemoteLauncher HAPI MCP bridge, systemPrompt.append, safe auto-a
         await vi.waitFor(() => expect(backend2.resumeSessionConfigs).toHaveLength(1));
 
         expect(mcpBridgeHarness.calls.map((call) => (call.options as { enabledTools: string[] }).enabledTools)).toEqual([
-            ['change_title', 'session_job', 'skill_lookup', 'list_peers', 'ping_peer', 'inspect_peer', 'spawn_peer'],
+            ['change_title', 'session_job', 'skill_lookup', 'display_image', 'display_video', 'display_media', 'list_peers', 'ping_peer', 'inspect_peer', 'spawn_peer'],
             ['change_title', 'session_job', 'skill_lookup']
         ]);
         // The peer-enabled bridge is gone before the older runtime starts.

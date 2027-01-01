@@ -23,6 +23,9 @@ export const AGY_SAFE_HAPI_MCP_TOOLS: readonly HapiMcpToolName[] = [
  */
 export const AGY_HAPI_MCP_TOOLS: readonly HapiMcpToolName[] = [
     ...AGY_SAFE_HAPI_MCP_TOOLS,
+    'display_image',
+    'display_video',
+    'display_media',
     'list_peers',
     'ping_peer',
     'inspect_peer',

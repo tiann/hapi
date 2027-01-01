@@ -47,6 +47,13 @@ describe('remarkFilePathLinks', () => {
         expect(transform(value)).toEqual([{ type: 'text', value }])
     })
 
+    it('links relative video paths for preview', () => {
+        const nodes = transform('Watch media/demo.mp4, media/clip.webm and media/take.mov')
+        const links = nodes.filter((node) => node.type === 'link')
+
+        expect(links.map(linkedPath)).toEqual(['media/demo.mp4', 'media/clip.webm', 'media/take.mov'])
+    })
+
     it('keeps a bare filename unlinked next to a directory path', () => {
         const nodes = transform('Open report.py or scripts/report.py')
 

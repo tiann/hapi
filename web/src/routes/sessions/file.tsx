@@ -23,6 +23,7 @@ import {
     isMarkdownFile,
     persistMarkdownPreviewMode,
     resolveImageMimeType,
+    resolveVideoMimeType,
     type MarkdownPreviewMode,
 } from '@/lib/file-markdown-preview'
 import { downloadBase64File } from '@/lib/file-download'
@@ -234,6 +235,7 @@ export default function FilePage() {
     const filePath = useMemo(() => decodePath(encodedPath), [encodedPath])
     const fileName = filePath.split('/').pop() || filePath || t('file.page.fallbackName')
     const imageMimeType = useMemo(() => resolveImageMimeType(filePath), [filePath])
+    const videoMimeType = useMemo(() => resolveVideoMimeType(filePath), [filePath])
     const markdownFile = useMemo(() => isMarkdownFile(filePath), [filePath])
     const htmlFile = useMemo(() => isHtmlFile(filePath), [filePath])
     const previewableFile = markdownFile || htmlFile
@@ -276,12 +278,15 @@ export default function FilePage() {
     const imagePreviewUrl = fileContentResult?.success && fileContentResult.content && imageMimeType
         ? `data:${imageMimeType};base64,${fileContentResult.content}`
         : null
+    const videoPreviewUrl = fileContentResult?.success && fileContentResult.content && videoMimeType
+        ? `data:${videoMimeType};base64,${fileContentResult.content}`
+        : null
 
-    const language = useMemo(() => imageMimeType ? undefined : resolveLanguage(filePath), [filePath, imageMimeType])
+    const language = useMemo(() => imageMimeType || videoMimeType ? undefined : resolveLanguage(filePath), [filePath, imageMimeType, videoMimeType])
     const [markdownMode, setMarkdownMode] = useState<MarkdownPreviewMode>(getInitialMarkdownPreviewMode)
     const showMarkdownSource = !previewableFile || markdownMode === 'source'
     const highlighted = useShikiHighlighter(
-        imageMimeType || (previewableFile && !showMarkdownSource) ? '' : decodedContent,
+        imageMimeType || videoMimeType || (previewableFile && !showMarkdownSource) ? '' : decodedContent,
         language
     )
     const contentSizeBytes = useMemo(
@@ -377,7 +382,7 @@ export default function FilePage() {
     }
 
     useEffect(() => {
-        if (imageMimeType) {
+        if (imageMimeType || videoMimeType) {
             setDisplayMode('file')
             return
         }
@@ -388,7 +393,7 @@ export default function FilePage() {
         if (diffFailed) {
             setDisplayMode('file')
         }
-    }, [diffSuccess, diffFailed, diffContent, imageMimeType])
+    }, [diffSuccess, diffFailed, diffContent, imageMimeType, videoMimeType])
 
     const loading = diffQuery.isLoading || fileQuery.isLoading
     const fileError = fileContentResult && !fileContentResult.success
@@ -432,7 +437,7 @@ export default function FilePage() {
                     {canDownload ? (
                         <button
                             type="button"
-                            onClick={() => downloadBase64File(fileName, fileContentResult!.content!, imageMimeType)}
+                            onClick={() => downloadBase64File(fileName, fileContentResult!.content!, imageMimeType ?? videoMimeType)}
                             className="shrink-0 rounded p-1 text-[var(--app-hint)] hover:bg-[var(--app-subtle-bg)] hover:text-[var(--app-fg)] transition-colors"
                             title={t('file.page.download')}
                         >
@@ -518,6 +523,17 @@ export default function FilePage() {
                                 label={t('file.page.imagePreviewAlt', { name: fileName })}
                                 fileSize={fileContentResult?.size}
                             />
+                        ) : videoPreviewUrl ? (
+                            <div className="overflow-hidden rounded-md border border-[var(--app-border)] bg-black">
+                                <video
+                                    data-testid="video-preview"
+                                    src={videoPreviewUrl}
+                                    controls
+                                    preload="metadata"
+                                    aria-label={fileName}
+                                    className="max-h-[75vh] w-full"
+                                />
+                            </div>
                         ) : binaryFile ? (
                             <div className="text-sm text-[var(--app-hint)]">
                                 {t('file.page.binary')}
