@@ -1734,13 +1734,17 @@ describe('startHappyServer default tool budget', () => {
 
         const tools = await client.listTools()
         const names = tools.tools.map((tool) => tool.name).sort()
-        // If this fails after a rebase/merge rather than a local change: a new
-        // default tool landed upstream while this branch was behind. Add its
-        // name here (alphabetical) rather than computing the list — a literal
-        // pin is the entire point of a guard against unintentional additions.
+        // If this fails after a rebase/merge rather than a local change: first
+        // check WHY the extra name showed up — a merge can also expose a tool
+        // that was only ever meant to be conditional (e.g. gated behind a
+        // GitHub-PR link) as unconditionally default. Only once that's
+        // confirmed intentional, add the name here (alphabetical) rather than
+        // computing the list — a literal pin is the entire point of a guard
+        // against unintentional additions; blindly adding whatever showed up
+        // would make it accept the regression it exists to catch.
         expect(
             names,
-            'a new name here after a merge usually means a tool landed upstream while this branch was behind — add it, do not compute the list'
+            'a new name here after a merge may mean a tool landed upstream on purpose — but it can also mean a conditional tool leaked into the default set. Confirm it was meant to be default before adding it here; do not compute the list'
         ).toEqual([
             'change_title',
             'display_image',
@@ -1765,7 +1769,7 @@ describe('startHappyServer default tool budget', () => {
         // comment saying why — rather than let it drift unnoticed.
         expect(
             totalDescriptionChars,
-            'if a new default tool landed upstream, re-measure this total and bump the budget deliberately — do not pad it'
+            'if a genuinely new default tool landed upstream (confirmed intentional, not a conditional tool that leaked into the default set), re-measure this total and bump the budget deliberately — do not pad it'
         ).toBeLessThanOrEqual(8200)
     })
 })
