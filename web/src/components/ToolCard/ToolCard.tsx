@@ -340,7 +340,7 @@ function renderToolInput(block: ToolCallBlock, surface: 'inline' | 'dialog' = 'i
             ? joinArguments(commandArray)
             : getInputStringAny(input, ['command', 'cmd'])
         if (cmd) {
-            return <CodeBlock code={cmd} language="bash" title="Command" collapseLongContent={collapseLongContent} {...codeBlockSurfaceProps} />
+            return <CodeBlock code={cmd} language="bash" title="Command" forceWrap={block.tool.permission?.status === 'pending'} collapseLongContent={collapseLongContent} {...codeBlockSurfaceProps} />
         }
     }
 

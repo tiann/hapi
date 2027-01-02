@@ -50,6 +50,7 @@ describe('ToolCard permission prompt', () => {
     it('shows the whole command beside the buttons when the compact title is only a summary', () => {
         renderDetailedBash("bash <<'END'\necho check\nrm -rf fruit\nEND", 'pending', null, 'compact')
         expect(document.body).toHaveTextContent('rm -rf fruit')
+        expect(document.querySelector('.overflow-x-auto')).toBeNull()
     })
 })
 
