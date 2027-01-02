@@ -15,11 +15,13 @@ import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } f
 type MoveToGroupDialogProps = {
     session: SessionSummary
     api: ApiClient
+    /** The sessions the list would show, so hidden rows are not offered. */
+    listSessions: (sessions: SessionSummary[]) => SessionSummary[]
     onClose: () => void
 }
 
 export function MoveToGroupDialog(props: MoveToGroupDialogProps) {
-    const { session, api, onClose } = props
+    const { session, api, listSessions, onClose } = props
     const { t } = useTranslation()
     const queryClient = useQueryClient()
     const { sessions } = useSessions(api)
@@ -29,7 +31,10 @@ export function MoveToGroupDialog(props: MoveToGroupDialogProps) {
     const [pendingId, setPendingId] = useState<string | null>(null)
     const [error, setError] = useState<string | null>(null)
 
-    const targets = useMemo(() => listGroupTargets(sessions, session), [sessions, session])
+    const targets = useMemo(() => {
+        const listed = new Set(listSessions(sessions).map(entry => entry.id))
+        return listGroupTargets(sessions, session).filter(target => listed.has(target.session.id))
+    }, [sessions, session, listSessions])
     const normalizedQuery = query.trim().toLowerCase()
     const visibleTargets = useMemo(() => {
         if (!normalizedQuery) return targets
@@ -56,7 +61,7 @@ export function MoveToGroupDialog(props: MoveToGroupDialogProps) {
     }
 
     return (
-        <Dialog open onOpenChange={(open) => { if (!open) onClose() }}>
+        <Dialog open onOpenChange={(open) => { if (!open && !sending) onClose() }}>
             <DialogContent className="max-w-md">
                 <DialogHeader>
                     <DialogTitle>{t('dialog.moveToGroup.title')}</DialogTitle>

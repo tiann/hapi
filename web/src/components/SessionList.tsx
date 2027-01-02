@@ -2547,6 +2547,13 @@ const SessionItem = memo(function SessionItem(props: SessionItemProps) {
         ? canDissolveGroup(s, groupMembers, api.getReadStateScope?.() ?? null, api.hubClock?.now() ?? Date.now())
         : false
     const leadsGroup = Boolean(groupMembers?.length)
+    useEffect(() => {
+        // Another client emptied the group: do not reopen with the next member.
+        if (!leadsGroup) {
+            setDissolveOpen(false)
+            setUngroupOpen(false)
+        }
+    }, [leadsGroup])
     // An unconfirmed dissolve is stored under its leader, so moving a session
     // that still owes a retry would lose it.
     const canRegroup = menuOpen && api
@@ -2899,6 +2906,7 @@ const SessionItem = memo(function SessionItem(props: SessionItemProps) {
                 <MoveToGroupDialog
                     session={s}
                     api={api}
+                    listSessions={prepareSidebarSessions}
                     onClose={() => setMoveOpen(false)}
                 />
             ) : null}

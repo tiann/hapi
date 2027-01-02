@@ -3,7 +3,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { SessionSummary } from '@/types/api'
 import { I18nProvider } from '@/lib/i18n-context'
-import { ToastProvider } from '@/lib/toast-context'
+import { ToastProvider, useToast } from '@/lib/toast-context'
 import { queryKeys } from '@/lib/query-keys'
 import { SessionList } from './SessionList'
 
@@ -672,6 +672,11 @@ function openRowMenu(name: RegExp) {
     fireEvent.contextMenu(row, { clientX: 10, clientY: 10 })
 }
 
+function ToastList() {
+    const { toasts } = useToast()
+    return <>{toasts.map(toast => <div key={toast.id} role="alert">{toast.title}: {toast.body}</div>)}</>
+}
+
 function renderGroupActions(
     sessions: SessionSummary[],
     overrides: {
@@ -687,7 +692,7 @@ function renderGroupActions(
         defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
     })
     const invalidateQueries = vi.spyOn(client, 'invalidateQueries')
-    const view = render(
+    const list = (sessions: SessionSummary[]) => (
         <QueryClientProvider client={client}>
             <ToastProvider>
                 <I18nProvider>
@@ -707,11 +712,13 @@ function renderGroupActions(
                             getReadStateScope: () => 'test',
                         } as never}
                     />
+                    <ToastList />
                 </I18nProvider>
             </ToastProvider>
         </QueryClientProvider>
     )
-    return { ...view, changeSessionGroup, getSessions, invalidateQueries }
+    const view = render(list(sessions))
+    return { ...view, changeSessionGroup, getSessions, invalidateQueries, setSessions: (next: SessionSummary[]) => view.rerender(list(next)) }
 }
 
 describe('SessionList group actions', () => {
@@ -785,6 +792,37 @@ describe('SessionList group actions', () => {
         ])
         openRowMenu(/Solo work/)
         expect(screen.queryByRole('menuitem', { name: 'Move to group…' })).not.toBeInTheDocument()
+    })
+
+    it.each(['Ungroup', 'Dissolve group'])('%s does not open again by itself after another client emptied the group', (action) => {
+        const [leader, member, other] = groupSessions()
+        const { setSessions } = renderGroupActions([leader!, member!, other!])
+        openLeaderMenu()
+        fireEvent.click(screen.getByRole('menuitem', { name: action }))
+        expect(screen.getByRole('dialog')).toBeInTheDocument()
+
+        const released = [member!, other!].map(session => ({
+            ...session, metadata: { ...session.metadata!, groupLeaderId: undefined },
+        }))
+        setSessions([leader!, ...released])
+        expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+
+        setSessions([leader!, member!, released[1]!])
+        expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    })
+
+    it('reports a refused Leave and Ungroup', async () => {
+        renderGroupActions(groupSessions(), { changeSessionGroup: async () => { throw new Error('refused') } })
+        fireEvent.click(screen.getByRole('button', { name: /\d+ members?\b/ }))
+        openRowMenu(/Fix login/)
+        fireEvent.click(screen.getByRole('menuitem', { name: 'Leave group' }))
+        await waitFor(() => expect(screen.getAllByRole('alert')).toHaveLength(1))
+        expect(screen.getByRole('alert')).toHaveTextContent('refused')
+
+        openLeaderMenu()
+        fireEvent.click(screen.getByRole('menuitem', { name: 'Ungroup' }))
+        fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Ungroup' }))
+        await waitFor(() => expect(screen.getAllByRole('alert')).toHaveLength(2))
     })
 
     it('confirms Ungroup with both counts, sends nothing when cancelled, then sends ungroup on confirm', async () => {

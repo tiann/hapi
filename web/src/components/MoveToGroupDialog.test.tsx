@@ -6,6 +6,7 @@ import type { Machine, SessionSummary } from '@/types/api'
 import { I18nProvider } from '@/lib/i18n-context'
 import { queryKeys } from '@/lib/query-keys'
 import { MoveToGroupDialog } from './MoveToGroupDialog'
+import { prepareSidebarSessions } from './SessionList'
 
 const mocks = vi.hoisted(() => ({
     sessions: [] as SessionSummary[],
@@ -57,6 +58,8 @@ function makeTargets() {
             createdAt: 900,
             metadata: { path: '/work/old', name: 'Old work', flavor: 'claude', lifecycleState: 'archived' },
         }),
+        // Never used, so the session list does not show it.
+        makeSession('empty', { createdAt: 950, metadata: { path: '/work/empty', flavor: 'claude' } }),
     ]
 }
 
@@ -73,7 +76,7 @@ function renderDialog(options: {
     const view = render(
         <QueryClientProvider client={client}>
             <I18nProvider>
-                <MoveToGroupDialog session={current} api={api} onClose={onClose} />
+                <MoveToGroupDialog session={current} api={api} listSessions={prepareSidebarSessions} onClose={onClose} />
             </I18nProvider>
         </QueryClientProvider>
     )
@@ -103,6 +106,7 @@ describe('MoveToGroupDialog', () => {
         expect(beta).toHaveTextContent('/work/beta')
         expect(beta).not.toHaveTextContent('member')
         expect(within(dialog).queryByRole('button', { name: /Old work/ })).not.toBeInTheDocument()
+        expect(within(dialog).queryByRole('button', { name: /work\/empty/ })).not.toBeInTheDocument()
 
         const search = within(dialog).getByRole('searchbox', { name: 'Search by title or directory' })
         fireEvent.change(search, { target: { value: 'beta' } })
@@ -148,6 +152,9 @@ describe('MoveToGroupDialog', () => {
 
         expect(alpha).toBeDisabled()
         expect(beta).toBeDisabled()
+        // Closing now would hide a refusal.
+        fireEvent.keyDown(dialog, { key: 'Escape' })
+        expect(onClose).not.toHaveBeenCalled()
         pending.resolve({ ok: true, groupLeaderId: 'leader-a' })
         await waitFor(() => expect(onClose).toHaveBeenCalledOnce())
     })

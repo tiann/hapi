@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { MutationObserver, useMutation, useQueryClient } from '@tanstack/react-query'
 import { isStartingSession } from '@hapi/protocol'
 import { ApiError, type ApiClient } from '@/api/client'
@@ -195,7 +195,13 @@ export function DissolveGroupDialog(props: {
         }
     })
 
-    if (!api || live.length === 0) {
+    // Stopped elsewhere: do not come back when one of them runs again.
+    const nothingLeft = live.length === 0
+    useEffect(() => {
+        if (nothingLeft) onClose()
+    }, [nothingLeft, onClose])
+
+    if (!api || nothingLeft) {
         return null
     }
 
