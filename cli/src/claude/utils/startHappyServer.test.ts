@@ -1734,7 +1734,14 @@ describe('startHappyServer default tool budget', () => {
 
         const tools = await client.listTools()
         const names = tools.tools.map((tool) => tool.name).sort()
-        expect(names).toEqual([
+        // If this fails after a rebase/merge rather than a local change: a new
+        // default tool landed upstream while this branch was behind. Add its
+        // name here (alphabetical) rather than computing the list — a literal
+        // pin is the entire point of a guard against unintentional additions.
+        expect(
+            names,
+            'a new name here after a merge usually means a tool landed upstream while this branch was behind — add it, do not compute the list'
+        ).toEqual([
             'change_title',
             'display_image',
             'display_media',
@@ -1756,6 +1763,9 @@ describe('startHappyServer default tool budget', () => {
         // longer description or a genuine new default tool should raise this
         // number deliberately — bump the constant in the same commit, with a
         // comment saying why — rather than let it drift unnoticed.
-        expect(totalDescriptionChars).toBeLessThanOrEqual(8200)
+        expect(
+            totalDescriptionChars,
+            'if a new default tool landed upstream, re-measure this total and bump the budget deliberately — do not pad it'
+        ).toBeLessThanOrEqual(8200)
     })
 })
