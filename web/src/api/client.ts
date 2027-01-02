@@ -1,6 +1,6 @@
 import { HubClock } from '@/lib/hubClock'
 import type { AttachedJob } from '@hapi/protocol'
-import type { BranchConversationRequest, BranchConversationResponse, PermissionDecisionResponse } from '@hapi/protocol/apiTypes'
+import type { BranchConversationRequest, BranchConversationResponse, PermissionDecisionResponse, SessionGroupRequest, SessionGroupResponse } from '@hapi/protocol/apiTypes'
 import { isAuthRejectionStatus } from '@/lib/authConnection'
 import type {
     AttachmentMetadata,
@@ -1134,11 +1134,22 @@ export class ApiClient {
         )
     }
 
-    async archiveSession(sessionId: string): Promise<void> {
+    /** With `groupLeaderId` the hub refuses once the session is no longer in that group (`null`: in no group). */
+    async archiveSession(sessionId: string, groupLeaderId?: string | null): Promise<void> {
         await this.request(`/api/sessions/${encodeURIComponent(sessionId)}/archive`, {
             method: 'POST',
-            body: JSON.stringify({})
+            body: JSON.stringify({ groupLeaderId })
         })
+    }
+
+    async changeSessionGroup(sessionId: string, request: SessionGroupRequest): Promise<SessionGroupResponse> {
+        return await this.request<SessionGroupResponse>(
+            `/api/sessions/${encodeURIComponent(sessionId)}/group`,
+            {
+                method: 'POST',
+                body: JSON.stringify(request)
+            }
+        )
     }
 
     async acknowledgeModelError(sessionId: string, eventId: string): Promise<void> {

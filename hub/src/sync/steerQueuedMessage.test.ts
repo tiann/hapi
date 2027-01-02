@@ -202,7 +202,7 @@ describe('SyncEngine.steerQueuedMessage', () => {
 
             expect(result).toEqual({
                 status: 'failed',
-                error: 'Steering is only supported for Claude, Pi, Codex, OpenCode, Antigravity, and Cursor ACP sessions',
+                error: 'Steering is not available for this Gemini session',
                 localId: null
             })
         } finally {

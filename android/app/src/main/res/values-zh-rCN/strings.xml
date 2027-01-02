@@ -432,6 +432,7 @@
 
     <!-- Conversation history: fork / rewind message actions (web message.fork.*) -->
     <string name="chat_history_fork">分叉</string>
+    <string name="chat_history_fork_before">从此消息之前分叉</string>
     <string name="chat_history_fork_confirm_title">分叉对话</string>
     <string name="chat_history_fork_confirm_description">从此处创建新会话？\n当前会话不会被修改。</string>
     <string name="chat_history_fork_pending">分叉中…</string>
