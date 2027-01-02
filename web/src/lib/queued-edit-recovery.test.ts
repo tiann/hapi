@@ -36,6 +36,25 @@ describe('queued-edit-recovery', () => {
         expect(sessionStorage.getItem(STORAGE_KEY)).toBe('{}')
     })
 
+    it('keeps the queued text when only the comparison schedule is unreadable', async () => {
+        sessionStorage.setItem(STORAGE_KEY, JSON.stringify({
+            'session-1': {
+                id: 'old',
+                text: 'queued edit',
+                pendingSchedule: { type: 'absolute', ms: 1_700_000_000_000 },
+                composerTextAtEdit: '',
+                pendingScheduleAtEdit: { type: 'preset', preset: '+30m' },
+            },
+        }))
+
+        const store = await loadStore()
+        expect(store.getQueuedEditRecovery('session-1')).toMatchObject({
+            text: 'queued edit',
+            pendingSchedule: { type: 'absolute', ms: 1_700_000_000_000 },
+            pendingScheduleAtEdit: null,
+        })
+    })
+
     it('notifies session listeners and returns isolated recovery copies', async () => {
         const store = await loadStore()
         const listener = vi.fn()

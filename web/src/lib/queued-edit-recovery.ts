@@ -62,14 +62,14 @@ function hydrate(): RecoveryMap {
             }
             const record = value as Record<string, unknown>
             const pendingSchedule = parsePendingSchedule(record.pendingSchedule)
-            const pendingScheduleAtEdit = parsePendingSchedule(record.pendingScheduleAtEdit)
+            // Restoring does not need this value, so an unreadable one must not cost the queued text.
+            const pendingScheduleAtEdit = parsePendingSchedule(record.pendingScheduleAtEdit) ?? null
             if (
                 typeof record.id !== 'string'
                 ||
                 typeof record.text !== 'string'
                 || typeof record.composerTextAtEdit !== 'string'
                 || pendingSchedule === undefined
-                || pendingScheduleAtEdit === undefined
             ) {
                 sanitized = true
                 continue
