@@ -7,7 +7,7 @@
  * - No E2E encryption; data is stored as JSON in SQLite
  */
 
-import { BLOCKED_NOTIFY_STALE_MS, confirmsSteerAtTurnEnd, getArchivedFork, getFlavorLabel, getForkChild, getForkPreviewCut, getForkWhileRunning, getLaunchablePermissionModesForFlavor, getNativeChatStore, getNativeIdDedupPolicy, getNativeIdRecoverySource, getNativeSessionId, getNativeSessionIdField, getRewindHistoryRestore, getRewindProtocol, getRewindStopPreparation, getUnsupportedSteeringSessionHint, NativeIdRecovery, type NativeIdRecoverySource, notifyBlockerKey, isBlockedNotifyStatus, type SessionReadStateRequest, isKnownFlavor, isPermissionModeAllowedForFlavor, isSameNativeIdDedupIdentity, matchesClaudeSessionId, ownsSingleWorkerSteerDelivery, resolveNativeIdDedupIdentity, requiresAutomaticSteerForFollowUp, isLiveLifecycleState, isSteeringSupportedForSession, hasActiveSteeringTurn, steersExplicitRequestToRuntime, MACHINE_CAPABILITIES, type LocalResumeTarget, type NativeSessionIdField, type ResumableSession, type SessionEndReason } from '@hapi/protocol'
+import { BLOCKED_NOTIFY_STALE_MS, confirmsSteerAtTurnEnd, getArchivedFork, getFlavorLabel, getForkChild, getForkPreviewCut, getForkWhileRunning, getLaunchablePermissionModesForFlavor, getNativeChatStore, getNativeIdDedupPolicy, getNativeIdRecoverySource, getNativeSessionId, getNativeSessionIdField, getRewindHistoryRestore, getRewindProtocol, getRewindStopPreparation, getUnsupportedSteeringSessionHint, NativeIdRecovery, type NativeIdRecoverySource, notifyBlockerKey, isBlockedNotifyStatus, type SessionReadStateRequest, isKnownFlavor, isPermissionModeAllowedForFlavor, isSameNativeIdDedupIdentity, matchesClaudeSessionId, ownsSingleWorkerSteerDelivery, resolveNativeIdDedupIdentity, requiresAutomaticSteerForFollowUp, isLiveLifecycleState, isSteeringSupportedForSession, hasActiveSteeringTurn, steersExplicitRequestToRuntime, MACHINE_CAPABILITIES, type LocalResumeTarget, type NativeSessionIdField, type ResumableSession, type SessionEndReason, type SessionNotifySignal } from '@hapi/protocol'
 import {
     cliBinaryUpdatedOnDisk,
     isMachineCapabilitySkewed,
@@ -217,6 +217,15 @@ function asRecord(value: unknown): Record<string, unknown> | null {
  *  "at or before" it, same bug the tiebreak exists to prevent in the
  *  first place. */
 type NotifyPosition = [number, number]
+type NotifyFooter = {
+    signal: SessionNotifySignal
+    position: NotifyPosition
+    identity: string
+}
+type NotifyCandidates = {
+    boundary: NotifyPosition | null
+    footers: NotifyFooter[]
+}
 type DerivedNotifyState = {
     signal: {
         status: string
@@ -928,7 +937,9 @@ export class SyncEngine {
         const scanned = scanDepth === null
             ? this.store.messages.getAllMessages(sessionId)
             : this.store.messages.getMessages(sessionId, scanDepth)
-        return this.deriveNotifyStateFromMessages(scanned)
+        const candidates: NotifyCandidates = { boundary: null, footers: [] }
+        this.collectNotifyCandidates(scanned, candidates)
+        return this.deriveNotifyStateFromCandidates(candidates)
     }
 
     /**
@@ -943,8 +954,8 @@ export class SyncEngine {
      * Each yield is a window for a concurrent change to invalidate a page
      * already read — most importantly a rewind deleting a row, whose OWN
      * reconciliation then correctly derives and writes state from the
-     * retained history while this scan's accumulated pages still contain
-     * the deleted row. Finishing anyway and returning its signal would
+     * retained history while this scan still has a candidate from the
+     * deleted row. Finishing anyway and returning its signal would
      * let a caller that stamps it (the backfill) overwrite that correct,
      * more recent write with one computed from data that no longer
      * exists (#1717 cold-review round 36). `getMessageEpoch` is bumped by
@@ -970,48 +981,43 @@ export class SyncEngine {
     /** One attempt of the scan `deriveNotifyStateFromTranscriptChunked` retries. */
     private async deriveNotifyStateFromTranscriptChunkedOnce(sessionId: string): Promise<DerivedNotifyState | null> {
         const epochBefore = this.store.messages.getMessageEpoch(sessionId)
-        const scanned: StoredMessage[] = []
+        const candidates: NotifyCandidates = { boundary: null, footers: [] }
         let afterSeq = 0
         for (;;) {
+            // Yield outside the previous page's scope so only compact candidates survive.
+            if (afterSeq > 0) await new Promise<void>((resolve) => setImmediate(resolve))
             const page = this.store.messages.getMessagesPage(sessionId, afterSeq, NOTIFY_BACKFILL_CHUNK_SIZE)
-            if (page.length === 0) break
-            scanned.push(...page)
-            afterSeq = page[page.length - 1]!.seq
+            this.collectNotifyCandidates(page, candidates)
             if (page.length < NOTIFY_BACKFILL_CHUNK_SIZE) break
-            await new Promise<void>((resolve) => setImmediate(resolve))
+            afterSeq = page[page.length - 1]!.seq
         }
         if (this.store.messages.getMessageEpoch(sessionId) !== epochBefore) return null
-        return this.deriveNotifyStateFromMessages(scanned)
+        return this.deriveNotifyStateFromCandidates(candidates)
     }
 
-    private deriveNotifyStateFromMessages(scanned: StoredMessage[]): DerivedNotifyState {
-        // Position in the hub's arrival order, with `seq` breaking ties.
-        //
-        // The tie-break is not cosmetic: a Codex Desktop transcript carries no
-        // per-message timestamps, so the importer stamps every row with the
-        // same import time. Comparing arrival alone then made a transcript's
-        // FINAL message — an unanswered blocked footer — compare equal to the
-        // prompt that started it and read as already answered, so the
-        // conversation went missing from Blocked entirely. `seq` is the native
-        // transcript order for imported rows, which is exactly the information
-        // the timestamps lack.
-        const position = (message: StoredMessage): NotifyPosition =>
-            [messageReceivedAt(message), message.seq]
-        const atOrBefore = positionAtOrBefore
-
-        // Where the operator's most recent genuine reply sits. Only a reply the
-        // agent was actually given counts: a locally handled slash command has
-        // `invoked_at` stamped but answered nothing.
-        let boundary: NotifyPosition | null = null
-        let boundaryAt: number | null = null
-        for (const message of scanned) {
-            if (!isDeliveredOperatorReply(message)) continue
-            const here: NotifyPosition = [operatorReplyDeliveredAt(message), message.seq]
-            if (boundary === null || !atOrBefore(here, boundary)) {
-                boundary = here
-                boundaryAt = here[0]
+    private collectNotifyCandidates(messages: StoredMessage[], candidates: NotifyCandidates): void {
+        for (const message of messages) {
+            // Locally handled commands can have invoked_at without reaching the agent.
+            if (isDeliveredOperatorReply(message)) {
+                const here: NotifyPosition = [operatorReplyDeliveredAt(message), message.seq]
+                if (candidates.boundary === null || !positionAtOrBefore(here, candidates.boundary)) {
+                    candidates.boundary = here
+                }
             }
+
+            const signal = extractSessionNotifySignal(message.content, message.createdAt)
+            if (!signal) continue
+            candidates.footers.push({
+                signal,
+                position: [messageReceivedAt(message), message.seq],
+                identity: notifySignalIdentity(message, signal)
+            })
         }
+    }
+
+    // A later page can move the reply boundary past an earlier footer.
+    private deriveNotifyStateFromCandidates({ boundary, footers }: NotifyCandidates): DerivedNotifyState {
+        const atOrBefore = positionAtOrBefore
 
         // Reconstruct the author cutoff that live ingestion holds in
         // `last_notify_cleared_author_at`.
@@ -1033,20 +1039,10 @@ export class SyncEngine {
         // import synthesizes one timestamp for every row) but refused for an
         // exact duplicate of something already answered.
         const supersededIdentities = new Set<string>()
-        const identity = notifySignalIdentity
-        const footers: Array<{
-            signal: { status: string; at: number; note: string | null }
-            position: NotifyPosition
-            identity: string
-        }> = []
-        for (const message of scanned) {
-            const signal = extractSessionNotifySignal(message.content, message.createdAt)
-            if (!signal) continue
-            const here = position(message)
-            footers.push({ signal, position: here, identity: identity(message, signal) })
-            if (boundary !== null && atOrBefore(here, boundary)) {
-                if (authorCutoff === null || signal.at > authorCutoff) authorCutoff = signal.at
-                supersededIdentities.add(identity(message, signal))
+        for (const footer of footers) {
+            if (boundary !== null && atOrBefore(footer.position, boundary)) {
+                if (authorCutoff === null || footer.signal.at > authorCutoff) authorCutoff = footer.signal.at
+                supersededIdentities.add(footer.identity)
             }
         }
 
@@ -1054,11 +1050,7 @@ export class SyncEngine {
         // is decided on arrival order (same clock as the boundary) and on the
         // author cutoff (same clock as the other footers); which of the
         // eligible ones is newest is decided on AUTHOR time.
-        let best: {
-            signal: { status: string; at: number; note: string | null }
-            position: NotifyPosition
-            identity: string
-        } | null = null
+        let best: NotifyFooter | null = null
         for (const footer of footers) {
             if (boundary !== null && atOrBefore(footer.position, boundary)) continue
             // STRICTLY older, not "at or older". An untimestamped Codex
@@ -1080,7 +1072,7 @@ export class SyncEngine {
         }
         return {
             signal: best === null ? null : { ...best.signal, receivedAt: best.position[0], identity: best.identity },
-            boundaryAt,
+            boundaryAt: boundary?.[0] ?? null,
             boundaryPosition: boundary,
             authorCutoff
         }
