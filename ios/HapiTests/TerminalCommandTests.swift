@@ -3,6 +3,36 @@ import XCTest
 @testable import HapiProtocol
 
 final class TerminalCommandTests: XCTestCase {
+    // Simulator timings are diagnostics, not a CI pass/fail threshold.
+    @MainActor func testThreeThousandCharacterSummary() { logSummaryTime(length: 3_000) }
+    @MainActor func testFiftyThousandCharacterSummary() { logSummaryTime(length: 50_000) }
+
+    @MainActor private func logSummaryTime(length: Int) {
+        let calls = (0..<5).map { index -> ChatToolCall in
+            let suffix = "make check"
+            let budget = length - suffix.count
+            let steps = (0..<29).map { step in
+                let prefix = "git diff --stat -- garden/\(index)/plot-\(step)/"
+                let size = budget / 29 + (step < budget % 29 ? 1 : 0)
+                return prefix + String(repeating: "x", count: size - prefix.count - 2) + "; "
+            }
+            let command = steps.joined() + suffix
+            XCTAssertEqual(command.count, length)
+            return ChatToolCall(id: "\(index)", name: "Bash", state: .completed,
+                                input: .object(["command": .string(command)]), createdAt: 0)
+        }
+        func elapsed(_ tool: ChatToolCall) -> Double {
+            let start = DispatchTime.now().uptimeNanoseconds
+            let card = toolSummaryPresentation(tool, basePath: nil, width: .phone)
+            let ms = Double(DispatchTime.now().uptimeNanoseconds - start) / 1_000_000
+            XCTAssertTrue(card.title.contains("make check"))
+            return ms
+        }
+        let first = calls.map { elapsed($0) }.sorted()
+        let redraw = (0..<11).map { _ in elapsed(calls[4]) }.sorted()
+        print("TERMINAL_TIMING chars=\(length) steps=30 first_median_ms=\(first[2]) redraw_median_ms=\(redraw[5])")
+    }
+
     func testWebTerminalCards() throws {
         let url = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "terminal", withExtension: "json"))
         let cases = try JSONDecoder().decode([JSONValue].self, from: Data(contentsOf: url))
