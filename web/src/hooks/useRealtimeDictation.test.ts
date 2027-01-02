@@ -108,6 +108,33 @@ describe('useRealtimeDictation', () => {
         expect(scribe.disconnect).toHaveBeenCalledTimes(1)
     })
 
+    it.each([true, false])('reports an inserted transcript as finished only when the provider confirmed it (%s)', async (confirmed) => {
+        Object.defineProperty(navigator, 'mediaDevices', {
+            configurable: true,
+            value: { getUserMedia: vi.fn() }
+        })
+        scribe.commit.mockImplementation(() => {})
+        const api = {
+            fetchRealtimeTranscriptionToken: vi.fn(async () => ({ token: 'single-use-token' }))
+        } as unknown as ApiClient
+        const onFinalTranscript = vi.fn()
+        const { result } = renderHook(() => useRealtimeDictation({
+            api, provider: 'elevenlabs', mode: 'realtime', onFinalTranscript, onTextChange: vi.fn()
+        }))
+        await act(() => result.current.toggle())
+        const callbacks = scribe.options as ScribeCallbacks
+        act(() => callbacks.onPartialTranscript({ text: 'words' }))
+        vi.useFakeTimers()
+        try {
+            let stopped!: Promise<void>
+            act(() => { stopped = result.current.stopAndInsert('session-A') })
+            if (confirmed) act(() => callbacks.onCommittedTranscript({ text: 'words' }))
+            await act(async () => { await vi.advanceTimersByTimeAsync(2_500); await stopped })
+        } finally { vi.useRealTimers() }
+        expect(onFinalTranscript).toHaveBeenCalledExactlyOnceWith('words')
+        expect(result.current.status).toBe(confirmed ? 'disconnected' : 'error')
+    })
+
     it('resumes a session that goes offline before background finalization using the live resolver', async () => {
         Object.defineProperty(navigator, 'mediaDevices', {
             configurable: true,

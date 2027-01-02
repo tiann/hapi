@@ -42,7 +42,8 @@ const runtime = vi.hoisted(() => ({
     composerEnterBehavior: 'send' as 'send' | 'newline',
     pendingHydration: null as Promise<void> | null,
     dictationEnabled: false,
-    dictation: { status: 'connected', supported: true, partialTranscript: '', error: null, toggle: vi.fn(), stopAndSend: vi.fn() },
+    onDictatedText: null as null | ((text: string) => void),
+    dictation: { status: 'connected', supported: true, partialTranscript: '', error: null, toggle: vi.fn(), stopAndSend: vi.fn(), stopAndInsert: vi.fn() },
 }))
 
 vi.mock('@assistant-ui/react', async () => {
@@ -116,7 +117,12 @@ vi.mock('@/hooks/useComposerDraft', () => ({
         return { sessionId, complete, restoredAny: false, hasStoredAttachments: false }
     },
 }))
-vi.mock('@/hooks/useDictation', () => ({ useDictation: () => runtime.dictation }))
+vi.mock('@/hooks/useDictation', () => ({
+    useDictation: (config: { onTextChange: (text: string) => void }) => {
+        runtime.onDictatedText = config.onTextChange
+        return runtime.dictation
+    },
+}))
 vi.mock('@/hooks/useVoiceInputPreferences', () => ({
     useVoiceInputPreferences: () => ({ voiceMode: runtime.dictationEnabled ? 'dictation' : 'conversation', provider: 'openai', transcriptionMode: 'standard' }),
 }))
@@ -161,8 +167,8 @@ vi.mock('@/components/AssistantChat/ComposerButtons', () => ({
         </div>
     ),
     // HappyComposer places UnifiedButton beside the card (omitPrimaryButton).
-    UnifiedButton: (props: { onSend: () => void; dictationCanDirectSend?: boolean; voiceLabel?: string }) => (
-        <button type="button" title={props.voiceLabel} data-direct-send={props.dictationCanDirectSend} onClick={() => props.onSend()}>send</button>
+    UnifiedButton: (props: { onSend: () => void; dictationSendReady?: boolean; voiceLabel?: string }) => (
+        <button type="button" title={props.voiceLabel} data-send-ready={props.dictationSendReady} onClick={() => props.onSend()}>send</button>
     ),
     DictationButton: () => null,
     isComposerPrimaryFillHeight: () => true,
@@ -887,9 +893,7 @@ it('refreshes voice Send after empty attachment hydration completes', async () =
         runtime.snapshot = { composer: { text: '', attachments: [] }, thread: { isRunning: false, isDisabled: false } }
         runtime.setSnapshot = vi.fn()
         render(<I18nProvider><HappyComposer sessionId="voice-inactive" active={false} resolveSessionIdForVoice={resolveSessionIdForVoice} /></I18nProvider>)
-        expect(screen.getByRole('button', { name: 'send' })).toHaveAttribute('data-direct-send', 'false')
         await act(async () => { hydrate?.() })
-        expect(screen.getByRole('button', { name: 'send' })).toHaveAttribute('data-direct-send', 'true')
         send()
         await waitFor(() => expect(runtime.dictation.stopAndSend).toHaveBeenCalledWith('voice-inactive', '', undefined, {
             resolveSessionId: resolveSessionIdForVoice,
@@ -902,4 +906,91 @@ it('refreshes voice Send after empty attachment hydration completes', async () =
         runtime.dictationEnabled = false
         runtime.setSnapshot = null
     }
+})
+
+describe('dictation Send with attachments', () => {
+    function startSend(schedule: PendingSchedule | null = null) {
+        runtime.dictationEnabled = true
+        runtime.dictation.stopAndInsert.mockClear()
+        runtime.dictation.stopAndSend.mockClear()
+        runtime.dictation.toggle.mockClear()
+        const controls = renderComposer('typed', schedule)
+        act(() => controls.current!.addAttachment())
+        expect(screen.getByRole('button', { name: 'send' })).toHaveAttribute('data-send-ready', 'true')
+        send()
+        expect(runtime.dictation.stopAndInsert).toHaveBeenCalledWith('composer-a')
+        expect(runtime.dictation.stopAndSend).not.toHaveBeenCalled()
+        setStatus(controls, 'connecting')
+        return controls
+    }
+
+    // The mocked hook is not reactive; republishing the text re-renders the composer.
+    function setStatus(controls: { current: HarnessControls | null }, status: string) {
+        runtime.dictation.status = status
+        act(() => controls.current!.programmaticSetText(input().value))
+    }
+
+    afterEach(() => {
+        cleanup()
+        runtime.dictation.status = 'connected'
+        runtime.dictationEnabled = false
+    })
+
+    it('submits once the transcript has rendered', async () => {
+        const controls = startSend()
+
+        // assistant-ui publishes setText later than React commits the dictation status.
+        type Update = Parameters<NonNullable<typeof runtime.setSnapshot>>[0]
+        const publish = runtime.setSnapshot!
+        let deferred: Update | undefined
+        runtime.setSnapshot = (update) => { deferred = update }
+        act(() => runtime.onDictatedText!('typed spoken'))
+        setStatus(controls, 'disconnected')
+        send()
+        expect(runtime.sentIntents).toEqual([])
+
+        act(() => publish(deferred!))
+        await waitFor(() => expect(runtime.sentIntents).toEqual(['default']))
+    })
+
+    it.each(['error', 'disconnected'])('keeps the draft when dictation ends as %s without a transcript', (status) => {
+        const controls = startSend()
+        // Repeated Send while transcribing must not stop the provider again.
+        send()
+        expect(runtime.dictation.toggle).not.toHaveBeenCalled()
+        expect(runtime.dictation.stopAndInsert).toHaveBeenCalledOnce()
+
+        act(() => runtime.onDictatedText!('typed'))
+        setStatus(controls, status)
+        act(() => controls.current!.programmaticSetText('next draft'))
+        expect(runtime.sentIntents).toEqual([])
+    })
+
+    it.each([
+        ['text', (controls: HarnessControls) => controls.programmaticSetText('queued message being edited')],
+        ['attachments', (controls: HarnessControls) => controls.removeAttachments()],
+        ['user edit generation', () => {
+            fireEvent.change(input(), { target: { value: 'typed!' } })
+            fireEvent.change(input(), { target: { value: 'typed' } })
+        }],
+    ])('keeps the draft when its %s changed while transcribing', (_name, change) => {
+        const controls = startSend()
+        act(() => change(controls.current!))
+        act(() => runtime.onDictatedText!(`${input().value} spoken`))
+        setStatus(controls, 'disconnected')
+        expect(runtime.sentIntents).toEqual([])
+        expect(input().value).toContain('spoken')
+    })
+
+    it.each([
+        ['clears', Date.now() + 3_600_000, true],
+        ['expires', 1234, false],
+    ])('keeps the draft when the schedule %s while transcribing', (_name, ms, clear) => {
+        const controls = startSend({ type: 'absolute', ms })
+        if (clear) acceptAndClearSchedule(controls)
+        act(() => runtime.onDictatedText!('typed spoken'))
+        setStatus(controls, 'disconnected')
+        expect(runtime.sentIntents).toEqual([])
+        expect(input().value).toBe('typed spoken')
+    })
 })

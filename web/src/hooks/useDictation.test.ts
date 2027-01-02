@@ -418,6 +418,47 @@ describe('useDictation', () => {
         expect(onTextChange).toHaveBeenCalledWith('draft text')
     })
 
+    it('keeps the transcript in the draft when unmounted after stopAndInsert', async () => {
+        Object.defineProperty(navigator, 'mediaDevices', {
+            configurable: true,
+            value: { getUserMedia: vi.fn(async () => ({ getTracks: () => [{ stop: vi.fn() }] })) }
+        })
+        class MockMediaRecorder {
+            static isTypeSupported() { return true }
+            state: RecordingState = 'inactive'
+            mimeType = 'audio/webm'
+            ondataavailable: ((event: BlobEvent) => void) | null = null
+            onstop: (() => void) | null = null
+            start() { this.state = 'recording' }
+            stop() {
+                this.state = 'inactive'
+                this.ondataavailable?.({ data: new Blob(['audio'], { type: this.mimeType }) } as BlobEvent)
+                this.onstop?.()
+            }
+        }
+        vi.stubGlobal('MediaRecorder', MockMediaRecorder)
+        let resolveTranscript!: (value: { text: string }) => void
+        const api = { transcribeVoice: vi.fn(() => new Promise((resolve) => { resolveTranscript = resolve })) }
+        const onTextChange = vi.fn()
+        const { result, unmount } = renderHook(() => useDictation({
+            api: api as unknown as ApiClient,
+            provider: 'openai',
+            mode: 'standard',
+            getCurrentText: () => 'typed',
+            onTextChange
+        }))
+
+        await act(() => result.current.toggle())
+        await act(() => result.current.stopAndInsert('voice-insert'))
+        unmount()
+        saveDraft('voice-insert', 'typed')
+        resolveTranscript({ text: 'spoken' })
+
+        await waitFor(() => expect(getDraft('voice-insert')).toBe('typed spoken'))
+        expect(onTextChange).not.toHaveBeenCalled()
+        clearDraft('voice-insert')
+    })
+
     it('does not transcribe when unmounted without stopAndSend', async () => {
         const stopTrack = vi.fn()
         Object.defineProperty(navigator, 'mediaDevices', {

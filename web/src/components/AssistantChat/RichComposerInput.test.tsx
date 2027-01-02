@@ -1,6 +1,6 @@
 import { fireEvent, render, screen } from '@testing-library/react'
 import { flushSync } from 'react-dom'
-import { useRef, useState } from 'react'
+import { createRef, useRef, useState } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
     fitSingleLineFontSize,
@@ -323,6 +323,92 @@ describe('RichComposerInput controlled synchronization', () => {
         })
         expect(editor.dispatchEvent(event)).toBe(true)
         expect(event.defaultPrevented).toBe(false)
+    })
+
+    it.each([
+        ['typed', '你好', 'typed spoken', 'typed你好 spoken'],
+        ['', '你好', 'spoken', '你好 spoken'],
+    ])('adds text appended while composing on %j after the IME text', (base, composed, appended, expected) => {
+        const onValueChange = vi.fn()
+        const props = { onValueChange, onMirrorChange: () => {} }
+        const ref = createRef<RichComposerInputHandle>()
+        const { rerender } = render(<RichComposerInput ref={ref} {...props} value={base} />)
+        const editor = screen.getByTestId('rich-composer-input')
+
+        fireEvent.compositionStart(editor)
+        editor.textContent = base + composed
+        fireEvent.input(editor)
+        ref.current!.expectAppend(appended)
+        rerender(<RichComposerInput ref={ref} {...props} value={appended} />)
+        expect(editor.textContent).toBe(base + composed)
+
+        fireEvent.compositionEnd(editor)
+        expect(onValueChange).toHaveBeenLastCalledWith(expected)
+        expect(editor.textContent).toBe(expected)
+    })
+
+    it.each(['autocomplete', 'paste', 'cut'])('keeps a held transcript during %s', (action) => {
+        const ref = createRef<RichComposerInputHandle>()
+        const props = { onValueChange: vi.fn(), onMirrorChange: () => {} }
+        const { rerender } = render(<RichComposerInput ref={ref} {...props} value="" />)
+        const editor = screen.getByTestId('rich-composer-input')
+        editor.focus()
+        fireEvent.compositionStart(editor)
+        editor.textContent = '你好 /he'
+        window.getSelection()!.collapse(editor.firstChild!, 6)
+        ref.current!.expectAppend('spoken')
+        rerender(<RichComposerInput ref={ref} {...props} value="spoken" />)
+
+        if (action === 'paste') {
+            fireEvent.paste(editor, { clipboardData: { files: [], getData: () => 'lp' } })
+        } else if (action === 'cut') {
+            window.getSelection()!.setBaseAndExtent(editor.firstChild!, 3, editor.firstChild!, 6)
+            fireEvent.cut(editor, { clipboardData: { setData: vi.fn() } })
+        } else {
+            ref.current!.applyPlainSuggestion('/help')
+        }
+        const draft = props.onValueChange.mock.lastCall![0]
+        rerender(<RichComposerInput ref={ref} {...props} value={draft} />)
+        fireEvent.compositionEnd(editor)
+        expect(editor.textContent).toBe(action === 'cut' ? '你好  spoken' : '你好 /help spoken')
+        expect(draft).toBe(editor.textContent)
+    })
+
+    it('keeps the IME text and the held append when only a callback changes', () => {
+        const ref = createRef<RichComposerInputHandle>()
+        const props = { onValueChange: vi.fn(), onMirrorChange: () => {} }
+        const { rerender } = render(<RichComposerInput ref={ref} {...props} value="typed" />)
+        const editor = screen.getByTestId('rich-composer-input')
+        fireEvent.compositionStart(editor)
+        editor.textContent = 'typed你'
+        ref.current!.expectAppend('typed spoken')
+        rerender(<RichComposerInput ref={ref} {...props} value="typed spoken" />)
+        rerender(<RichComposerInput ref={ref} {...props} value="typed spoken" resolveSessionMentionTooltip={vi.fn()} />)
+        fireEvent.compositionEnd(editor)
+        expect(props.onValueChange).toHaveBeenLastCalledWith('typed你 spoken')
+    })
+
+    it('applies a replacement that equals the text from before the held append', () => {
+        const ref = createRef<RichComposerInputHandle>()
+        const props = { onValueChange: vi.fn(), onMirrorChange: () => {} }
+        const { rerender } = render(<RichComposerInput ref={ref} {...props} value="typed" />)
+        const editor = screen.getByTestId('rich-composer-input')
+        fireEvent.compositionStart(editor)
+        editor.textContent = 'typed你'
+        ref.current!.expectAppend('typed spoken')
+        rerender(<RichComposerInput ref={ref} {...props} value="typed spoken" />)
+        rerender(<RichComposerInput ref={ref} {...props} value="typed" />)
+        expect(editor.textContent).toBe('typed')
+    })
+
+    it('applies a replaced value immediately during composition', () => {
+        const props = { onValueChange: () => {}, onMirrorChange: () => {} }
+        const { rerender } = render(<RichComposerInput {...props} value="typed" />)
+        const editor = screen.getByTestId('rich-composer-input')
+        fireEvent.compositionStart(editor)
+        editor.textContent = 'typed你'
+        rerender(<RichComposerInput {...props} value="typed queued message" />)
+        expect(editor.textContent).toBe('typed queued message')
     })
 
     it('does not forward Enter while composition is active', () => {
