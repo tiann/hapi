@@ -627,6 +627,31 @@ process.exit(2)
         expect(third.accounts).toHaveLength(4)
     })
 
+    it('starts a new read when a limit event arrives after the running one started', async () => {
+        const hapiHome = mkdtempSync(join(tmpdir(), 'hapi-inflight-quotas-'))
+        try {
+            const env = { HAPI_HOME: hapiHome }
+            const probe = vi.spyOn(agentAvailability, 'getAgentAvailability')
+                .mockImplementation((agent) => ({ agent, available: false }))
+            let now = Date.now()
+            vi.spyOn(Date, 'now').mockImplementation(() => now)
+
+            const running = [getAgentQuotasResponse({ env }), getAgentQuotasResponse({ env })]
+            expect(probe).toHaveBeenCalledTimes(4)
+            now += 1
+            recordClaudeRateLimitEvent({
+                status: 'rejected',
+                rateLimitType: 'seven_day',
+                resetsAt: Math.floor(now / 1000) + 3600
+            }, env, 'userA@example.com')
+            running.push(getAgentQuotasResponse({ env }))
+            expect(probe).toHaveBeenCalledTimes(8)
+            await Promise.all(running)
+        } finally {
+            rmSync(hapiHome, { recursive: true, force: true })
+        }
+    })
+
     it('handles unavailable status in probeAgyQuota and probeClaudeQuota directly', async () => {
         vi.spyOn(agentAvailability, 'getAgentAvailability').mockImplementation((agent) => ({
             agent,

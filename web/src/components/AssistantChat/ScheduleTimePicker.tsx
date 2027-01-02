@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react'
-import type { AgentQuotaBucket } from '@hapi/protocol/apiTypes'
+import type { AgentQuotaBucket, AgentQuotasResponse } from '@hapi/protocol/apiTypes'
 import { formatShortScheduledTime } from '@/lib/scheduledTime'
 import { useTranslation } from '@/lib/use-translation'
 import { selectComposerQuotaBuckets, useMachineAgentQuotas } from './AgentQuotaStatus'
@@ -137,19 +137,30 @@ export type ScheduleQuotaSource = {
     model?: string | null
 }
 
+const CLAUDE_MODEL_LIMIT_PREFIX = 'claude-seven_day_'
+
+/** The windows on the quota chip, plus the weekly limit of the session's own Claude model. */
+function selectResetBuckets(response: AgentQuotasResponse | undefined, source: ScheduleQuotaSource): AgentQuotaBucket[] {
+    const buckets = selectComposerQuotaBuckets(response, source.agentFlavor, source.model)
+    if (source.agentFlavor !== 'claude') return buckets
+    const account = response?.accounts.find((entry) => entry.agent === 'claude')
+    const ownModel = account?.buckets.filter((bucket) => bucket.id.startsWith(CLAUDE_MODEL_LIMIT_PREFIX)
+        && source.model?.includes(bucket.id.slice(CLAUDE_MODEL_LIMIT_PREFIX.length)))
+    return [...buckets, ...ownModel ?? []]
+}
+
 function LimitResetOption(props: { source: ScheduleQuotaSource; onPick: (ms: number) => void }) {
     const { t } = useTranslation()
-    // The last reading may be from just before a limit was hit, so wait for a new one.
-    const query = useMachineAgentQuotas(props.source.machineId, { refetchOnMount: 'always' })
+    const query = useMachineAgentQuotas(props.source.machineId)
+    // The last reading, or one still loading, may be from just before a limit was hit.
+    const { refetch } = query
+    useEffect(() => { void refetch() }, [refetch])
     // Drawn once per opening, so the time on the button is the time that gets scheduled.
     const [delay] = useState(randomResetDelay)
     if (query.isError) return null
 
     const now = Date.now()
-    const resetAt = nextLimitResetAt(
-        selectComposerQuotaBuckets(query.data, props.source.agentFlavor, props.source.model),
-        now
-    )
+    const resetAt = nextLimitResetAt(selectResetBuckets(query.data, props.source), now)
     if (resetAt === null) return null
     const sendAt = Math.round(resetAt + delay)
     if (validateSpecificDatetime(sendAt, now) !== null) return null

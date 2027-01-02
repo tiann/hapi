@@ -251,14 +251,13 @@ export function resolveQuotaModel(model: string | null | undefined, contextModel
 }
 
 /** Plan quotas of one machine; the status chip and the schedule picker share this query. */
-export function useMachineAgentQuotas(machineId: string, options?: { refetchOnMount?: 'always' }) {
+export function useMachineAgentQuotas(machineId: string) {
     const { api } = useAppContext()
     return useQuery({
         queryKey: queryKeys.machineAgentQuotas(machineId),
         queryFn: async () => await api.getMachineAgentQuotas(machineId),
         staleTime: 60_000,
         refetchInterval: QUOTA_REFRESH_INTERVAL_MS,
-        refetchOnMount: options?.refetchOnMount ?? true,
         retry: false
     })
 }

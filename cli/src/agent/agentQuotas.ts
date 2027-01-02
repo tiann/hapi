@@ -204,6 +204,7 @@ type PersistedLiveQuotaState = {
 
 let cachedResponse: { startedAt: number; expiresAt: number; response: AgentQuotasResponse } | null = null
 let inflightPromise: Promise<AgentQuotasResponse> | null = null
+let inflightStartedAt = 0
 const liveClaudeBuckets = new Map<string, LiveClaudeBucketRecord>()
 let liveAgyTierLabel: string | null = null
 // The latest finished read, good or failed, reused by ordinary polls until it expires.
@@ -1342,7 +1343,8 @@ export async function getAgentQuotasResponse(options?: {
         return cachedResponse.response
     }
 
-    if (!refresh && inflightPromise) {
+    // A read that started before the latest limit event can miss it.
+    if (!refresh && inflightPromise && latestLiveUpdateAt <= inflightStartedAt) {
         return await inflightPromise
     }
 
@@ -1374,6 +1376,7 @@ export async function getAgentQuotasResponse(options?: {
     })
 
     inflightPromise = promise
+    inflightStartedAt = startedAt
     return await promise
 }
 

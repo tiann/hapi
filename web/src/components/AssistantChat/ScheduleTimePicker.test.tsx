@@ -52,16 +52,24 @@ describe('ScheduleTimePicker interactions', () => {
         expect(onClose).toHaveBeenCalledTimes(1)
     })
 
-    it('waits for a new reading, then schedules 1 to 5 minutes after the limit resets', async () => {
-        const resetsAt = Date.now() + 2 * 60 * 60_000
-        const reading = (usedPercent: number) => ({
+    it("waits for a new reading, then schedules 1 to 5 minutes after the model's own limit resets", async () => {
+        const hour = 60 * 60_000
+        const resetsAt = Date.now() + 50 * hour
+        const bucket = (id: string, window: string, usedPercent: number, reset: number) =>
+            ({ id: `claude-${id}`, label: id, window, usedPercent, remainingPercent: 100 - usedPercent, resetsAt: reset })
+        const reading = (opusUsed: number) => ({
             fetchedAt: 0,
             accounts: [{
                 agent: 'claude',
                 available: true,
                 status: 'ok',
                 updatedAt: 0,
-                buckets: [{ id: '5h', label: '5h', window: '5h', usedPercent, remainingPercent: 100 - usedPercent, resetsAt }],
+                buckets: [
+                    bucket('five_hour', '5h', 50, Date.now() + 2 * hour),
+                    bucket('seven_day', 'weekly', 60, resetsAt - hour),
+                    bucket('seven_day_opus', 'weekly', opusUsed, resetsAt),
+                    bucket('seven_day_sonnet', 'weekly', 100, resetsAt + 9 * hour),
+                ],
             }],
         })
         // The cached reading is from just before the limit was hit.
@@ -69,7 +77,7 @@ describe('ScheduleTimePicker interactions', () => {
         client.setQueryData(queryKeys.machineAgentQuotas('m1'), reading(99))
         let finishReading = (_reading: unknown) => {}
         getMachineAgentQuotas.mockReturnValue(new Promise((resolve) => { finishReading = resolve }))
-        const { onSchedule } = renderPicker({ machineId: 'm1', agentFlavor: 'claude' }, client)
+        const { onSchedule } = renderPicker({ machineId: 'm1', agentFlavor: 'claude', model: 'claude-opus-5-6' }, client)
         const option = screen.getByRole<HTMLButtonElement>('button', { name: /After limit reset/ })
         expect(option.disabled).toBe(true)
 
