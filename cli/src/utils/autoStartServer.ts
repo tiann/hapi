@@ -10,6 +10,7 @@
 
 import chalk from 'chalk'
 import { createConnection } from 'node:net'
+import { isHubStarting } from '@hapi/protocol/databaseRewrite'
 import { configuration } from '@/configuration'
 import { readSettings } from '@/persistence'
 import { spawnHappyCLI } from '@/utils/spawnHappyCLI'
@@ -66,7 +67,8 @@ async function checkServerHealth(url: string): Promise<boolean> {
 }
 
 /**
- * Wait for hub to become ready
+ * Wait for hub to become ready. The time limit does not run while a hub
+ * rewrites its database, which can take minutes.
  */
 async function waitForServerReady(
     url: string,
@@ -74,11 +76,15 @@ async function waitForServerReady(
     pollIntervalMs: number = POLL_INTERVAL_MS
 ): Promise<boolean> {
     const startTime = Date.now()
+    let deadline = startTime + maxWaitMs
 
-    while (Date.now() - startTime < maxWaitMs) {
+    while (Date.now() < deadline) {
         if (await checkServerHealth(url)) {
             logger.debug(`[AUTO-START] Server ready after ${Date.now() - startTime}ms`)
             return true
+        }
+        if (isHubStarting(configuration.happyHomeDir, DEFAULT_SERVER_PORT)) {
+            deadline = Date.now() + maxWaitMs
         }
         await new Promise(resolve => setTimeout(resolve, pollIntervalMs))
     }
@@ -122,20 +128,24 @@ async function shouldAutoStartServer(): Promise<boolean> {
 }
 
 /**
- * Start hub as a child process (will exit when CLI exits)
+ * Start hub as a child process (will exit when CLI exits, unless it is rewriting its database)
  */
 function startServerAsChild(): void {
     const serverProcess = spawnHappyCLI(['hub'], {
-        detached: false,
+        detached: process.platform !== 'win32',
         stdio: 'ignore',
         env: process.env
     })
 
+    // Otherwise the child keeps the event loop alive and the exit hook cannot run.
+    serverProcess.unref()
     logger.debug(`[AUTO-START] Hub process spawned with PID ${serverProcess.pid}`)
 
-    // Ensure hub is killed when CLI exits
+    // Ensure hub is killed when CLI exits. Not during the rewrite of its
+    // database: with CLIs that do not wait for it, that would never get finished.
+    // (Windows may still end the hub together with the CLI.)
     process.on('exit', () => {
-        serverProcess.kill()
+        if (!isHubStarting(configuration.happyHomeDir, DEFAULT_SERVER_PORT, serverProcess.pid)) serverProcess.kill()
     })
 }
 
@@ -149,6 +159,17 @@ export async function maybeAutoStartServer(options?: {
     try {
         const shouldStart = await shouldAutoStartServer()
         if (!shouldStart) {
+            return
+        }
+
+        if (isHubStarting(configuration.happyHomeDir, DEFAULT_SERVER_PORT)) {
+            logger.debug('[AUTO-START] Another hub is rewriting its database')
+            if (options?.waitForReady === false) return
+            if (!options?.quiet) {
+                console.log(chalk.gray('Waiting for the HAPI hub to rewrite its database...'))
+            }
+            // If it ended or listens elsewhere, we may need our own after all.
+            if (!await waitForServerReady(configuration.apiUrl)) await maybeAutoStartServer(options)
             return
         }
 
