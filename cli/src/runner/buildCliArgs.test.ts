@@ -1,10 +1,6 @@
 import { describe, it, expect } from 'vitest'
-import { execFileSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
-import { buildCliArgs, cursorNativeWorktreeAllowed, usesCursorNativeWorktree, classifyRecoveredProcessGeneration, createSpawnDeduplicator, probeRecoveredProcessGeneration, releaseRecoveredSpawnDedupe } from './run'
-import { minimalGitEnv } from '@/utils/worktreeEnv'
+import { readdirSync } from 'node:fs'
+import { buildCliArgs, classifyRecoveredProcessGeneration, createSpawnDeduplicator, probeRecoveredProcessGeneration, releaseRecoveredSpawnDedupe } from './run'
 
 describe('buildCliArgs', () => {
     it('adds --permission-mode for valid permission mode', () => {
@@ -207,110 +203,9 @@ describe('buildCliArgs', () => {
         }
     })
 
-    it('passes --cursor-worktree for cursor worktree sessions', () => {
-        const args = buildCliArgs('cursor', {
-            directory: '/tmp/repo',
-            sessionType: 'worktree',
-            worktreeName: 'feature-x',
-        })
-        expect(args).toContain('--cursor-worktree')
-        expect(args).toContain('feature-x')
-    })
-
-    it('falls back to the HAPI worktree for an unsafe explicit Cursor worktree name', async () => {
-        expect(await cursorNativeWorktreeAllowed('/srv/repo', 'my feature')).toBe(false)
-        expect(await cursorNativeWorktreeAllowed('/srv/repo', '_release', async () => true)).toBe(false)
-        expect(await cursorNativeWorktreeAllowed('/srv/repo', 'release-1')).toBe(true)
-    })
-    it.each(['--yolo', 'a&calc', 'x|y', '../up'])('never passes an unsafe Cursor worktree name (%s)', (worktreeName) => {
-        const args = buildCliArgs('cursor', { directory: '/tmp/repo', sessionType: 'worktree', worktreeName })
-        expect(args).not.toContain(worktreeName)
-        expect(args[args.length - 1]).toBe('--cursor-worktree')
-    })
-
-    it('checks the Cursor-native worktree directory against the workspace roots', async () => {
-        const checked: string[] = []
-        expect(await cursorNativeWorktreeAllowed('/srv/repo', 'feat', async (path) => { checked.push(path); return false })).toBe(false)
-        expect(checked[0]).toMatch(/[\\/]\.cursor[\\/]worktrees[\\/]repo[\\/]feat$/)
-        expect(await cursorNativeWorktreeAllowed('/srv/repo', undefined)).toBe(true)
-    })
-
-    it('checks the Cursor worktree destination of a symlinked checkout under its real name', async () => {
-        const parent = mkdtempSync(join(tmpdir(), 'hapi-cursor-alias-'))
-        try {
-            mkdirSync(join(parent, 'real-repo'))
-            symlinkSync(join(parent, 'real-repo'), join(parent, 'alias'), 'junction')
-            const checked: string[] = []
-            await cursorNativeWorktreeAllowed(join(parent, 'alias'), undefined, async (path) => { checked.push(path); return true })
-            expect(checked[0]).toMatch(/[\\/]worktrees[\\/]real-repo$/)
-        } finally {
-            rmSync(parent, { recursive: true, force: true })
-        }
-    })
-
-    it('passes bare --cursor-worktree when name is omitted', () => {
-        const args = buildCliArgs('cursor', {
-            directory: '/tmp/repo',
-            sessionType: 'worktree',
-        })
-        expect(args).toContain('--cursor-worktree')
-        expect(args[args.length - 1]).toBe('--cursor-worktree')
-    })
-
-    it('skips --cursor-worktree when directory is already a linked git worktree', () => {
-        const main = mkdtempSync(join(tmpdir(), 'hapi-cliargs-main-'))
-        const linkedParent = mkdtempSync(join(tmpdir(), 'hapi-cliargs-wt-'))
-        const linked = join(linkedParent, 'feature')
-        // Deliberately not `...process.env`: an ambient GIT_DIR/GIT_WORK_TREE
-        // would redirect these calls into a real repository instead of the
-        // test's own tempdir. See cli/src/agent/sessionFactory.test.ts's
-        // `git()` helper for the direct repro that motivated this allowlist —
-        // reuses the same exported `minimalGitEnv()` rather than a
-        // hand-rolled subset. GIT_CONFIG_GLOBAL/SYSTEM forced to /dev/null
-        // so this fixture's own setup doesn't depend on the machine's real
-        // git config.
-        const gitEnv = {
-            ...minimalGitEnv(),
-            GIT_CONFIG_GLOBAL: '/dev/null',
-            GIT_CONFIG_SYSTEM: '/dev/null',
-            GIT_AUTHOR_NAME: 'test',
-            GIT_AUTHOR_EMAIL: 'test@example.com',
-            GIT_COMMITTER_NAME: 'test',
-            GIT_COMMITTER_EMAIL: 'test@example.com'
-        }
-        const git = (cwd: string, args: string[]) => {
-            execFileSync('git', args, { cwd, stdio: ['ignore', 'ignore', 'pipe'], env: gitEnv })
-        }
-        try {
-            git(main, ['init'])
-            writeFileSync(join(main, 'README'), 'x\n')
-            git(main, ['add', 'README'])
-            git(main, ['commit', '-m', 'init'])
-            git(main, ['worktree', 'add', '-b', 'feature', linked])
-
-            const args = buildCliArgs('cursor', {
-                directory: linked,
-                sessionType: 'worktree',
-                worktreeName: 'should-not-appear',
-            })
-            expect(args).not.toContain('--cursor-worktree')
-            expect(args).not.toContain('should-not-appear')
-            // The spawn then creates a HAPI worktree instead of reusing the source checkout.
-            expect(usesCursorNativeWorktree('cursor', linked)).toBe(false)
-            expect(usesCursorNativeWorktree('cursor', main)).toBe(true)
-        } finally {
-            rmSync(linkedParent, { recursive: true, force: true })
-            rmSync(main, { recursive: true, force: true })
-        }
-    })
-
-    it('does not pass --cursor-worktree for non-cursor worktree sessions', () => {
-        const args = buildCliArgs('claude', {
-            directory: '/tmp/repo',
-            sessionType: 'worktree',
-            worktreeName: 'feature-x',
-        })
-        expect(args).not.toContain('--cursor-worktree')
+    it.each(['claude', 'cursor'])('leaves worktree creation to the runner (%s)', (agent) => {
+        expect(buildCliArgs(agent, { directory: '/tmp/repo', sessionType: 'worktree', worktreeName: 'feature-x' }))
+            .toEqual(buildCliArgs(agent, { directory: '/tmp/repo' }))
     })
 
     it('uses --session-id for pi resume (not --resume)', () => {

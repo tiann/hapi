@@ -711,7 +711,7 @@ export default {
   'newSession.type.simple': 'Простий',
   'newSession.type.simple.desc': 'Використовувати вибраний каталог як є',
   'newSession.type.worktree': 'Робоче дерево',
-  'newSession.type.worktree.desc': 'Створіть нове робоче дерево поруч із репо (Cursor використовує нативний ~/.cursor/worktrees)',
+  'newSession.type.worktree.desc': 'Створіть нове робоче дерево поруч із репо',
   'newSession.type.worktree.placeholder': 'feature-x (за замовчуванням 1228-xxxx)',
   'newSession.agent': 'Агент',
   'newSession.agentAvailabilityLoading': 'Перевірка встановлених агентів…',

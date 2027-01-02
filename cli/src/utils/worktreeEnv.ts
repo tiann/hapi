@@ -684,13 +684,6 @@ function resolveGitExecutable(env: NodeJS.ProcessEnv): string | null {
 // existing `catch` below already treats like any other probe failure
 // (log, return `null`, let the caller omit the key), so no new branch
 // is needed for this to degrade safely.
-//
-// A pre-existing sibling without this bound: `isLinkedGitWorktree.ts`'s
-// own `runGit()` spawns git with no `timeout` either, and is already on
-// `upstream/main` today — out of scope here for the same reason the
-// PATH-hijack sibling at `runGit`/`readWorktreeFromGit` (below) is: not
-// introduced by this PR, not touched by it. Named here so the two files
-// don't read as "handled" together when only one of them is.
 function runCanonicalKeyProbe(args: string[], dir: string, env: NodeJS.ProcessEnv, label: string): string | null {
     const gitExecutable = resolveGitExecutable(env);
     if (!gitExecutable) {
