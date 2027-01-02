@@ -696,6 +696,16 @@ export function extractAssistantMarkdown(value: unknown): string | null {
     return text?.replace(/^(?:[ \t]*\r?\n)+/, '').trimEnd() || null
 }
 
+/**
+ * Claude's "allowed_warning" rate-limit notice, which the CLI stores as an
+ * agent text row (`rateLimitParser.ts`). It can land after the answer, so
+ * whoever wants an agent's last words has to skip it. "usage limit reached" is
+ * not matched: that one can be why the agent stopped.
+ */
+export function isUsageLimitWarningText(text: string): boolean {
+    return /^Claude AI usage limit warning\|\d+\|\d+\|[^|\n]*$/.test(text.trim())
+}
+
 /** Extract only user-visible user/assistant prose from a stored role envelope. */
 export function extractSearchableMessageText(
     value: unknown,

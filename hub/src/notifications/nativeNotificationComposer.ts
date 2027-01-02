@@ -1,7 +1,7 @@
 import type { Session } from '../sync/syncEngine'
 import { getAgentName, getSessionName } from './sessionInfo'
 import { formatToolArgumentsCompact, formatToolArgumentsDetailed } from './toolArgs'
-import { extractAssistantPlainText, extractNotifySummary, unwrapRoleWrappedRecordEnvelope } from '@hapi/protocol/messages'
+import { extractAssistantPlainText, extractNotifySummary, isUsageLimitWarningText, unwrapRoleWrappedRecordEnvelope } from '@hapi/protocol/messages'
 import type { Store } from '../store'
 import { composeInputRequestNotification, getFirstPendingRequest } from './inputRequest'
 
@@ -219,7 +219,7 @@ export class NativeNotificationComposer {
             const record = unwrapRoleWrappedRecordEnvelope(msg.content)
             if (record?.role !== 'agent') continue
             const text = extractAssistantPlainText(record.content)
-            if (text && text.trim().length > 0) {
+            if (text && text.trim().length > 0 && !isUsageLimitWarningText(text)) {
                 return text
             }
         }
