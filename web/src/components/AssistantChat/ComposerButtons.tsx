@@ -8,7 +8,7 @@ import { ScheduleIcon } from '@/components/icons'
 import { AttachmentPicker } from './AttachmentPicker'
 import { ScheduleTimePicker } from './ScheduleTimePicker'
 import type { PendingSchedule, ScheduleQuotaSource } from './ScheduleTimePicker'
-import { formatScheduledTime, formatShortScheduledTime } from '@/lib/scheduledTime'
+import { formatShortScheduledTime } from '@/lib/scheduledTime'
 import { useFue } from '@/lib/use-fue'
 import { FueCallout, FueDot } from '@/components/Fue'
 import { Children, isValidElement, useCallback, useEffect, useRef, useState, type ReactElement, type ReactNode, type Ref } from 'react'
@@ -954,9 +954,8 @@ export function ComposerButtons(props: {
     const scheduleButtonRef = useRef<HTMLButtonElement>(null)
 
     const hasSchedule = props.pendingSchedule != null
-    const scheduleLabel = props.pendingSchedule
-        ? t('composer.scheduleCancel', { time: formatScheduledTime(props.pendingSchedule.ms) })
-        : t('composer.scheduleSend')
+    const scheduleTime = props.pendingSchedule ? formatShortScheduledTime(props.pendingSchedule.ms) : null
+    const scheduleLabel = scheduleTime ? t('composer.scheduleCancel', { time: scheduleTime }) : t('composer.scheduleSend')
     const hasAttachments = props.hasAttachments ?? false
     const attachmentsEnabled = props.attachmentsEnabled ?? true
     const toolbarJustifyContent = getComposerToolbarJustifyContent(layout.mode)
@@ -1184,7 +1183,7 @@ export function ComposerButtons(props: {
                             }`}
                         >
                             <ScheduleIcon className="h-[18px] w-[18px] shrink-0" />
-                            {props.pendingSchedule ? formatShortScheduledTime(props.pendingSchedule.ms) : null}
+                            {scheduleTime}
                         </button>
                         {showSchedulePicker && (
                             <ScheduleTimePicker
