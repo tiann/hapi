@@ -19,6 +19,9 @@ import {
     type RealtimeTranscriptionSession
 } from './realtimeTranscription'
 
+// ElevenLabs commits by itself after about 36 seconds of audio.
+const ELEVENLABS_AUTO_COMMIT_MIN_MS = 30_000
+
 function realtimeBrowserSupport(provider: TranscriptionProvider | null): boolean {
     if (typeof navigator === 'undefined') return false
     if (provider === 'browser-local') return true
@@ -152,6 +155,10 @@ export function useRealtimeDictation(config: {
                 draftAtStart: pendingSend.draftAtStart,
                 draftRevisionAtStart: pendingSend.draftRevisionAtStart,
             })
+        } else if (mountedRef.current && partialRef.current) {
+            // Keep what was heard before the failure.
+            onFinalTranscriptRef.current(partialRef.current)
+            updatePartial('')
         }
         elevenLabsActiveRef.current = false
         resolveElevenLabsCommitRef.current?.()
@@ -161,7 +168,7 @@ export function useRealtimeDictation(config: {
         if (!mountedRef.current) return
         setError(value instanceof Error ? value.message : 'Transcription failed')
         setStatus('error')
-    }, [config.getCurrentText])
+    }, [config.getCurrentText, updatePartial])
 
     const start = useCallback(async () => {
         if (!supported || !config.api || !config.provider || status === 'connecting' || status === 'connected') return
@@ -203,17 +210,32 @@ export function useRealtimeDictation(config: {
                     microphone: { echoCancellation: true, noiseSuppression: true, autoGainControl: true }
                 })
                 elevenLabsRef.current = elevenLabs
+                // The service also commits long recordings by itself, so only a
+                // commit received after stop() ends the dictation.
+                let committedText = ''
+                let stopping = false
+                let segmentStartedAt = Date.now()
                 elevenLabs.on(RealtimeEvents.SESSION_STARTED, () => {
+                    segmentStartedAt = Date.now()
                     if (mountedRef.current && elevenLabsActiveRef.current) setStatus('connected')
                 })
                 elevenLabs.on(RealtimeEvents.PARTIAL_TRANSCRIPT, ({ text }) => {
-                    if (elevenLabsActiveRef.current && elevenLabsRef.current === elevenLabs) updatePartial(text)
+                    if (elevenLabsActiveRef.current && elevenLabsRef.current === elevenLabs) updatePartial(appendTranscript(committedText, text))
                 })
                 elevenLabs.on(RealtimeEvents.COMMITTED_TRANSCRIPT, ({ text }) => {
                     if (!elevenLabsActiveRef.current || elevenLabsRef.current !== elevenLabs) return
+                    committedText = appendTranscript(committedText, text)
+                    const segmentMs = Date.now() - segmentStartedAt
+                    segmentStartedAt = Date.now()
+                    // After stop(), a commit that ends a long segment may still be
+                    // the service's own. Ours then follows; stop() waits for it until its deadline.
+                    if (!stopping || segmentMs >= ELEVENLABS_AUTO_COMMIT_MIN_MS) {
+                        updatePartial(committedText)
+                        return
+                    }
                     elevenLabsFinalizedRef.current = true
                     elevenLabsActiveRef.current = false
-                    void finish(text)
+                    void finish(committedText)
                     resolveElevenLabsCommitRef.current?.()
                     resolveElevenLabsCommitRef.current = null
                 })
@@ -237,6 +259,7 @@ export function useRealtimeDictation(config: {
                 })
                 sessionRef.current = {
                     stop: async () => {
+                        stopping = true
                         if (mountedRef.current) setStatus('connecting')
                         const committed = new Promise<void>((resolve) => {
                             resolveElevenLabsCommitRef.current = resolve
