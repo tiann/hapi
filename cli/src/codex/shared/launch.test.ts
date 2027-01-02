@@ -5,6 +5,12 @@ import { parseCodexCliOverrides } from '../utils/codexCliOverrides';
 import { resolveCodexPermissionModeConfig } from '../utils/permissionModeConfig';
 
 describe('shared launch configuration', () => {
+    it('requests summaries for queued turns unless overridden or unsupported', () => {
+        const summary = 'model_reasoning_summary="detailed"';
+        expect(sharedLaunchConfig({ collaborationMode: 'default' }, '/tmp').serverArgs).toContain(summary);
+        expect(sharedLaunchConfig({ model: 'gpt-5.3-codex-spark' }, '/tmp').serverArgs).not.toContain(summary);
+        expect(sharedLaunchConfig({ codexArgs: ['-c', 'model_reasoning_summary="none"'] }, '/tmp').serverArgs).not.toContain(summary);
+    });
     it.each(['default', 'read-only', 'yolo'] as const)('keeps explicit %s authoritative over native permission flags', permissionMode => {
         for (const flags of [
             ['--yolo'], ['--dangerously-bypass-approvals-and-sandbox'], ['--full-auto'],
