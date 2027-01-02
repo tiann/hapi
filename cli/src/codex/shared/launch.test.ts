@@ -1,8 +1,41 @@
+import { createHash, randomUUID } from 'node:crypto';
 import { resolve } from 'node:path';
-import { describe, expect, it } from 'vitest';
-import { checkSharedCapabilities, sharedLaunchConfig, takeReservedSessionId } from './launch';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { appServerLaunch, checkSharedCapabilities, remoteResumeLaunch, sharedLaunchConfig, takeReservedSessionId } from './launch';
 import { parseCodexCliOverrides } from '../utils/codexCliOverrides';
 import { resolveCodexPermissionModeConfig } from '../utils/permissionModeConfig';
+
+describe('shared Codex process launches', () => {
+    const executable = { command: 'node', args: ['codex.js'], codexHome: 'isolated' };
+    afterEach(() => { vi.unstubAllEnvs(); });
+
+    it('keeps the launcher prefix, home and distinct private sockets across launch and resume', () => {
+        vi.stubEnv('HAPI_SESSION_ID', 'parent');
+        const server = appServerLaunch(executable, ['-c', 'model="custom"'], { endpoint: 'unix://engine' });
+        const terminal = remoteResumeLaunch({ ...executable, endpoint: 'unix://gateway' }, 'thread', ['--', '--literal']);
+        expect(server.command).toBe('node');
+        expect(server.args).toEqual(['codex.js', 'app-server', '-c', 'model="custom"', '--listen', 'unix://engine']);
+        expect(server.env.CODEX_HOME).toBe('isolated');
+        expect(server.env.HAPI_SESSION_ID).toBeUndefined();
+        expect(process.env.HAPI_SESSION_ID).toBe('parent');
+        expect(terminal.command).toBe('node');
+        expect(terminal.args).toEqual(['codex.js', '--remote', 'unix://gateway', 'resume', 'thread', '--', '--literal']);
+        expect(terminal.env.CODEX_HOME).toBe('isolated');
+        expect(executable.args).toEqual(['codex.js']);
+    });
+
+    it('passes only the upstream digest and the gateway credential variable name on the command line', () => {
+        const upstream = { endpoint: 'ws://engine', token: randomUUID() };
+        const gateway = { ...executable, endpoint: 'ws://gateway', token: randomUUID() };
+        const server = appServerLaunch(executable, [], upstream);
+        const terminal = remoteResumeLaunch(gateway, 'thread', ['--no-alt-screen']);
+        expect(server.args).toEqual(['codex.js', 'app-server', '--listen', upstream.endpoint,
+            '--ws-auth', 'capability-token', '--ws-token-sha256', createHash('sha256').update(upstream.token).digest('hex')]);
+        expect(terminal.args).toEqual(['codex.js', '--remote', gateway.endpoint,
+            '--remote-auth-token-env', 'HAPI_CODEX_REMOTE_TOKEN', 'resume', 'thread', '--no-alt-screen']);
+        expect(terminal.env.HAPI_CODEX_REMOTE_TOKEN).toBe(gateway.token);
+    });
+});
 
 describe('shared launch configuration', () => {
     it.each(['default', 'read-only', 'yolo'] as const)('keeps explicit %s authoritative over native permission flags', permissionMode => {
