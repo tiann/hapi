@@ -9,10 +9,7 @@ const REDIRECT_PROBE_INTERVAL_MS = 30_000
 
 const unsubscribed = () => {}
 
-// All windows of a browser share the gateway's cookies, so they also share the interval.
-function lastProbeAt(key: string): number {
-    return Number(getSafeLocalStorage()?.getItem(key) ?? 0)
-}
+const isRecent = (at: number) => Math.abs(Date.now() - at) < REDIRECT_PROBE_INTERVAL_MS
 
 function setLastProbeAt(key: string, at: number): void {
     try {
@@ -20,6 +17,17 @@ function setLastProbeAt(key: string, at: number): void {
     } catch {
         // Full or blocked storage: this window keeps to its own interval.
     }
+}
+
+/** All windows of a browser share the gateway's cookies, so they also share the interval. */
+async function claimProbe(key: string): Promise<boolean> {
+    const claim = () => {
+        if (isRecent(Number(getSafeLocalStorage()?.getItem(key) ?? 0))) return false
+        setLastProbeAt(key, Date.now())
+        return true
+    }
+    // Missing on plain HTTP, and refused where the browser blocks storage
+    return navigator.locks ? await navigator.locks.request(key, claim).catch(claim) : claim()
 }
 
 /**
@@ -39,16 +47,12 @@ export function useRequestsRedirected(api: ApiClient | null): boolean {
         const key = `hapi_redirect_probe_at::${gate.options.probeUrl}`
         let lastAttemptAt = Date.now()
         // Ticks often so that a tab that was hidden for longer probes right after the user returns.
-        const timer = setInterval(() => {
-            const now = Date.now()
-            const isRecent = (at: number) => Math.abs(now - at) < REDIRECT_PROBE_INTERVAL_MS
-            if (document.visibilityState === 'hidden' || isRecent(lastAttemptAt) || isRecent(lastProbeAt(key))) return
-            lastAttemptAt = now
-            setLastProbeAt(key, now)
-            void gate.probe().then(() => {
-                // Lets the other windows follow at once.
-                if (!gate.isRedirected()) setLastProbeAt(key, 0)
-            })
+        const timer = setInterval(async () => {
+            if (document.visibilityState === 'hidden' || isRecent(lastAttemptAt) || !await claimProbe(key)) return
+            lastAttemptAt = Date.now()
+            await gate.probe()
+            // Lets the other windows follow at once.
+            if (!gate.isRedirected()) setLastProbeAt(key, 0)
         }, 1_000)
         return () => {
             clearInterval(timer)

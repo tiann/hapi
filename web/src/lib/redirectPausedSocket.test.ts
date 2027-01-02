@@ -74,6 +74,23 @@ it('finds out by itself that its attempts are redirected', async () => {
     expect(socket.connect).toHaveBeenCalledTimes(2)
 })
 
+it('checks once at a time and stops when the page behind the redirect does not answer', async () => {
+    connection.connect()
+    let giveUp!: (error: Error) => void
+    vi.stubGlobal('fetch', vi.fn((_input: unknown, init?: RequestInit) => init?.redirect === 'manual'
+        ? Promise.resolve({ type: 'opaqueredirect', status: 0, ok: false })
+        : new Promise((_resolve, reject) => { giveUp = reject })))
+    socket.fail()
+    await vi.waitFor(() => expect(giveUp).toBeDefined())
+    socket.fail()
+    socket.fail()
+    expect(fetch).toHaveBeenCalledTimes(2)
+
+    giveUp(new DOMException('', 'TimeoutError'))
+    await vi.waitFor(() => expect(gate.isRedirected()).toBe(true))
+    expect(socket.disconnect).toHaveBeenCalledTimes(1)
+})
+
 it('keeps retrying after another kind of failure', async () => {
     connection.connect()
     vi.stubGlobal('fetch', vi.fn(async () => new Response('', { status: 503 })))

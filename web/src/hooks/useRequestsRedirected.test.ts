@@ -88,6 +88,43 @@ it('shares the interval with other windows of the same hub and resumes in all of
     for (const { unmount } of windows) unmount()
 })
 
+it('claims a probe under a lock, so that windows cannot probe at the same time', async () => {
+    const waiting: Array<() => void> = []
+    const request = vi.fn((_key: string, claim: () => boolean) => new Promise<boolean>(resolve => {
+        waiting.push(() => resolve(claim()))
+    }))
+    vi.stubGlobal('navigator', Object.assign(Object.create(navigator), { locks: { request } }))
+    vi.stubGlobal('fetch', vi.fn(redirected))
+    const gates = [0, 1, 2].map(() => new AuthProxyGate({ probeUrl: 'https://hub.example/api/features' }))
+    const probes = gates.map(gate => vi.spyOn(gate, 'probe'))
+    const windows = gates.map(redirectGate => render(() => useRequestsRedirected({ redirectGate } as unknown as ApiClient)))
+    await act(async () => { await Promise.all(gates.map(gate => gate.fetch('/api/a').catch(() => {}))) })
+
+    await act(async () => { await vi.advanceTimersByTimeAsync(30_000) })
+    expect(waiting.length).toBeGreaterThanOrEqual(3)
+    const sent = () => probes.reduce((sum, probe) => sum + probe.mock.calls.length, 0)
+    expect(sent()).toBe(0)
+    await act(async () => { for (const grant of waiting) grant() })
+    expect(sent()).toBe(1)
+
+    for (const { unmount } of windows) unmount()
+})
+
+it('probes without a lock where the browser refuses one', async () => {
+    const request = vi.fn(() => Promise.reject(new DOMException('', 'SecurityError')))
+    vi.stubGlobal('navigator', Object.assign(Object.create(navigator), { locks: { request } }))
+    vi.stubGlobal('fetch', vi.fn(redirected))
+    const redirectGate = new AuthProxyGate({ probeUrl: 'https://hub.example/api/features' })
+    const probe = vi.spyOn(redirectGate, 'probe')
+    const { unmount } = render(() => useRequestsRedirected({ redirectGate } as unknown as ApiClient))
+    await act(async () => { await redirectGate.fetch('/api/a').catch(() => {}) })
+
+    await act(async () => { await vi.advanceTimersByTimeAsync(31_000) })
+    expect(request).toHaveBeenCalled()
+    expect(probe).toHaveBeenCalledTimes(1)
+    unmount()
+})
+
 it('loads what failed while requests were redirected, and nothing else', async () => {
     vi.stubGlobal('fetch', vi.fn(redirected))
     const redirectGate = new AuthProxyGate({ probeUrl: 'https://hub.example/api/features' })

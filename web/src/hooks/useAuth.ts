@@ -168,7 +168,10 @@ export function useAuth(authSource: AuthSource | null, baseUrl: string): {
             const controller = new AbortController()
             authAbortRef.current = controller
             let timedOut = false
-            const timeout = setTimeout(() => { timedOut = true; controller.abort() }, AUTH_REQUEST_TIMEOUT_MS)
+            const timeout = setTimeout(() => {
+                timedOut = true
+                controller.abort(new DOMException('Auth request timed out', 'TimeoutError'))
+            }, AUTH_REQUEST_TIMEOUT_MS)
             try {
                 const client = new ApiClient('', { baseUrl, redirectGate: hadToken && !options?.direct ? apiRef.current?.redirectGate : undefined })
                 const auth = await client.authenticate(getAuthPayload(currentSource), { signal: controller.signal })

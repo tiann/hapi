@@ -17,6 +17,7 @@ let redirects: string[] = []
 let workerChecks = 0
 let tokenLifetime = 14_400
 let refreshFails = false
+let providerStalls = false
 // A page of the gateway itself, which the browser may read, instead of one at the provider
 let ownSignInPageStatus: number | null = null
 let terminalAttempts = 0
@@ -89,6 +90,7 @@ function hub(req: IncomingMessage, res: ServerResponse, path: string) {
 
 test.beforeAll(async () => {
     provider = createServer((_req, res) => {
+        if (providerStalls) return
         res.writeHead(200, { 'Content-Type': 'text/html' })
         res.end(`<a href="${origin}/oauth2/callback">Sign in at the provider</a>`)
     })
@@ -137,6 +139,7 @@ test.afterAll(async () => {
 
 test.beforeEach(async ({ page }) => {
     signedIn = true
+    providerStalls = false
     redirects = []
     workerChecks = 0
     tokenLifetime = 14_400
@@ -286,7 +289,7 @@ test('a terminal stops reconnecting while requests are redirected', async ({ pag
     await expect.poll(() => terminalAttempts).toBeGreaterThan(0)
 })
 
-test('a terminal in a hidden tab notices by itself that it is redirected', async ({ page }) => {
+async function openHiddenTerminal(page: Page) {
     await openChat(page)
     await page.goto(`${origin}/sessions/${session.id}/terminal`)
     await expect.poll(async () => { await advance(page, 5); return terminalAttempts }).toBeGreaterThan(1)
@@ -294,10 +297,27 @@ test('a terminal in a hidden tab notices by itself that it is redirected', async
         Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'hidden' })
         document.dispatchEvent(new Event('visibilitychange'))
     })
+}
 
+test('a terminal in a hidden tab notices by itself that it is redirected', async ({ page }) => {
+    await openHiddenTerminal(page)
     signedIn = false
     await advance(page, 300)
     expect(redirects.length).toBeLessThan(10)
+})
+
+test('a terminal in a hidden tab also notices it when the provider does not answer', async ({ page }) => {
+    test.setTimeout(60_000)
+    await openHiddenTerminal(page)
+    providerStalls = true
+    signedIn = false
+    // The socket gives up after 20 seconds, and the check that follows after 15 seconds of real time.
+    await advance(page, 30)
+    await expect(banner(page)).toBeVisible({ timeout: 25_000 })
+
+    redirects = []
+    await advance(page, 300)
+    expect(redirects).toEqual([])
 })
 
 test('two windows share the probes and both resume', async ({ page }) => {

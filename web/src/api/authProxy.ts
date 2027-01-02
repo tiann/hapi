@@ -53,12 +53,13 @@ export async function fetchThroughAuthProxy(input: string, init?: RequestInit): 
     try {
         const response = await fetch(input, init)
         // It could follow one to a sign-in page. The API itself never answers with HTML.
-        if (response.redirected && response.headers.get('content-type')?.startsWith('text/html')) {
+        if (response.redirected && /html/i.test(response.headers.get('content-type') ?? '')) {
             throw new AuthProxyRedirectError(new URL(input, window.location.href).origin)
         }
         return response
     } catch (e) {
-        if (e instanceof TypeError) {
+        // The page behind the redirect may also just not answer.
+        if (e instanceof TypeError || (e instanceof DOMException && e.name === 'TimeoutError')) {
             throw new AuthProxyRedirectError(new URL(input, window.location.href).origin)
         }
         throw e
@@ -73,6 +74,7 @@ export async function fetchThroughAuthProxy(input: string, init?: RequestInit): 
 export class AuthProxyGate {
     private held: AuthProxyRedirectError | null = null
     private resumes = 0
+    private checking: Promise<void> | null = null
     private probing: Promise<void> | null = null
     private readonly listeners = new Set<() => void>()
 
@@ -105,8 +107,11 @@ export class AuthProxyGate {
     }
 
     /** For a connection that failed without saying why: holds requests back if it was redirected. */
-    async check(): Promise<void> {
-        await this.fetch(this.options.probeUrl, probeInit()).catch(() => {})
+    check(): Promise<void> {
+        this.checking ??= this.fetch(this.options.probeUrl, probeInit())
+            .then(() => {}, () => {})
+            .finally(() => { this.checking = null })
+        return this.checking
     }
 
     /** Checks whether requests still are redirected, and resumes them if not. */

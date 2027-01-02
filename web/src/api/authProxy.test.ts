@@ -78,8 +78,8 @@ describe('fetchThroughAuthProxy', () => {
     })
 
     it('treats an HTML page behind the redirect as a sign-in page', async () => {
-        for (const status of [200, 401]) {
-            const page = new Response('<html>Sign in</html>', { status, headers: { 'content-type': 'text/html; charset=utf-8' } })
+        for (const [status, type] of [[200, 'text/html; charset=utf-8'], [401, 'text/html'], [200, 'Text/HTML']] as const) {
+            const page = new Response('<html>Sign in</html>', { status, headers: { 'content-type': type } })
             Object.defineProperty(page, 'redirected', { value: true })
             fetchMock.mockResolvedValueOnce(opaqueRedirect()).mockResolvedValueOnce(page)
             await expect(fetchThroughAuthProxy('/api/sessions')).rejects.toBeInstanceOf(AuthProxyRedirectError)
@@ -89,6 +89,17 @@ describe('fetchThroughAuthProxy', () => {
         Object.defineProperty(answer, 'redirected', { value: true })
         fetchMock.mockResolvedValueOnce(opaqueRedirect()).mockResolvedValueOnce(answer)
         await expect(fetchThroughAuthProxy('/api/sessions')).resolves.toBe(answer)
+    })
+
+    it('treats a page behind the redirect that does not answer in time as a redirect, but not a cancelled request', async () => {
+        fetchMock.mockResolvedValueOnce(opaqueRedirect()).mockRejectedValueOnce(new DOMException('', 'TimeoutError'))
+        await expect(fetchThroughAuthProxy('/api/sessions')).rejects.toBeInstanceOf(AuthProxyRedirectError)
+
+        fetchMock.mockResolvedValueOnce(opaqueRedirect()).mockRejectedValueOnce(new DOMException('', 'AbortError'))
+        await expect(fetchThroughAuthProxy('/api/sessions')).rejects.toMatchObject({ name: 'AbortError' })
+
+        fetchMock.mockRejectedValueOnce(new DOMException('', 'TimeoutError'))
+        await expect(fetchThroughAuthProxy('/api/sessions')).rejects.toMatchObject({ name: 'TimeoutError' })
     })
 
     it('retries an opaqueredirect with the caller init and returns the retry response', async () => {
