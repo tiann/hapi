@@ -15,6 +15,7 @@ let providerOrigin: string
 let signedIn = true
 let redirects: string[] = []
 let tokenLifetime = 14_400
+let refreshFails = false
 // The page's clock runs ahead of this process.
 let clockOffset = 0
 const streams = new Set<ServerResponse>()
@@ -45,8 +46,14 @@ function hub(req: IncomingMessage, res: ServerResponse, path: string) {
     }
     if (path === '/health') return json({ status: 'ok' })
     if (path === '/api/auth') {
+        if (refreshFails) return json({ error: 'unavailable' }, 503)
         const payload = Buffer.from(JSON.stringify({ exp: Math.floor((Date.now() + clockOffset) / 1000) + tokenLifetime })).toString('base64url')
         return json({ token: `fixture.${payload}.signature`, user: { id: 'fixture' } })
+    }
+    const token = req.headers.authorization ?? new URL(req.url ?? '/', 'http://fixture').searchParams.get('token')
+    const payload = token?.split('.')[1]
+    if (!payload || JSON.parse(Buffer.from(payload, 'base64url').toString()).exp * 1000 <= Date.now() + clockOffset) {
+        return json({ error: 'Invalid token' }, 401)
     }
     if (path === '/api/events') {
         res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache' })
@@ -121,6 +128,7 @@ test.beforeEach(async ({ page }) => {
     signedIn = true
     redirects = []
     tokenLifetime = 14_400
+    refreshFails = false
     clockOffset = 0
     await page.addInitScript(server => {
         localStorage.setItem('hapi_access_token::' + server, 'fixture-credential')
@@ -134,16 +142,23 @@ async function openChat(page: Page) {
     await expect(page.getByText('Message behind the gateway').last()).toBeVisible({ timeout: 20_000 })
 }
 
-for (const stream of ['open', 'lost']) {
-    test(`an expired gateway sign-in stays recoverable with the stream ${stream}`, async ({ page }) => {
+for (const scenario of ['with the stream open', 'with the stream lost', 'while the user keeps switching windows']) {
+    test(`an expired gateway sign-in stays recoverable ${scenario}`, async ({ page }) => {
         await openChat(page)
         await advance(page, 60)
         signedIn = false
-        if (stream === 'lost') for (const open of streams) open.end()
+        if (scenario === 'with the stream lost') for (const open of streams) open.end()
 
         // The cookies of one login are valid for ten minutes.
-        await advance(page, 600)
-        // One probe a minute, sent twice, and what was under way before the redirect was noticed
+        for (let passed = 0; passed < 600; passed += 10) {
+            await advance(page, 10)
+            if (scenario !== 'while the user keeps switching windows') continue
+            await page.evaluate(() => {
+                document.dispatchEvent(new Event('visibilitychange'))
+                window.dispatchEvent(new Event('focus'))
+            })
+        }
+        // One probe every 30 seconds, and what was under way before the redirect was noticed
         expect(redirects.length).toBeLessThan(35)
         await expect(page.getByText('Message behind the gateway').last()).toBeVisible()
 
@@ -168,7 +183,7 @@ test('a chat opened while requests are redirected opens no stream and loads afte
     expect(redirects.filter(request => request.endsWith('/api/events'))).toEqual([])
 
     signedIn = true
-    await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')))
+    await advance(page, 35)
     await expect(banner(page)).toBeHidden()
     await expect(page.getByText('Message in the other chat').last()).toBeVisible()
 
@@ -180,11 +195,11 @@ test('a chat opened while requests are redirected opens no stream and loads afte
     await page.getByText('Other fixture').first().click()
     await expect(page.getByText('Request was redirected')).toBeVisible()
     signedIn = true
-    await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')))
+    await advance(page, 35)
     await expect(page.getByText('Request was redirected')).toBeHidden()
 })
 
-test('the chat resumes after signing in from another tab, also with an expired token', async ({ page }) => {
+test('the chat resumes after signing in from another tab once its expired token is renewed', async ({ page }) => {
     tokenLifetime = 300
     await openChat(page)
     signedIn = false
@@ -193,7 +208,13 @@ test('the chat resumes after signing in from another tab, also with an expired t
     await expect(banner(page)).toBeVisible()
 
     signedIn = true
-    await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')))
+    refreshFails = true
+    await advance(page, 35)
+    await expect(banner(page)).toBeVisible()
+    expect(streams.size).toBe(0)
+
+    refreshFails = false
+    await advance(page, 35)
     await expect(banner(page)).toBeHidden()
     await expect.poll(() => streams.size).toBeGreaterThan(0)
     await expect(page).toHaveURL(`${origin}/sessions/${session.id}`)
@@ -210,6 +231,6 @@ test('a page without requests of its own notices that the sign-in is back', asyn
     await expect(banner(page)).toBeVisible()
 
     signedIn = true
-    await advance(page, 65)
+    await advance(page, 35)
     await expect(banner(page)).toBeHidden()
 })

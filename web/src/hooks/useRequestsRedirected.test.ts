@@ -31,31 +31,38 @@ afterEach(() => {
     vi.useRealTimers()
 })
 
-it('probes every minute and when the user returns, but not in a hidden tab', async () => {
+it('probes at most every 30 seconds, and only in a visible tab', async () => {
     vi.stubGlobal('fetch', vi.fn(redirected))
     const redirectGate = new AuthProxyGate({ probeUrl: 'https://hub.example/api/features' })
     const probe = vi.spyOn(redirectGate, 'probe')
     const { result, unmount } = render(() => useRequestsRedirected({ redirectGate } as unknown as ApiClient))
-    await act(async () => { await vi.advanceTimersByTimeAsync(120_000) })
+    const wait = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms) })
+    await wait(120_000)
     expect(result.current).toBe(false)
     expect(probe).not.toHaveBeenCalled()
 
     await act(async () => { await redirectGate.fetch('/api/a').catch(() => {}) })
     expect(result.current).toBe(true)
-    await act(async () => { await vi.advanceTimersByTimeAsync(120_000) })
-    expect(probe).toHaveBeenCalledTimes(2)
 
+    // However often the user switches between HAPI and another window
+    for (let second = 0; second < 600; second += 2) {
+        visibility = visibility === 'visible' ? 'hidden' : 'visible'
+        document.dispatchEvent(new Event('visibilitychange'))
+        window.dispatchEvent(new Event('focus'))
+        await wait(2_000)
+    }
+    expect(probe.mock.calls.length).toBeGreaterThan(15)
+    expect(probe.mock.calls.length).toBeLessThanOrEqual(20)
+
+    probe.mockClear()
     visibility = 'hidden'
-    await act(async () => { await vi.advanceTimersByTimeAsync(120_000) })
-    expect(probe).toHaveBeenCalledTimes(2)
+    await wait(120_000)
+    expect(probe).not.toHaveBeenCalled()
 
     visibility = 'visible'
     vi.stubGlobal('fetch', vi.fn(async () => new Response('{}', { status: 401 })))
-    await act(async () => {
-        document.dispatchEvent(new Event('visibilitychange'))
-        await vi.advanceTimersByTimeAsync(0)
-    })
-    expect(probe).toHaveBeenCalledTimes(3)
+    await wait(1_000)
+    expect(probe).toHaveBeenCalledTimes(1)
     expect(result.current).toBe(false)
 
     unmount()

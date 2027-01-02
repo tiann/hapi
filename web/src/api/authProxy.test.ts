@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { AuthProxyGate, AuthProxyRedirectError, buildAuthProxyReauthUrl, fetchCredentialThroughAuthProxy, fetchThroughAuthProxy, isCleartextOrigin, openAuthProxySignIn, RequestHeldError } from './authProxy'
+import { AuthProxyGate, AuthProxyRedirectError, buildAuthProxyReauthUrl, fetchCredentialThroughAuthProxy, fetchThroughAuthProxy, isCleartextOrigin, openAuthProxySignIn } from './authProxy'
 
 function opaqueRedirect(): Response {
     return { type: 'opaqueredirect', status: 0, ok: false } as Response
@@ -156,12 +156,12 @@ describe('AuthProxyGate', () => {
         await hold(gate)
         expect(listener).toHaveBeenCalledTimes(1)
 
-        await expect(gate.fetch('/api/b')).rejects.toBeInstanceOf(RequestHeldError)
+        await expect(gate.fetch('/api/b')).rejects.toBeInstanceOf(AuthProxyRedirectError)
         expect(fetchMock).not.toHaveBeenCalled()
 
         await gate.probe()
         expect(gate.isRedirected()).toBe(true)
-        expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([PROBE_URL, PROBE_URL])
+        expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([PROBE_URL])
         expect(fetchMock.mock.calls[0]![1]).toMatchObject({ cache: 'no-store' })
 
         fetchMock.mockRejectedValueOnce(new TypeError('Failed to fetch'))
@@ -186,12 +186,12 @@ describe('AuthProxyGate', () => {
 
         await hold(gate)
         await Promise.all([gate.probe(), gate.probe()])
-        expect(fetchMock).toHaveBeenCalledTimes(2)
+        expect(fetchMock).toHaveBeenCalledTimes(1)
     })
 
     it('holds requests back until the work before resuming is done', async () => {
-        let finish!: () => void
-        const beforeResume = vi.fn(() => new Promise<void>(resolve => { finish = resolve }))
+        let finish!: (canResume: boolean) => void
+        const beforeResume = vi.fn(() => new Promise<boolean>(resolve => { finish = resolve }))
         const gate = new AuthProxyGate({ probeUrl: PROBE_URL, beforeResume })
         await hold(gate)
 
@@ -199,10 +199,16 @@ describe('AuthProxyGate', () => {
         expect(beforeResume).not.toHaveBeenCalled()
 
         fetchMock.mockImplementation(forwarded)
-        const probe = gate.probe()
+        const failing = gate.probe()
         await vi.waitFor(() => expect(beforeResume).toHaveBeenCalledTimes(1))
+        finish(false)
+        await failing
         expect(gate.isRedirected()).toBe(true)
-        finish()
+
+        const probe = gate.probe()
+        await vi.waitFor(() => expect(beforeResume).toHaveBeenCalledTimes(2))
+        expect(gate.isRedirected()).toBe(true)
+        finish(true)
         await probe
         expect(gate.isRedirected()).toBe(false)
     })

@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { AuthProxyGate, AuthProxyRedirectError, RequestHeldError } from './authProxy'
+import { AuthProxyGate, AuthProxyRedirectError } from './authProxy'
 import { ApiClient, ApiError, apiErrorMessage, errorBodyForMessage } from './client'
 
 describe('ApiClient error mapping', () => {
@@ -761,7 +761,7 @@ describe('ApiClient auth proxy redirect', () => {
         const redirectGate = new AuthProxyGate({ probeUrl: 'https://hub.example/api/features' })
         const api = new ApiClient('test-token', { baseUrl: 'https://hub.example', redirectGate })
         await expect(api.getMachines()).rejects.toBeInstanceOf(AuthProxyRedirectError)
-        await expect(run(api)).rejects.toBeInstanceOf(RequestHeldError)
+        await expect(run(api)).rejects.toBeInstanceOf(AuthProxyRedirectError)
         expect(fetchMock).toHaveBeenCalledTimes(2)
     })
 

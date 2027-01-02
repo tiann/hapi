@@ -60,16 +60,13 @@ export async function fetchThroughAuthProxy(input: string, init?: RequestInit): 
     }
 }
 
-/** Thrown instead of sending a request while {@link AuthProxyGate} holds requests back. */
-export class RequestHeldError extends AuthProxyRedirectError {}
-
 /**
  * Stops a signed-in client from repeating requests that get redirected. A sign-in gateway starts a
  * login for every one of them. The cookies it sets for those logins pile up until the gateway
  * refuses the user's own login for having too many headers.
  */
 export class AuthProxyGate {
-    private held: RequestHeldError | null = null
+    private held: AuthProxyRedirectError | null = null
     private resumes = 0
     private probing: Promise<void> | null = null
     private readonly listeners = new Set<() => void>()
@@ -77,8 +74,8 @@ export class AuthProxyGate {
     constructor(private readonly options: {
         /** Must not be a URL that the service worker answers from its cache. */
         probeUrl: string
-        /** Runs after a successful probe, while requests are still held back. */
-        beforeResume?: () => Promise<unknown>
+        /** Runs after a successful probe. Requests stay held back unless it returns true. */
+        beforeResume?: () => Promise<boolean>
     }) {}
 
     readonly isRedirected = (): boolean => this.held !== null
@@ -96,7 +93,7 @@ export class AuthProxyGate {
         } catch (error) {
             // A request from before the last sign-in says nothing about the time after it.
             if (error instanceof AuthProxyRedirectError && !this.held && resumes === this.resumes) {
-                this.setHeld(new RequestHeldError(error.hubOrigin))
+                this.setHeld(error)
             }
             throw error
         }
@@ -111,7 +108,8 @@ export class AuthProxyGate {
     private async runProbe(): Promise<void> {
         if (!this.held) return
         try {
-            const response = await fetchThroughAuthProxy(this.options.probeUrl, {
+            // Not through fetchThroughAuthProxy: its retry would start a second login.
+            const response = await fetch(this.options.probeUrl, {
                 cache: 'no-store',
                 signal: AbortSignal.timeout(PROBE_TIMEOUT_MS)
             })
@@ -120,12 +118,12 @@ export class AuthProxyGate {
         } catch {
             return
         }
-        await this.options.beforeResume?.()
+        if (this.options.beforeResume && !await this.options.beforeResume()) return
         this.resumes += 1
         this.setHeld(null)
     }
 
-    private setHeld(held: RequestHeldError | null): void {
+    private setHeld(held: AuthProxyRedirectError | null): void {
         this.held = held
         for (const listener of [...this.listeners]) listener()
     }

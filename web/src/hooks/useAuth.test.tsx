@@ -1,6 +1,6 @@
 import { act, renderHook, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { AUTH_PROXY_REDIRECT_MESSAGE, type AuthProxyGate, AuthProxyRedirectError, RequestHeldError } from '@/api/authProxy'
+import { AUTH_PROXY_REDIRECT_MESSAGE, type AuthProxyGate, AuthProxyRedirectError } from '@/api/authProxy'
 
 // Mock the network layer so we can drive token refreshes deterministically.
 // The real ApiClient reads the live token via `getToken`, so the mock records the
@@ -313,7 +313,7 @@ describe('useAuth — weak-network and JWT expiry resilience', () => {
         expect(h.MockApiClient.authGates[1]).toBe(api.redirectGate)
     })
 
-    it('keeps a session that expires while requests are held back and refreshes it before they resume', async () => {
+    it('keeps a session that expired behind the gateway and resumes only with a valid token', async () => {
         vi.useFakeTimers()
         const now = Date.now()
         const expired = makeJwtWithExp(Math.floor(now / 1000) + 300)
@@ -325,19 +325,31 @@ describe('useAuth — weak-network and JWT expiry resilience', () => {
         const api = result.current.api as unknown as InstanceType<typeof h.MockApiClient>
         const gate = api.redirectGate as AuthProxyGate
 
+        // The tab was suspended, so its token refresh is the first request that gets redirected.
         vi.stubGlobal('fetch', vi.fn(async (_input: unknown, init?: RequestInit) => {
             if (init?.redirect === 'manual') return { type: 'opaqueredirect', status: 0, ok: false }
             throw new TypeError('Failed to fetch')
         }))
-        await expect(gate.fetch('/api/a')).rejects.toBeInstanceOf(AuthProxyRedirectError)
-        h.setAuthenticateImpl(async () => { throw new RequestHeldError('http://hub.test') })
-        await act(async () => { await vi.advanceTimersByTimeAsync(600_000) })
-        act(() => { document.dispatchEvent(new Event('visibilitychange')) })
-        await flushMicrotasks()
+        h.setAuthenticateImpl(async () => {
+            await gate.fetch('/api/auth')
+            throw new Error('not redirected')
+        })
+        vi.setSystemTime(now + 600_000)
+        await act(async () => {
+            document.dispatchEvent(new Event('visibilitychange'))
+            await vi.advanceTimersByTimeAsync(0)
+        })
+        expect(gate.isRedirected()).toBe(true)
         expect(result.current.token).toBe(expired)
         expect(result.current.error).toBeNull()
 
+        // The gateway forwards again, but the hub can't renew the token yet.
         vi.stubGlobal('fetch', vi.fn(async () => new Response('{}', { status: 401 })))
+        h.setAuthenticateImpl(async () => { throw new h.MockApiError('unavailable', 503) })
+        await act(async () => { await gate.probe() })
+        expect(gate.isRedirected()).toBe(true)
+        expect(result.current.token).toBe(expired)
+
         h.MockApiClient.authGates = []
         h.setAuthenticateImpl(async () => {
             expect(gate.isRedirected()).toBe(true)

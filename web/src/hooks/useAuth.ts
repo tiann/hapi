@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { AuthProxyGate, AuthProxyRedirectError, RequestHeldError } from '@/api/authProxy'
+import { AuthProxyGate, AuthProxyRedirectError } from '@/api/authProxy'
 import { ApiClient, ApiError } from '@/api/client'
 import type { AuthResponse } from '@/types/api'
 import { isAuthRejectionStatus, TELEGRAM_AUTH_DISABLED_MESSAGE, type AuthConnectionFailure } from '@/lib/authConnection'
@@ -231,7 +231,8 @@ export function useAuth(authSource: AuthSource | null, baseUrl: string): {
                     setTransientRetryTick(0)
                     const isExpired = expMs !== null ? Date.now() >= expMs : false
                     // The gate refreshes an expired token itself before it resumes requests.
-                    if (!(error instanceof RequestHeldError) && (!hadToken || isExpired || options?.hardFail)) {
+                    const isHeld = hadToken && apiRef.current?.redirectGate?.isRedirected()
+                    if (!isHeld && (!hadToken || isExpired || options?.hardFail)) {
                         tokenRef.current = null
                         setSession(null)
                         setNeedsBinding(false)
@@ -330,7 +331,11 @@ export function useAuth(authSource: AuthSource | null, baseUrl: string): {
             onUnauthorized: () => refreshAuth({ force: true, expectedEpoch: clientEpoch }),
             redirectGate: new AuthProxyGate({
                 probeUrl: new URL('/api/features', baseUrl || window.location.origin).href,
-                beforeResume: () => refreshAuth({ minTtlMs: 60_000, expectedEpoch: clientEpoch, direct: true })
+                beforeResume: async () => {
+                    await refreshAuth({ minTtlMs: 60_000, expectedEpoch: clientEpoch, direct: true })
+                    const expMs = tokenRef.current ? decodeJwtExpMs(tokenRef.current) : 0
+                    return expMs === null || expMs > Date.now()
+                }
             })
         })
     }, [baseUrl, refreshAuth, hasToken])

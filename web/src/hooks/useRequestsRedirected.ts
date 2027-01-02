@@ -3,7 +3,8 @@ import { useQueryClient } from '@tanstack/react-query'
 import { AuthProxyRedirectError } from '@/api/authProxy'
 import type { ApiClient } from '@/api/client'
 
-const REDIRECT_PROBE_INTERVAL_MS = 60_000
+// Each probe can start a gateway login, and its cookies stay for about ten minutes.
+const REDIRECT_PROBE_INTERVAL_MS = 30_000
 
 const unsubscribed = () => {}
 
@@ -21,17 +22,15 @@ export function useRequestsRedirected(api: ApiClient | null): boolean {
 
     useEffect(() => {
         if (!gate || !isRedirected) return
-        const probe = () => {
-            if (document.visibilityState !== 'hidden') void gate.probe()
-        }
-        const timer = setInterval(probe, REDIRECT_PROBE_INTERVAL_MS)
-        // The user may be back from signing in in another tab or window.
-        document.addEventListener('visibilitychange', probe)
-        window.addEventListener('focus', probe)
+        let lastAttemptAt = Date.now()
+        // Ticks often so that a tab that was hidden for longer probes right after the user returns.
+        const timer = setInterval(() => {
+            if (document.visibilityState === 'hidden' || Date.now() - lastAttemptAt < REDIRECT_PROBE_INTERVAL_MS) return
+            lastAttemptAt = Date.now()
+            void gate.probe()
+        }, 1_000)
         return () => {
             clearInterval(timer)
-            document.removeEventListener('visibilitychange', probe)
-            window.removeEventListener('focus', probe)
             if (gate.isRedirected()) return
             void queryClient.invalidateQueries({ predicate: query => query.state.error instanceof AuthProxyRedirectError })
         }
