@@ -138,7 +138,8 @@ class KimiRemoteLauncher extends RemoteLauncherBase {
         this.permissionHandler = new KimiPermissionHandler(
             session.client,
             backend,
-            () => session.getPermissionMode() as PermissionMode | undefined
+            () => session.getPermissionMode() as PermissionMode | undefined,
+            { optionTraits: { lastingScope: 'session', abort: true } }
         );
         // Model selection goes over ACP: new kimi-code ignores the KIMI_MODEL
         // env var (only the KIMI_MODEL_NAME provider-synthesis family exists),

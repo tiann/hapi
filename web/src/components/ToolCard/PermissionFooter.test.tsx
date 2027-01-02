@@ -1,5 +1,6 @@
-import { fireEvent, render, screen } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
+import type { PermissionOption } from '@hapi/protocol/schemas'
 import type { ApiClient } from '@/api/client'
 import type { ChatToolCall } from '@/chat/types'
 import type { SessionMetadataSummary } from '@/types/api'
@@ -16,7 +17,7 @@ import { PermissionFooter } from './PermissionFooter'
 const DECISION_LABELS = ['tool.yes', 'tool.yesForSession', 'tool.abortLabel']
 const PLAIN_LABELS = ['tool.allow', 'tool.allowForSession', 'tool.deny']
 
-function makeTool(name = 'Bash', input: unknown = { command: 'ls -la' }): ChatToolCall {
+function makeTool(name = 'Bash', input: unknown = { command: 'ls -la' }, options?: PermissionOption[]): ChatToolCall {
     return {
         id: 'tool-1',
         name,
@@ -28,7 +29,7 @@ function makeTool(name = 'Bash', input: unknown = { command: 'ls -la' }): ChatTo
         execStartedAt: null,
         execCompletedAt: null,
         description: null,
-        permission: { id: 'permission-1', status: 'pending' }
+        permission: { id: 'permission-1', status: 'pending', ...(options ? { options } : {}) }
     } as unknown as ChatToolCall
 }
 
@@ -37,6 +38,7 @@ function renderFooter(options: {
     metadata?: SessionMetadataSummary | null
     name?: string
     input?: unknown
+    options?: PermissionOption[]
 }) {
     const approvePermission = vi.fn().mockResolvedValue(undefined)
     const denyPermission = vi.fn().mockResolvedValue(undefined)
@@ -48,7 +50,7 @@ function renderFooter(options: {
             api={{ approvePermission, denyPermission } as unknown as ApiClient}
             sessionId="session-1"
             metadata={metadata}
-            tool={makeTool(options.name, options.input)}
+            tool={makeTool(options.name, options.input, options.options)}
             disabled={false}
             onDone={vi.fn()}
         />
@@ -61,6 +63,44 @@ function buttonLabels(): string[] {
 }
 
 describe('PermissionFooter', () => {
+    it('shows the offered options in order and replies with the chosen id', async () => {
+        const { approvePermission, denyPermission } = renderFooter({
+            flavor: 'grok',
+            options: [
+                { id: 'once', kind: 'allow', label: 'Yes, proceed', scope: 'once' },
+                { id: 'hapi:allow_same_request', kind: 'allow', label: 'English text', action: 'allow_same_request', scope: 'session' },
+                { id: 'newer', kind: 'allow', label: 'From a newer CLI', action: 'unknown_action', scope: 'permanent' },
+                { id: 'no', kind: 'deny', label: 'No', scope: 'once' }
+            ]
+        })
+        expect(buttonLabels()).toEqual([
+            'Yes, proceed',
+            'tool.option.allowSameRequest',
+            'From a newer CLItool.option.permanentHint',
+            'No'
+        ])
+
+        fireEvent.click(screen.getByText('tool.option.allowSameRequest'))
+        expect(approvePermission).toHaveBeenCalledWith('session-1', 'permission-1', { optionId: 'hapi:allow_same_request' })
+        await waitFor(() => expect((screen.getByText('No').closest('button') as HTMLButtonElement).disabled).toBe(false))
+        fireEvent.click(screen.getByText('No'))
+        expect(denyPermission).toHaveBeenCalledWith('session-1', 'permission-1', { optionId: 'no' })
+    })
+
+    it('words a rule by how long it lasts', () => {
+        renderFooter({
+            flavor: 'claude',
+            options: [
+                { id: 'session', kind: 'allow', label: 'English text', action: 'allow_rules', scope: 'session', rules: ['npm run *'] },
+                { id: 'saved', kind: 'allow', label: 'English text', action: 'allow_rules', scope: 'permanent', rules: ['npm run *'] }
+            ]
+        })
+        expect(buttonLabels()).toEqual([
+            'tool.option.allowRulesSession',
+            'tool.option.allowRulestool.option.permanentHint'
+        ])
+    })
+
     describe('buttons by session flavor', () => {
         it.each(['codex', 'copilot', 'cursor', 'gemini', 'grok', 'kimi', 'opencode'])(
             '%s offers yes / yes-for-session / abort',
