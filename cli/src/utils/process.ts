@@ -502,7 +502,9 @@ export async function killProcessTreeByPid(
   // 4th arg: stop deadline (signal-lease budget) when numeric, else the Windows
   // report fallback used when the 3rd arg is a signal (#1911).
   deadlineOrFallbackReport?: number | ((report: WindowsStopReport) => void),
-  fallbackReport?: (report: WindowsStopReport) => void
+  fallbackReport?: (report: WindowsStopReport) => void,
+  // Windows reads the process table before it signals. If another process has the PID by then, it is left alone.
+  startMarker?: string
 ): Promise<boolean> {
   const deadlineMs = typeof deadlineOrFallbackReport === 'number' ? deadlineOrFallbackReport : undefined;
   const onReport = typeof signalOrReport === 'function' ? signalOrReport
@@ -512,7 +514,7 @@ export async function killProcessTreeByPid(
   const n = typeof pid === 'number' ? pid : Number(pid)
   if (!Number.isFinite(n) || n <= 0) return false;
   if (isWindows()) {
-    return stopWindowsProcessTree(n, force, onReport, deadlineMs);
+    return stopWindowsProcessTree(n, force, onReport, deadlineMs, startMarker);
   }
   return killProcessTree(n, force, deadlineMs, signal);
 }

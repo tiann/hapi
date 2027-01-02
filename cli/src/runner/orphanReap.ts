@@ -341,15 +341,15 @@ export async function reapRunnerSpawnedOrphans(
         findTargets?: (sessionId: string) => Promise<OrphanTarget[] | 'scan_failed'>
         /** @deprecated Prefer findTargets (includes same-snapshot markers). */
         findOrphans?: (sessionId: string) => Promise<number[] | 'scan_failed'>
-        killTree?: (pid: number) => Promise<boolean>
+        killTree?: (pid: number, startMarker: string) => Promise<boolean>
         prepare?: (target: OrphanTarget) => Promise<boolean>
         getStartMarker?: (pid: number) => string | null | Promise<string | null>
         isAlive?: (pid: number) => boolean | Promise<boolean>
     } = {}
 ): Promise<'stopped' | 'still_alive' | null> {
-    const killTree = deps.killTree ?? (async (pid: number) => {
+    const killTree = deps.killTree ?? (async (pid: number, startMarker: string) => {
         const { killProcessTreeByPid } = await import('@/utils/process')
-        return killProcessTreeByPid(pid)
+        return killProcessTreeByPid(pid, undefined, undefined, undefined, undefined, startMarker)
     })
     const getStartMarker = deps.getStartMarker ?? (process.platform === 'win32'
         ? async (pid: number) => (await readWindowsProcessTable(10_000, [pid]))?.get(pid)?.marker ?? null
@@ -439,7 +439,7 @@ export async function reapRunnerSpawnedOrphans(
             const afterPrepare = normalizeStartMarker(await resolveStartMarker(getStartMarker, orphanPid))
             if (afterPrepare !== expectedMarker) { anyUnconfirmed = true; continue }
         }
-        if (!(await killTree(orphanPid))) {
+        if (!(await killTree(orphanPid, expectedMarker))) {
             anyUnconfirmed = true
             continue
         }

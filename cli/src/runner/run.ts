@@ -69,15 +69,25 @@ export type SpawnDeduplicator = ((options: SpawnSessionOptions) => Promise<Spawn
 }
 
 export function createSpawnDeduplicator(
-  spawnOnce: (options: SpawnSessionOptions) => Promise<SpawnSessionResult>
+  spawnOnce: (options: SpawnSessionOptions) => Promise<SpawnSessionResult>,
+  // Must call onChildExited if the child of this session is gone without an exit event.
+  // Returns false if it can't tell.
+  checkChild: (existingSessionId: string) => Promise<boolean> = async () => true
 ): SpawnDeduplicator {
   const completedOrInFlight = new Map<string, Promise<SpawnSessionResult>>();
   const childState = new Map<string, 'alive' | 'stopping'>();
+  const requests = new Map<string, Promise<SpawnSessionResult>>();
 
-  const dedupe = async (options: SpawnSessionOptions): Promise<SpawnSessionResult> => {
-    const key = options.existingSessionId ?? options.reservedSessionId;
-    if (!key) {
-      return await spawnOnce(options);
+  const reuseOrSpawn = async (key: string, options: SpawnSessionOptions): Promise<SpawnSessionResult> => {
+    const isCertain = !completedOrInFlight.has(key) || await checkChild(key);
+    if (!isCertain && options.existingSessionId) {
+      // With the old success, the hub would wait for a process that may be gone,
+      // and refuse to start a Codex session again.
+      return {
+        type: 'error',
+        errorMessage: 'Could not check whether the old process of this session has ended. Nothing was started, try again.',
+        childStarted: false
+      };
     }
     const existing = completedOrInFlight.get(key);
     if (existing) {
@@ -99,6 +109,16 @@ export function createSpawnDeduplicator(
       }
     });
     return await task;
+  };
+  const dedupe = async (options: SpawnSessionOptions): Promise<SpawnSessionResult> => {
+    const key = options.existingSessionId ?? options.reservedSessionId;
+    if (!key) {
+      return await spawnOnce(options);
+    }
+    // Requests at the same time get the same answer, even if the child exits meanwhile.
+    const request = requests.get(key) ?? reuseOrSpawn(key, options).finally(() => requests.delete(key));
+    requests.set(key, request);
+    return await request;
   };
   dedupe.recoverChild = (existingSessionId: string, result: SpawnSessionResult) => {
     childState.set(existingSessionId, 'alive');
@@ -452,6 +472,14 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
     // existingSessionId identifies the HAPI row, not a permanent spawn request.
     // Keep the dedupe entry only while this runner still owns the child PID.
     const existingSessionIdByChildPid = new Map<number, string>();
+    // The PIDs of each exit check that is still waiting for Windows.
+    const runningExitChecks = new Set<Set<number>>();
+    // For a PID that belongs to a new process now: the results are about the old one.
+    const cancelExitChecks = (pid: number) => {
+      for (const pids of runningExitChecks) pids.delete(pid);
+    };
+    const isRunnerChild = (pid: number) =>
+      existingSessionIdByChildPid.has(pid) || pidToTrackedSession.get(pid)?.startedBy === 'runner';
     // PIDs the runner is deliberately killing (archive/stop/switch), consumed
     // once when the exit is observed. Their exit must not be reported to the
     // hub as an unexpected child death: those flows already end the session
@@ -498,6 +526,12 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
 
       logger.debug(`[RUNNER RUN] Session webhook: ${sessionId}, PID: ${pid}, started by: ${sessionMetadata.startedBy || 'unknown'}`);
       logger.debug(`[RUNNER RUN] Current tracked sessions before webhook: ${Array.from(pidToTrackedSession.keys()).join(', ')}`);
+
+      // The report may be older than the child, so it does not prove that the child is gone.
+      if (sessionMetadata.startedBy === 'terminal' && isRunnerChild(pid)) {
+        logger.debug(`[RUNNER RUN] Ignoring report of terminal session ${sessionId}: PID ${pid} is on record for a child of the runner`);
+        return;
+      }
 
       // Check if we already have this PID (runner-spawned)
       const existingSession = pidToTrackedSession.get(pid);
@@ -620,6 +654,11 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
           };
           invalidateVerifiedExit(sessionId);
           invalidateVerifiedExit(`PID-${pid}`);
+          if (persistedResumeProcesses.get(pid)?.processStartMarker !== processStartMarker) {
+            // The heartbeat does the same when a PID has another start marker.
+            if (existingSessionIdByChildPid.get(pid) !== sessionId) discardStaleProcess(pid);
+            cancelExitChecks(pid);
+          }
           pidToTrackedSession.set(pid, adopted);
           pidToConfirmedSessionId.set(pid, sessionId);
           if (processStartMarker) {
@@ -649,6 +688,7 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
         };
         invalidateVerifiedExit(sessionId);
         invalidateVerifiedExit(`PID-${pid}`);
+        cancelExitChecks(pid);
         pidToTrackedSession.set(pid, trackedSession);
         logger.debug(`[RUNNER RUN] Registered externally-started session ${sessionId}`);
       }
@@ -933,13 +973,17 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
         }
         happyProcess.removeListener('error', captureSpawnErrorBeforePidCheck);
 
+        const pid = happyProcess.pid;
+        // The PID was free, so an earlier child that still has it here is gone.
+        if (isRunnerChild(pid)) onChildExited(pid);
+        cancelExitChecks(pid);
+
         // The OS process now exists, so this is the point where a new generation
         // invalidates exit evidence left by an older child with the same HAPI ID.
         for (const id of [options.sessionId, options.existingSessionId, options.reservedSessionId]) {
           if (id) invalidateVerifiedExit(id);
         }
 
-        const pid = happyProcess.pid;
         const trackHubId = options.existingSessionId ?? options.reservedSessionId;
         if (trackHubId) {
           existingSessionIdByChildPid.set(pid, trackHubId);
@@ -1205,7 +1249,18 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
       }
     };
 
-    spawnSession = createSpawnDeduplicator(spawnSessionOnce);
+    // A child that an earlier runner started sends no exit event. Without this
+    // check, a start before the next heartbeat would get the old result: nothing
+    // starts, and the hub waits for the session in vain.
+    spawnSession = createSpawnDeduplicator(spawnSessionOnce, async (sessionId) => {
+      const getPids = () => [...existingSessionIdByChildPid.keys(), ...persistedResumeProcesses.keys()].filter((pid) =>
+        existingSessionIdByChildPid.get(pid) === sessionId || persistedResumeProcesses.get(pid)?.requestedSessionId === sessionId);
+      const isCertain = await pruneExitedChildren(new Set(getPids().filter((pid) => !pidToTrackedSession.get(pid)?.childProcess)));
+      // An exit clears the result of the session that the process was started for,
+      // but not of one that was opened in it later.
+      if (getPids().length === 0) spawnSession.onChildExited(sessionId);
+      return isCertain;
+    });
     for (const [pid, record] of persistedResumeProcesses) {
       const verified = pidToRequestedSessionId.get(pid) === record.requestedSessionId;
       existingSessionIdByChildPid.set(pid, record.requestedSessionId);
@@ -1259,6 +1314,8 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
     ): Promise<'stopped' | 'already_gone' | 'still_alive' | 'unknown'> => {
       logger.debug(`[RUNNER RUN] Attempting to stop session ${sessionId}`);
       const signalDeadlines = new Map<number, number>();
+      const stopTree = (pid: number, startMarker?: string) =>
+        killProcessTreeByPid(pid, false, undefined, signalDeadlines.get(pid), undefined, startMarker);
       const prepareSessionStop = async (id: string, pid: number, expectedMarker?: string): Promise<boolean> => {
         if (!isProcessAlive(pid)) return true;
         const flavor = pidToTrackedSession.get(pid)?.happySessionMetadataFromLocalWebhook?.flavor
@@ -1365,7 +1422,7 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
           sessionId
         );
         const orphanStatus = await reapRunnerSpawnedOrphans(sessionId, {
-          killTree: (pid) => killProcessTreeByPid(pid, false, undefined, signalDeadlines.get(pid)),
+          killTree: stopTree,
           prepare: (target) => target.needsPublicationDrain === false ? Promise.resolve(true)
             : prepareSessionStop(sessionId, target.pid, target.startMarker ?? undefined),
           findTargets: (id) => findStopSessionOrphanTargets(
@@ -1469,7 +1526,7 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
           // await before signalling a raw PID that the OS may have reused.
           if (!isProcessAlive(pid)) return await finishWithOrphanSweep('already_gone');
           if (getProcessStartMarker(pid) !== opts?.processStartMarker) return 'unknown';
-          if (!(await killProcessTreeByPid(pid, false, undefined, signalDeadlines.get(pid)))) return 'still_alive';
+          if (!(await stopTree(pid, opts?.processStartMarker))) return 'still_alive';
           terminated.add(pid);
           rememberVerifiedExit(sessionId);
           return await finishWithOrphanSweep('stopped');
@@ -1532,7 +1589,10 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
           // Post-restart: TrackedSession may only list the newly reported root
           // while older roots remain active in the durable registry on this PID.
           // Archiving the new root must not tree-kill those siblings.
-          if (await registrySiblingsKeepPid(pid) !== false) {
+          const keepPid = await registrySiblingsKeepPid(pid);
+          // Meanwhile, the process may have ended and a new one may have got its PID.
+          if (pidToTrackedSession.get(pid) !== session) continue;
+          if (keepPid !== false) {
             detachSharedRootFromWrapper(session, sessionId);
             return await finishKeepWrapperDetach(pid);
           }
@@ -1574,9 +1634,7 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
               const reportStop: Parameters<typeof killProcessTreeByPid>[2] = report => {
                 logger.debug('[RUNNER RUN] Windows tree stop confirmation', { sessionId, pid, ...report });
               };
-              const treeStopped = session.childProcess
-                ? await killProcessByChildProcess(session.childProcess, false, reportStop, signalDeadlines.get(pid))
-                : await killProcessTreeByPid(pid, false, reportStop, signalDeadlines.get(pid));
+              const treeStopped = await killProcessTreeByPid(pid, false, reportStop, signalDeadlines.get(pid), undefined, trackedMarker);
               if (!treeStopped) {
                 logger.debug(`[RUNNER RUN] Process tree for session ${sessionId} is still alive after stop request`);
                 return 'still_alive';
@@ -1621,10 +1679,13 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
           if (session.happySessionId) rememberVerifiedExit(session.happySessionId);
           if (session.requestedHappySessionId) rememberVerifiedExit(session.requestedHappySessionId);
           rememberVerifiedExit(`PID-${pid}`);
+          if (pidToTrackedSession.get(pid) !== session) return await finishWithOrphanSweep('stopped');
           pidToTrackedSession.delete(pid);
           pidToRequestedSessionId.delete(pid);
           pidToConfirmedSessionId.delete(pid);
           if (persistedResumeProcesses.delete(pid)) persistResumeProcesses();
+          // A child of an earlier runner sends no exit event that would do this.
+          if (!session.childProcess) releaseRecoveredSpawnDedupe(pid, existingSessionIdByChildPid, spawnSession);
           logger.debug(`[RUNNER RUN] Removed terminated session ${sessionId} from tracking`);
           return await finishWithOrphanSweep('stopped');
         }
@@ -1676,11 +1737,12 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
           // the raw-PID path): never signal a dead or recycled PID.
           if (!isProcessAlive(pid)) return await finishWithOrphanSweep('already_gone');
           if (persisted.processStartMarker && getProcessStartMarker(pid) !== persisted.processStartMarker) return 'unknown';
-          if (!(await killProcessTreeByPid(pid, false, undefined, signalDeadlines.get(pid)))) return 'still_alive';
+          if (!(await stopTree(pid, persisted.processStartMarker))) return 'still_alive';
           terminated.add(pid);
           if (requestedSessionId) rememberVerifiedExit(requestedSessionId);
           if (confirmedSessionId) rememberVerifiedExit(confirmedSessionId);
           rememberVerifiedExit(`PID-${pid}`);
+          if (persistedResumeProcesses.get(pid)?.processStartMarker !== persisted.processStartMarker) return await finishWithOrphanSweep('stopped');
           pidToRequestedSessionId.delete(pid);
           pidToConfirmedSessionId.delete(pid);
           if (persistedResumeProcesses.delete(pid)) persistResumeProcesses();
@@ -1709,7 +1771,7 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
           sessionId
         );
         const orphanStatus = await reapRunnerSpawnedOrphans(sessionId, {
-          killTree: (pid) => killProcessTreeByPid(pid, false, undefined, signalDeadlines.get(pid)),
+          killTree: stopTree,
           prepare: (target) => target.needsPublicationDrain === false ? Promise.resolve(true)
             : prepareSessionStop(sessionId, target.pid, target.startMarker ?? undefined),
           findTargets: (id) => findStopSessionOrphanTargets(
@@ -1825,6 +1887,46 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
       pidToConfirmedSessionId.delete(pid);
       webhookTimeoutOrphanPids.delete(pid);
       if (persistedResumeProcesses.delete(pid)) persistResumeProcesses();
+    };
+
+    // Returns false if it can't tell whether one of the processes has ended.
+    const pruneExitedChildren = async (pidsToCheck: Set<number>) => {
+      runningExitChecks.add(pidsToCheck);
+      // The heartbeat runs during stop RPCs. Synchronous per-PID WMI probes
+      // can block their acknowledgements even after tree shutdown is async.
+      const heartbeatTable = isWindows() && pidsToCheck.size
+        ? await readWindowsProcessTable(10_000, [...pidsToCheck]) : undefined;
+      runningExitChecks.delete(pidsToCheck);
+      if (heartbeatTable === null) return false; // Failed query is not exit proof.
+      let isCertain = true;
+      for (const pid of pidsToCheck) {
+        if (heartbeatTable ? !heartbeatTable.has(pid) : !isProcessAlive(pid)) {
+          logger.debug(`[RUNNER RUN] Removing stale session with PID ${pid} (process no longer exists)`);
+          onChildExited(pid);
+          continue;
+        }
+        const persisted = persistedResumeProcesses.get(pid);
+        if (persisted) {
+          const currentMarker = heartbeatTable ? heartbeatTable.get(pid)?.marker ?? null : undefined;
+          const generation = probeRecoveredProcessGeneration(pid, persisted, currentMarker, !!heartbeatTable);
+          if (generation === 'exited') {
+            logger.debug(`[RUNNER RUN] Removing stale session with reused PID ${pid}`);
+            discardStaleProcess(pid);
+          } else if (generation === 'quarantined') {
+            isCertain = false;
+          } else if (pidToRequestedSessionId.get(pid) !== persisted.requestedSessionId) {
+            pidToRequestedSessionId.set(pid, persisted.requestedSessionId);
+            if (persisted.confirmedSessionId) pidToConfirmedSessionId.set(pid, persisted.confirmedSessionId);
+            spawnSession.recoverChild(
+              persisted.requestedSessionId,
+              persisted.confirmedSessionId
+                ? { type: 'success', sessionId: persisted.confirmedSessionId }
+                : { type: 'error', errorMessage: `Session ${persisted.requestedSessionId} is still starting` }
+            );
+          }
+        }
+      }
+      return isCertain;
     };
 
     // Start control server
@@ -2025,40 +2127,10 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
       }
 
       // Prune stale sessions
-      const pidsToCheck = new Set([
+      await pruneExitedChildren(new Set([
         ...pidToTrackedSession.keys(),
         ...existingSessionIdByChildPid.keys()
-      ]);
-      // The heartbeat runs during stop RPCs. Synchronous per-PID WMI probes
-      // can block their acknowledgements even after tree shutdown is async.
-      const heartbeatTable = isWindows() && pidsToCheck.size
-        ? await readWindowsProcessTable(10_000, [...pidsToCheck]) : undefined;
-      for (const pid of pidsToCheck) {
-        if (heartbeatTable === null) continue; // Failed query is not exit proof.
-        if (heartbeatTable ? !heartbeatTable.has(pid) : !isProcessAlive(pid)) {
-          logger.debug(`[RUNNER RUN] Removing stale session with PID ${pid} (process no longer exists)`);
-          onChildExited(pid);
-          continue;
-        }
-        const persisted = persistedResumeProcesses.get(pid);
-        if (persisted) {
-          const currentMarker = heartbeatTable ? heartbeatTable.get(pid)?.marker ?? null : undefined;
-          const generation = probeRecoveredProcessGeneration(pid, persisted, currentMarker, !!heartbeatTable);
-          if (generation === 'exited') {
-            logger.debug(`[RUNNER RUN] Removing stale session with reused PID ${pid}`);
-            discardStaleProcess(pid);
-          } else if (generation === 'verified' && pidToRequestedSessionId.get(pid) !== persisted.requestedSessionId) {
-            pidToRequestedSessionId.set(pid, persisted.requestedSessionId);
-            if (persisted.confirmedSessionId) pidToConfirmedSessionId.set(pid, persisted.confirmedSessionId);
-            spawnSession.recoverChild(
-              persisted.requestedSessionId,
-              persisted.confirmedSessionId
-                ? { type: 'success', sessionId: persisted.confirmedSessionId }
-                : { type: 'error', errorMessage: `Session ${persisted.requestedSessionId} is still starting` }
-            );
-          }
-        }
-      }
+      ]));
 
       // Check if runner needs update.
       // Skip entirely when the operator owns process supervision (systemd, tmux,

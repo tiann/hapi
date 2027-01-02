@@ -230,6 +230,17 @@ describe('reapRunnerSpawnedOrphans (stopSession orphan path)', () => {
         expect(killed).toEqual(state === 'same' ? [4200] : [])
     })
 
+    it('tells killTree the verified start marker', async () => {
+        const killed: Array<[number, string]> = []
+        const status = await reapRunnerSpawnedOrphans('same-session', {
+            findTargets: async () => [{ pid: 4200, startMarker: 'generation' }],
+            getStartMarker: () => 'generation',
+            killTree: async (...target) => { killed.push(target); return true },
+        })
+        expect(status).toBe('stopped')
+        expect(killed).toEqual([[4200, 'generation']])
+    })
+
     it('does not signal an orphan whose own preparation was not confirmed', async () => {
         const killed: number[] = []
         const status = await reapRunnerSpawnedOrphans('same-session', {

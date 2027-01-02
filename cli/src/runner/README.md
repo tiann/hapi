@@ -60,7 +60,7 @@ will restart the process after exit.
 
 Every 60 seconds (configurable via `HAPI_RUNNER_HEARTBEAT_INTERVAL`):
 1. **Guard**: Skips if previous heartbeat still running (prevents concurrent heartbeats)
-2. **Session Pruning**: Checks each tracked PID with `isProcessAlive(pid)`, removes dead sessions
+2. **Session Pruning**: Checks each tracked PID with `isProcessAlive(pid)`, removes dead sessions. A request to start a session runs this check for its process first, because a child of an earlier runner sends no exit event. If the check can't tell, it starts nothing, and the request can be repeated
 3. **Version Check**: Compares CLI binary mtime, triggers self-restart if changed
 4. **PID Ownership**: Verifies runner still owns state file, self-terminates if another runner took over
 5. **State Update**: Writes `lastHeartbeat` timestamp to runner.state.json
