@@ -257,7 +257,10 @@ export interface ClientToServerEvents {
     // own origin time (e.g. a Claude transcript entry's timestamp). Currently
     // only honored by the hub for agent messages (no localId) — see
     // messages.ts addMessage. Absent -> hub falls back to Date.now().
-    message: (data: { sid: string; message: unknown; localId?: string; createdAt?: number }) => void
+    // legacyGeneratedImageId: optional pre-PR memory-only generated-image ID
+    // so replay can compare-and-swap a legacy transcript reference to its
+    // content-addressed snapshot ID without rebinding already-migrated rows.
+    message: (data: { sid: string; message: unknown; localId?: string; createdAt?: number; legacyGeneratedImageId?: string }) => void
     'session-alive': (data: {
         sid: string
         time: number
@@ -292,6 +295,8 @@ export interface ClientToServerEvents {
     /** Native shared-engine queue projection. null = positively acknowledged removal. */
     'native-queue-message': (data: { sid: string; localId: string; text: string | null }) => void
     'messages-steer-state': (data: { sid: string; localIds: string[]; state: 'queued' | 'dispatching' }, cb: (response: { ok: boolean }) => void) => void
+    /** The generated-image ID stored for a transcript row; null when there is none. */
+    'generated-image-id': (data: { sid: string; localId: string }, cb: (response: { ok: true; imageId: string | null } | { ok: false }) => void) => void
     'update-metadata': (data: { sid: string; expectedVersion: number; metadata: unknown }, cb: (answer: UpdateMetadataAck) => void) => void
     'update-state': (data: { sid: string; expectedVersion: number; agentState: unknown | null }, cb: (answer: UpdateStateAck) => void) => void
     'machine-alive': (data: { machineId: string; time: number; health?: unknown }) => void

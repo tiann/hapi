@@ -5,10 +5,10 @@ import { tmpdir } from 'os'
 import { RpcHandlerManager } from '../../../api/rpc/RpcHandlerManager'
 import { registerRipgrepHandlers } from './ripgrep'
 
-const { runFileSearchMock } = vi.hoisted(() => ({ runFileSearchMock: vi.fn() }))
+const { runFileSearchMock, runMock } = vi.hoisted(() => ({ runFileSearchMock: vi.fn(), runMock: vi.fn() }))
 
 vi.mock('@/modules/ripgrep/index', () => ({
-    run: vi.fn(),
+    run: runMock,
     runFileSearch: runFileSearchMock,
 }))
 
@@ -86,5 +86,25 @@ describe('ripgrep RPC handler path containment', () => {
         expect(parsed.success).toBe(false)
         expect(parsed.error).toBe('Invalid file search path')
         expect(runFileSearchMock).not.toHaveBeenCalled()
+    })
+
+    it('serves a file search from one abortable ripgrep run', async () => {
+        const rpc = new RpcHandlerManager({ scopePrefix: 'session-test' })
+        registerRipgrepHandlers(rpc, rootDir)
+        const response = await rpc.handleRequest({
+            method: 'session-test:ripgrep',
+            params: JSON.stringify({
+                args: ['--files'],
+                cwd: rootDir,
+                fileSearch: { query: 'src', limit: 1 }
+            }),
+            requestId: 'ripgrep-single-run'
+        })
+
+        expect(JSON.parse(response).success).toBe(true)
+        expect(runMock).not.toHaveBeenCalled()
+        expect(runFileSearchMock).toHaveBeenCalledOnce()
+        expect(runFileSearchMock.mock.calls[0]?.[0]).toEqual(['--files'])
+        expect(runFileSearchMock.mock.calls[0]?.[2]).toBeInstanceOf(AbortSignal)
     })
 })

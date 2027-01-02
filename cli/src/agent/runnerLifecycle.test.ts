@@ -1,4 +1,17 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { mkdtemp, readdir, rm } from 'node:fs/promises';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+import { configuration } from '@/configuration';
+import {
+    clearGeneratedImages,
+    flushGeneratedImageDiskWritesForTesting,
+    registerGeneratedImage,
+    resetGeneratedImageMemoryCacheForTesting,
+    resetGeneratedMediaSessionForTesting,
+    resolveGeneratedImage,
+    setGeneratedMediaSession
+} from '@/modules/common/generatedImages';
 import { createRunnerLifecycle } from './runnerLifecycle';
 import type { RunnerLifecycle } from './runnerLifecycle';
 
@@ -126,6 +139,43 @@ describe('createRunnerLifecycle', () => {
             expect(session.updateMetadata).toHaveBeenCalledTimes(1);
             expect(session.sendSessionDeath).toHaveBeenCalledTimes(1);
             expect(session.close).toHaveBeenCalledTimes(1);
+        });
+
+        it('drains queued generated media disk snapshots before closing on clean shutdown', async () => {
+            const prevCacheDir = process.env.HAPI_GENERATED_MEDIA_CACHE_DIR;
+            const prevToken = configuration.cliApiToken;
+            const cacheBaseDir = await mkdtemp(join(tmpdir(), 'hapi-lifecycle-media-'));
+            try {
+                process.env.HAPI_GENERATED_MEDIA_CACHE_DIR = cacheBaseDir;
+                configuration._setCliApiToken('lifecycle-media-token');
+                resetGeneratedMediaSessionForTesting();
+                setGeneratedMediaSession('lifecycle-session');
+                const bytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 4, 2]);
+                registerGeneratedImage({
+                    id: 'shutdown-image',
+                    path: 'shutdown.png',
+                    mimeType: 'image/png',
+                    bytes,
+                    sessionId: 'lifecycle-session',
+                });
+
+                const session = createMockApiSession();
+                const lc = createRunnerLifecycle({ session, logTag: 'test' });
+                await lc.cleanup();
+
+                const mediaDir = join(cacheBaseDir, 'generated-media');
+                expect((await readdir(mediaDir)).some((name) => name.endsWith('.bin'))).toBe(true);
+                resetGeneratedImageMemoryCacheForTesting();
+                expect((await resolveGeneratedImage('shutdown-image', 'lifecycle-session'))?.content).toEqual(bytes);
+            } finally {
+                clearGeneratedImages();
+                await flushGeneratedImageDiskWritesForTesting();
+                resetGeneratedMediaSessionForTesting();
+                configuration._setCliApiToken(prevToken);
+                if (prevCacheDir === undefined) delete process.env.HAPI_GENERATED_MEDIA_CACHE_DIR;
+                else process.env.HAPI_GENERATED_MEDIA_CACHE_DIR = prevCacheDir;
+                await rm(cacheBaseDir, { recursive: true, force: true });
+            }
         });
     });
 });

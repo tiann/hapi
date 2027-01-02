@@ -1,7 +1,9 @@
 import { logger } from '@/ui/logger'
 import { RPC_METHODS } from '@hapi/protocol/rpcMethods'
 import type { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager'
-import { run as runRipgrep, runFileSearch, type FileSearchOptions } from '@/modules/ripgrep/index'
+import type { FileSearchOptions } from '@/modules/ripgrep/index'
+import { GENERATED_MEDIA_CACHE_ERROR } from '../generatedImages'
+import { runRipgrepOutsideGeneratedMediaCache } from '../generatedMediaCacheExclusion'
 import { resolveRealPathWithinWorkingDirectory } from '../pathSecurity'
 import { getErrorMessage, rpcError } from '../rpcResponses'
 
@@ -45,9 +47,10 @@ export function registerRipgrepHandlers(rpcHandlerManager: RpcHandlerManager, wo
         }
 
         try {
-            const result = data.fileSearch
-                ? await runFileSearch(data.args, { ...data.fileSearch, cwd: safeCwd }, signal)
-                : await runRipgrep(data.args, { cwd: safeCwd })
+            const result = await runRipgrepOutsideGeneratedMediaCache(data.args, safeCwd, data.fileSearch, signal)
+            if (!result) {
+                return rpcError(GENERATED_MEDIA_CACHE_ERROR)
+            }
             return {
                 success: true,
                 exitCode: result.exitCode,

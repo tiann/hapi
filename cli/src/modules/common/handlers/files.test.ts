@@ -1,9 +1,18 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { chmod, mkdir, rm, stat, symlink, truncate, writeFile } from 'fs/promises'
+import { chmod, mkdir, readdir, rm, stat, symlink, truncate, writeFile } from 'fs/promises'
 import { join } from 'path'
 import { tmpdir } from 'os'
 import { RpcHandlerManager } from '../../../api/rpc/RpcHandlerManager'
 import { registerFileHandlers } from './files'
+import {
+    clearGeneratedImages,
+    flushGeneratedImageDiskWritesForTesting,
+    registerGeneratedImage,
+    resetGeneratedImageMemoryCacheForTesting,
+    resetGeneratedMediaSessionForTesting,
+    setGeneratedMediaSession
+} from '../generatedImages'
+import { configuration } from '@/configuration'
 
 async function createTempDir(prefix: string): Promise<string> {
     const path = join(tmpdir(), `${prefix}-${Date.now()}-${Math.random().toString(16).slice(2)}`)
@@ -13,16 +22,167 @@ async function createTempDir(prefix: string): Promise<string> {
 
 describe('file RPC handlers', () => {
     let rootDir: string
+    let cacheBaseDir: string
     let rpc: RpcHandlerManager
+    let originalToken: string
+    let originalApiUrl: string
+    let originalCacheDir: string | undefined
 
     beforeEach(async () => {
         rootDir = await createTempDir('hapi-file-handler')
+        cacheBaseDir = await createTempDir('hapi-file-handler-cache')
+        originalToken = configuration.cliApiToken
+        originalApiUrl = configuration.apiUrl
+        originalCacheDir = process.env.HAPI_GENERATED_MEDIA_CACHE_DIR
+        process.env.HAPI_GENERATED_MEDIA_CACHE_DIR = cacheBaseDir
+        configuration._setCliApiToken('namespace-a')
+        resetGeneratedMediaSessionForTesting()
+        setGeneratedMediaSession('session-test')
         rpc = new RpcHandlerManager({ scopePrefix: 'session-test' })
-        registerFileHandlers(rpc, rootDir)
+        registerFileHandlers(rpc, rootDir, 'session-test')
     })
 
     afterEach(async () => {
+        clearGeneratedImages()
+        await flushGeneratedImageDiskWritesForTesting()
+        resetGeneratedMediaSessionForTesting()
+        configuration._setCliApiToken(originalToken)
+        configuration._setApiUrl(originalApiUrl)
+        if (originalCacheDir === undefined) delete process.env.HAPI_GENERATED_MEDIA_CACHE_DIR
+        else process.env.HAPI_GENERATED_MEDIA_CACHE_DIR = originalCacheDir
         await rm(rootDir, { recursive: true, force: true })
+        await rm(cacheBaseDir, { recursive: true, force: true })
+    })
+
+    it('does not serve another session’s generated media', async () => {
+        registerGeneratedImage({ id: 'private-media', path: 'private.png', mimeType: 'image/png', bytes: Buffer.from('private') })
+        const other = new RpcHandlerManager({ scopePrefix: 'other-session' })
+        registerFileHandlers(other, rootDir, 'other-session')
+        const request = async (target: RpcHandlerManager, scope: string) => JSON.parse(await target.handleRequest({
+            method: `${scope}:readGeneratedImage`,
+            params: JSON.stringify({ id: 'private-media' })
+        }))
+        expect((await request(rpc, 'session-test')).success).toBe(true)
+        const response = await other.handleRequest({
+            method: 'other-session:readGeneratedImage',
+            params: JSON.stringify({ id: 'private-media' })
+        })
+        expect(JSON.parse(response).success).toBe(false)
+        await flushGeneratedImageDiskWritesForTesting()
+        resetGeneratedImageMemoryCacheForTesting()
+        expect((await request(rpc, 'session-test')).success).toBe(true)
+        expect((await request(other, 'other-session')).success).toBe(false)
+        configuration._setCliApiToken('namespace-b')
+        expect((await request(rpc, 'session-test')).success).toBe(false)
+        configuration._setCliApiToken('namespace-a')
+        expect((await request(rpc, 'session-test')).success).toBe(true)
+        configuration._setApiUrl('https://other-hub.example')
+        expect((await request(rpc, 'session-test')).success).toBe(false)
+        configuration._setApiUrl(originalApiUrl)
+        expect((await request(rpc, 'session-test')).success).toBe(true)
+    })
+
+    it('blocks generic readFile and writeFile access to the generated media cache from another session workspace', async () => {
+        const homeCacheDir = join(rootDir, '.hapi', 'cache')
+        process.env.HAPI_GENERATED_MEDIA_CACHE_DIR = homeCacheDir
+        registerGeneratedImage({
+            id: 'cross-session-secret',
+            path: 'secret.png',
+            mimeType: 'image/png',
+            bytes: Buffer.from('secret-media-bytes'),
+            sessionId: 'session-test'
+        })
+        await flushGeneratedImageDiskWritesForTesting()
+
+        const mediaDir = join(homeCacheDir, 'generated-media')
+        const binName = (await readdir(mediaDir)).find((name) => name.endsWith('.bin'))
+        expect(binName).toBeTruthy()
+        const relativeSnapshotPath = `.hapi/cache/generated-media/${binName}`
+        const symlinkPath = join(rootDir, 'linked-snapshot.bin')
+        await symlink(join(mediaDir, binName!), symlinkPath, 'file').catch(() => undefined)
+
+        const otherRpc = new RpcHandlerManager({ scopePrefix: 'other-session' })
+        registerFileHandlers(otherRpc, rootDir, 'other-session')
+
+        const readDirect = JSON.parse(await otherRpc.handleRequest({
+            method: 'other-session:readFile',
+            params: JSON.stringify({ path: relativeSnapshotPath })
+        })) as { success: boolean; reason?: string }
+        expect(readDirect.success).toBe(false)
+        expect(readDirect.reason).toBe('outside-workspace')
+
+        const readViaLink = JSON.parse(await otherRpc.handleRequest({
+            method: 'other-session:readFile',
+            params: JSON.stringify({ path: 'linked-snapshot.bin' })
+        })) as { success: boolean; reason?: string }
+        expect(readViaLink.success).toBe(false)
+        expect(readViaLink.reason).toBe('outside-workspace')
+
+        const writeNew = JSON.parse(await otherRpc.handleRequest({
+            method: 'other-session:writeFile',
+            params: JSON.stringify({ path: '.hapi/cache/generated-media/injected.bin', content: Buffer.from('x').toString('base64') })
+        })) as { success: boolean; reason?: string }
+        expect(writeNew.success).toBe(false)
+        expect(writeNew.reason).toBe('outside-workspace')
+
+        const writeViaLink = JSON.parse(await otherRpc.handleRequest({
+            method: 'other-session:writeFile',
+            params: JSON.stringify({ path: 'linked-snapshot.bin', content: Buffer.from('x').toString('base64') })
+        })) as { success: boolean; reason?: string }
+        expect(writeViaLink.success).toBe(false)
+        expect(writeViaLink.reason).toBe('outside-workspace')
+    })
+
+    it('blocks reading a custom cache dir created by another process config while keeping sibling files visible', async () => {
+        const prevHome = process.env.HAPI_HOME
+        const processACacheBase = join(rootDir, 'shared-custom-cache')
+        const processBHome = join(rootDir, 'process-b-hapi-home')
+        try {
+            // Process A writes a snapshot under a custom cache dir inside the shared workspace.
+            process.env.HAPI_GENERATED_MEDIA_CACHE_DIR = processACacheBase
+            registerGeneratedImage({
+                id: 'process-a-secret',
+                path: 'secret.png',
+                mimeType: 'image/png',
+                bytes: Buffer.from('process-a-secret-bytes'),
+                sessionId: 'session-test'
+            })
+            await flushGeneratedImageDiskWritesForTesting()
+            await writeFile(join(processACacheBase, 'sibling.txt'), 'visible-sibling')
+
+            const mediaDir = join(processACacheBase, 'generated-media')
+            const binName = (await readdir(mediaDir)).find((name) => name.endsWith('.bin'))
+            expect(binName).toBeTruthy()
+            await symlink(join(mediaDir, binName!), join(rootDir, 'alias-a.bin'), 'file').catch(() => undefined)
+
+            // Process B uses the default HAPI_HOME cache directory instead of Process A's override.
+            delete process.env.HAPI_GENERATED_MEDIA_CACHE_DIR
+            process.env.HAPI_HOME = processBHome
+
+            const readDirect = JSON.parse(await rpc.handleRequest({
+                method: 'session-test:readFile',
+                params: JSON.stringify({ path: `shared-custom-cache/generated-media/${binName}` })
+            })) as { success: boolean; reason?: string }
+            expect(readDirect.success).toBe(false)
+            expect(readDirect.reason).toBe('outside-workspace')
+
+            const readAlias = JSON.parse(await rpc.handleRequest({
+                method: 'session-test:readFile',
+                params: JSON.stringify({ path: 'alias-a.bin' })
+            })) as { success: boolean; reason?: string }
+            expect(readAlias.success).toBe(false)
+            expect(readAlias.reason).toBe('outside-workspace')
+
+            const readSibling = JSON.parse(await rpc.handleRequest({
+                method: 'session-test:readFile',
+                params: JSON.stringify({ path: 'shared-custom-cache/sibling.txt' })
+            })) as { success: boolean; content?: string }
+            expect(readSibling.success).toBe(true)
+            expect(readSibling.content).toBe(Buffer.from('visible-sibling').toString('base64'))
+        } finally {
+            if (prevHome === undefined) delete process.env.HAPI_HOME
+            else process.env.HAPI_HOME = prevHome
+        }
     })
 
     it('returns file metadata alongside content', async () => {
