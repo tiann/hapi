@@ -68,6 +68,8 @@ export const RawJSONLinesSchema = z.discriminatedUnion("type", [
   RawJSONLinesBaseSchema.extend({
     uuid: z.string(),
     type: z.literal("assistant"),
+    // Live text streams that this message completes.
+    liveStreamIds: z.array(z.string()).optional(),
     message: RawMessageSchema.optional(),
     requestId: z.string().optional(),
     // Set on Claude Code's synthetic API error messages (e.g. "Prompt is too long").

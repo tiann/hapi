@@ -601,7 +601,7 @@ internal fun ChatScreen(
                             onHide = { agentTerminalVisible = false },
                             modifier = Modifier.fillMaxSize(),
                         )
-                        state.blocks.isEmpty() && !state.hasMore -> EmptyChat()
+                        state.blocks.isEmpty() && state.liveBlocks.isEmpty() && !state.hasMore -> EmptyChat()
                         else -> ChatTranscript(
                             state = state, paging = historyPaging, jumpToken = jumpToken,
                             jumpingLatest = jumpingLatest,

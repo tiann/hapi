@@ -389,6 +389,31 @@ internal class Harness(
 @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
 class ChatViewModelTest {
     @Test
+    fun `a stored message takes over the row of its live text`() = runTest {
+        val transport = GatedTransport()
+        val h = Harness(this, transport)
+        h.api.tailResponses += MessagesResponse(listOf(agentMessage("m1", 1, 1_000, "before")), page("latest", false))
+        transport.frames.trySend("""{"type":"connection-changed","data":{"status":"connected","subscriptionId":"sub-1","resume":"ok"}}""")
+        h.viewModel.start()
+        h.viewModel.uiState.first { it.blocks.size == 1 }
+
+        val delta = """"type":"message-delta","sessionId":"$SESSION_ID","streamId":"stream","kind":"text""""
+        transport.frames.trySend("""{$delta,"offset":0,"text":"Hel"}""")
+        transport.frames.trySend("""{$delta,"offset":3,"text":"lo"}""")
+        val live = h.viewModel.uiState.first { (it.liveBlocks.singleOrNull() as? AgentTextBlock)?.text == "Hello" }
+        assertEquals(1, live.blocks.size)
+
+        val message = """{"id":"reply","seq":2,"createdAt":2000,"content":{"role":"agent","content":{"type":"output","data":{
+            "type":"assistant","uuid":"u1","liveStreamIds":["stream"],
+            "message":{"role":"assistant","content":[{"type":"text","text":"Hello."}]}}}}}""".replace("\n", "")
+        transport.frames.trySend("""{"type":"message-received","sessionId":"$SESSION_ID","message":$message}""")
+        val stored = h.viewModel.uiState.first { it.blocks.size == 2 }
+        assertEquals(emptyList(), stored.liveBlocks)
+        assertEquals(mapOf("reply:0" to "stream"), stored.liveRowIds)
+        h.viewModel.stop()
+    }
+
+    @Test
     fun `inspection cancels hidden history demand and keeps one session subscription`() = runTest {
         val transport = ScriptedTransport(listOf("ok"))
         val gate = CompletableDeferred<Unit>()

@@ -96,6 +96,8 @@ fun ChatBlockCard(
     basePath: String?,
     modifier: Modifier = Modifier,
     processSteps: Int? = null,
+    /** Identity of the row's saved state; it outlives the switch from live text to its message. */
+    rowKey: String = block.stableId,
 ) {
     when (block) {
         is UserTextBlock -> {
@@ -104,7 +106,7 @@ fun ChatBlockCard(
             else SessionReceiptBlockView(block.id, receipt, modifier)
         }
         is AgentTextBlock -> AgentTextBlockView(block, modifier)
-        is AgentReasoningBlock -> AgentReasoningBlockView(block, modifier)
+        is AgentReasoningBlock -> AgentReasoningBlockView(block, modifier, rowKey)
         is AgentEventBlock -> AgentEventBlockView(block, modifier)
         is CliOutputBlock -> CliOutputBlockView(block, modifier)
         is GeneratedImageBlock -> GeneratedImageBlockView(block, modifier)

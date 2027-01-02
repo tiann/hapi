@@ -60,9 +60,8 @@ import kotlinx.coroutines.withContext
 
 private const val HISTORY_KEY = "chat-history-control"
 
-private data class TranscriptItem(val block: VisibleChatBlock) {
-    val id: String get() = block.stableId
-}
+/** [id] is the block's own id, or that of the live text whose row it took over. */
+private data class TranscriptItem(val block: VisibleChatBlock, val id: String)
 
 /** Positive-order keys preserve the TOP reading anchor, including tall rows
  * whose bottom is still streaming. No prepend invokes scrollToItem. */
@@ -87,7 +86,9 @@ internal fun ChatTranscript(
 ) {
     val rowState = rememberSaveableStateHolder()
     val stateKeys = remember(state.sessionId) { mutableSetOf<String>() }
-    val rows = remember(state.blocks) { state.blocks.map(::TranscriptItem) }
+    val rows = remember(state.blocks, state.liveBlocks, state.liveRowIds) {
+        (state.blocks + state.liveBlocks).map { TranscriptItem(it, state.liveRowIds[it.stableId] ?: it.stableId) }
+    }
     val heights = remember(state.sessionId) { mutableMapOf<String, Int>() }
     val responseFooters = remember(state.blocks, messageAggregates) {
         buildResponseFooters(state.blocks, messageAggregates)
@@ -295,18 +296,23 @@ internal fun ChatTranscript(
                             horizontalAlignment =
                                 if (historyRole == "user") Alignment.End else Alignment.Start,
                         ) {
-                            ChatBlockCard(block = row.block, basePath = state.basePath, processSteps = state.processSteps[row.id])
+                            ChatBlockCard(
+                                block = row.block,
+                                basePath = state.basePath,
+                                processSteps = state.processSteps[row.block.stableId],
+                                rowKey = row.id,
+                            )
                             val shareable = remember(row.block) {
                                 ShareTurnSelection.canAnchorShareTurn(row.block)
                             }
                             // One copy / share / details / time row closes each
                             // agent response, under its last block (web card join).
-                            responseFooters[row.id]?.let { footer ->
+                            responseFooters[row.block.stableId]?.let { footer ->
                                 ResponseActions(
                                     footer,
                                     onShowDetails = onShowMessageInfo,
                                     // Resolved on tap: the turn may still be streaming.
-                                    onShare = { turnShareText(currentState.blocks, row.id)?.let(shareText) },
+                                    onShare = { turnShareText(currentState.blocks, row.block.stableId)?.let(shareText) },
                                     // The image share sits beside the text share; only for
                                     // blocks that can anchor a question-and-answer turn.
                                     onShareImage = if (shareable) ({ onShareTurn(row.block) }) else null,

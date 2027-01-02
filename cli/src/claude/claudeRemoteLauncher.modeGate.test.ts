@@ -1,3 +1,4 @@
+import { idleLiveText } from '@/test/idleLiveText'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { RPC_METHODS } from '@hapi/protocol/rpcMethods'
 import { MessageQueue2 } from '@/utils/MessageQueue2'
@@ -112,6 +113,7 @@ function createClientStub() {
         getMetadata: () => ({}),
         updateMetadata: (mutator: (metadata: any) => any) => { mutator({}) },
         emitMessagesConsumed: () => {},
+        liveText: idleLiveText(),
         sendClaudeSessionMessage: () => {},
         sendSessionEvent: () => {},
         notePendingHubPromptEcho: () => {},

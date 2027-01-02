@@ -1,13 +1,20 @@
 package app.hapi.protocol.wire
 
 import kotlinx.serialization.DeserializationStrategy
+import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 
+@Serializable
+enum class LiveTextKind {
+    @SerialName("text") Text,
+    @SerialName("reasoning") Reasoning,
+}
+
 /**
  * The SSE event union (`SyncEventSchema`, `shared/src/schemas.ts`;
- * `docs/api/client-contract/sse.md` — 13 types, discriminated on `type`).
+ * `docs/api/client-contract/sse.md` — 18 types, discriminated on `type`).
  * Decode with [SyncEvents.parse]; there is no polymorphic serializer because
  * frames arrive one JSON document per SSE `data:` line and unknown /
  * malformed frames must degrade to [Unknown] instead of throwing.
@@ -138,6 +145,25 @@ sealed interface SyncEvent {
         val localId: String? = null,
     ) : SyncEvent
 
+    /** Text the agent is still writing; carries no SSE `id` and is never stored. */
+    @Serializable
+    data class MessageDelta(
+        override val namespace: String? = null,
+        val sessionId: String,
+        val streamId: String,
+        val kind: LiveTextKind,
+        /** Where [text] starts, in UTF-16 code units. 0 replaces the whole stream. */
+        val offset: Int,
+        val text: String,
+    ) : SyncEvent
+
+    @Serializable
+    data class MessageDeltaEnd(
+        override val namespace: String? = null,
+        val sessionId: String,
+        val streamId: String,
+    ) : SyncEvent
+
     /** Staleness-watchdog food; carries no SSE `id`. */
     @Serializable
     data class Heartbeat(
@@ -212,6 +238,8 @@ object SyncEvents {
             "messages-indeterminate" -> SyncEvent.MessagesIndeterminate.serializer()
             "messages-requeued" -> SyncEvent.MessagesRequeued.serializer()
             "message-cancelled" -> SyncEvent.MessageCancelled.serializer()
+            "message-delta" -> SyncEvent.MessageDelta.serializer()
+            "message-delta-end" -> SyncEvent.MessageDeltaEnd.serializer()
             "heartbeat" -> SyncEvent.Heartbeat.serializer()
             "connection-changed" -> SyncEvent.ConnectionChanged.serializer()
             else -> return SyncEvent.Unknown(type = type, raw = obj)
