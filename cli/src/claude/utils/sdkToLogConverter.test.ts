@@ -1631,7 +1631,7 @@ describe('SDKToLogConverter', () => {
             expect(converter.convert(sdkMessage)).toBeNull()
         })
 
-        it('should convert allowed_warning to pipe-delimited text', () => {
+        it('should not turn allowed_warning into assistant text', () => {
             const sdkMessage = {
                 type: 'rate_limit_event',
                 rate_limit_info: {
@@ -1642,13 +1642,7 @@ describe('SDKToLogConverter', () => {
                 }
             } as unknown as SDKMessage
 
-            const logMessage = converter.convert(sdkMessage)
-
-            expect(logMessage).not.toBeNull()
-            expect(logMessage!.type).toBe('assistant')
-            expect((logMessage as any).message.content[0].text).toBe(
-                'Claude AI usage limit warning|1775559600|85|five_hour'
-            )
+            expect(converter.convert(sdkMessage)).toBeNull()
         })
 
         it('should convert rejected to pipe-delimited text', () => {
@@ -1695,12 +1689,11 @@ describe('SDKToLogConverter', () => {
                 message: { role: 'user', content: 'hi' }
             } as SDKUserMessage)
 
-            const warning = converter.convert({
+            const reached = converter.convert({
                 type: 'rate_limit_event',
                 rate_limit_info: {
-                    status: 'allowed_warning',
+                    status: 'rejected',
                     resetsAt: 1775559600,
-                    utilization: 0.8,
                     rateLimitType: 'five_hour'
                 }
             } as unknown as SDKMessage)
@@ -1710,8 +1703,8 @@ describe('SDKToLogConverter', () => {
                 message: { role: 'assistant', content: [{ type: 'text', text: 'hello' }] }
             } as SDKAssistantMessage)
 
-            expect(warning!.parentUuid).toBe(user!.uuid)
-            expect(assistant!.parentUuid).toBe(warning!.uuid)
+            expect(reached!.parentUuid).toBe(user!.uuid)
+            expect(assistant!.parentUuid).toBe(reached!.uuid)
         })
     })
 

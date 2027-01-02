@@ -236,7 +236,7 @@ export const eventCases: FixtureCase[] = [
     },
     {
         name: 'event-limit-warning-from-text',
-        description: 'limit-warning has no dedicated wire event: the CLI writes an assistant text in the pipe format "Claude AI usage limit warning|<unixSeconds>|<percentInt>|<limitType>", which the reducer parses into an agent-event {type: limit-warning, utilization (0-1), endsAt, limitType} instead of a text block.',
+        description: 'limit-warning arrives as a typed event (last message here) or, from older CLIs and the ACP path, as an assistant text in the pipe format "Claude AI usage limit warning|<unixSeconds>|<percentInt>|<limitType>", which the reducer parses into an agent-event {type: limit-warning, utilization (0-1), endsAt, limitType} instead of a text block.',
         messages: [
             wireMessage({
                 id: 'msg-user-341',
@@ -267,6 +267,18 @@ export const eventCases: FixtureCase[] = [
                                 ]
                             }
                         }
+                    }
+                }
+            }),
+            wireMessage({
+                id: 'msg-event-343',
+                seq: 3,
+                createdAt: T0 + 2_200,
+                content: {
+                    role: 'agent',
+                    content: {
+                        type: 'event',
+                        data: { type: 'limit-warning', utilization: 0.91, endsAt: 1755010800, limitType: 'weekly' }
                     }
                 }
             })

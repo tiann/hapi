@@ -382,7 +382,7 @@ describe('FcmNotificationChannel', () => {
         expect(sent[0].data.notifySummary).toBeUndefined()
     })
 
-    it('sendReady skips tool-call messages and uses the last assistant TEXT message', async () => {
+    it('sendReady skips tool calls and usage-limit warnings and uses the last assistant TEXT message', async () => {
         const sent: FcmSendPayload[] = []
         // Real getMessages returns ASC (oldest first, newest last). The newest
         // here is a tool-call-result; the channel must walk back past two
@@ -404,6 +404,12 @@ describe('FcmNotificationChannel', () => {
                 content: {
                     role: 'agent',
                     content: { type: 'codex', data: { type: 'tool-call-result', output: {} } }
+                }
+            },
+            {
+                content: {
+                    role: 'agent',
+                    content: { type: 'codex', data: { type: 'message', message: 'Claude AI usage limit warning|1799168400|84|seven_day' } }
                 }
             }
         ])

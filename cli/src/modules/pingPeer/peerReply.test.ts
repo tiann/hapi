@@ -14,6 +14,8 @@ type Poll = {
     later?: string
     batched?: boolean
     ready?: boolean
+    /** An agent row that lands after everything else, `ready` included. */
+    trailing?: string
     active?: boolean
 }
 
@@ -42,6 +44,7 @@ function hub(options: { polls?: Poll[]; scheduled?: string; canceled?: boolean; 
                 if (c.batched) after.unshift({ id: 'u1', localId: 'task-1b', batched: true, content: text('user', 'and this') })
                 if (c.later) after.push({ id: 'u2', localId: 'task-2', invoked: true, content: text('user', 'next task') }, { id: 'r2', content: text('agent', c.later) })
                 if (c.ready) after.push({ id: 'e', content: { role: 'agent', content: { type: 'event', data: { type: 'ready' } } } })
+                if (c.trailing) after.push({ id: 'w', content: { role: 'agent', content: { type: 'output', data: { type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text: c.trailing }] } } } } })
                 if (options.scheduled) after.push({ id: 's', scheduledAt: 1, content: text('user', options.scheduled) })
                 const task = { id: 't', localId: 'task-1', invoked: c.invoked, content: text('user', 'task') }
                 const rows: any[] = [
@@ -116,6 +119,11 @@ describe('forwardPeerReply', () => {
     it('forwards the end of the turn a steered task joined, not output from before it', async () => {
         const steered = { ...done('answer with the steer'), earlier: 'progress on the earlier task' }
         expect(await forwarded([steered, steered])).toEqual(['Reply from peer [Peer](/sessions/peer-1):\n\nanswer with the steer'])
+    })
+
+    it('forwards the answer, not a usage-limit warning that lands after it', async () => {
+        const warned = { ...done('the answer'), trailing: 'Claude AI usage limit warning|1799168400|84|seven_day' }
+        expect(await forwarded([warned, warned])).toEqual(['Reply from peer [Peer](/sessions/peer-1):\n\nthe answer'])
     })
 
     it('treats prompts consumed with the task as one turn', async () => {
