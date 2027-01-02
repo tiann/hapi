@@ -23,6 +23,7 @@ import {
     isMarkdownFile,
     persistMarkdownPreviewMode,
     resolveImageMimeType,
+    resolveVideoMimeType,
     type MarkdownPreviewMode,
 } from '@/lib/file-markdown-preview'
 import { downloadBase64File } from '@/lib/file-download'
@@ -30,6 +31,10 @@ import { useCodeWrap } from '@/hooks/useCodeWrap'
 import { useSession } from '@/hooks/queries/useSession'
 
 const MAX_COPYABLE_FILE_BYTES = 1_000_000
+const MAX_VIDEO_PREVIEW_BYTES = 10 * 1024 * 1024
+const MAX_VIDEO_PREVIEW_MIB = Math.round(MAX_VIDEO_PREVIEW_BYTES / (1024 * 1024))
+// 35 MiB raw is ~46.67 MiB base64, leaving ~1.33 MiB framing headroom under the 48 MiB socket cap.
+const MAX_VIDEO_DOWNLOAD_BYTES = 35 * 1024 * 1024
 const FILE_SCROLL_KEY_PREFIX = 'hapi-file-scroll-'
 
 function getFileScrollStorageKey(sessionId: string, filePath: string, staged: boolean | undefined): string {
@@ -234,6 +239,7 @@ export default function FilePage() {
     const filePath = useMemo(() => decodePath(encodedPath), [encodedPath])
     const fileName = filePath.split('/').pop() || filePath || t('file.page.fallbackName')
     const imageMimeType = useMemo(() => resolveImageMimeType(filePath), [filePath])
+    const videoMimeType = useMemo(() => resolveVideoMimeType(filePath), [filePath])
     const markdownFile = useMemo(() => isMarkdownFile(filePath), [filePath])
     const htmlFile = useMemo(() => isHtmlFile(filePath), [filePath])
     const previewableFile = markdownFile || htmlFile
@@ -250,12 +256,16 @@ export default function FilePage() {
     })
 
     const fileQuery = useQuery({
-        queryKey: queryKeys.sessionFile(sessionId, filePath),
+        queryKey: videoMimeType
+            ? [...queryKeys.sessionFile(sessionId, filePath), 'video-preview', MAX_VIDEO_PREVIEW_BYTES]
+            : queryKeys.sessionFile(sessionId, filePath),
         queryFn: async () => {
             if (!api || !sessionId || !filePath) {
                 throw new Error('Missing session or path')
             }
-            return await api.readSessionFile(sessionId, filePath)
+            return videoMimeType
+                ? await api.readSessionFile(sessionId, filePath, MAX_VIDEO_PREVIEW_BYTES)
+                : await api.readSessionFile(sessionId, filePath)
         },
         enabled: Boolean(api && sessionId && filePath)
     })
@@ -276,12 +286,23 @@ export default function FilePage() {
     const imagePreviewUrl = fileContentResult?.success && fileContentResult.content && imageMimeType
         ? `data:${imageMimeType};base64,${fileContentResult.content}`
         : null
+    const videoPreviewUrl = fileContentResult?.success && fileContentResult.content && videoMimeType
+        ? `data:${videoMimeType};base64,${fileContentResult.content}`
+        : null
+    const [videoPlaybackError, setVideoPlaybackError] = useState(false)
+    const [videoDownloading, setVideoDownloading] = useState(false)
+    const [videoDownloadError, setVideoDownloadError] = useState<string | null>(null)
 
-    const language = useMemo(() => imageMimeType ? undefined : resolveLanguage(filePath), [filePath, imageMimeType])
+    useEffect(() => {
+        setVideoPlaybackError(false)
+        setVideoDownloadError(null)
+    }, [videoPreviewUrl, filePath])
+
+    const language = useMemo(() => imageMimeType || videoMimeType ? undefined : resolveLanguage(filePath), [filePath, imageMimeType, videoMimeType])
     const [markdownMode, setMarkdownMode] = useState<MarkdownPreviewMode>(getInitialMarkdownPreviewMode)
     const showMarkdownSource = !previewableFile || markdownMode === 'source'
     const highlighted = useShikiHighlighter(
-        imageMimeType || (previewableFile && !showMarkdownSource) ? '' : decodedContent,
+        imageMimeType || videoMimeType || (previewableFile && !showMarkdownSource) ? '' : decodedContent,
         language
     )
     const contentSizeBytes = useMemo(
@@ -377,7 +398,7 @@ export default function FilePage() {
     }
 
     useEffect(() => {
-        if (imageMimeType) {
+        if (imageMimeType || videoMimeType) {
             setDisplayMode('file')
             return
         }
@@ -388,7 +409,7 @@ export default function FilePage() {
         if (diffFailed) {
             setDisplayMode('file')
         }
-    }, [diffSuccess, diffFailed, diffContent, imageMimeType])
+    }, [diffSuccess, diffFailed, diffContent, imageMimeType, videoMimeType])
 
     const loading = diffQuery.isLoading || fileQuery.isLoading
     const fileError = fileContentResult && !fileContentResult.success
@@ -396,7 +417,31 @@ export default function FilePage() {
         : null
     const missingPath = !filePath
     const diffErrorMessage = diffError ? formatDiffError(diffError, t) : null
-    const fileErrorMessage = fileError ? formatReadFileError(fileError, t) : null
+    const isVideoTooLarge = Boolean(videoMimeType && fileContentResult && !fileContentResult.success && fileContentResult.reason === 'too-large')
+    const canDownloadLargeVideo = isVideoTooLarge
+        && (fileContentResult?.size === undefined || fileContentResult.size <= MAX_VIDEO_DOWNLOAD_BYTES)
+    const fileErrorMessage = fileError
+        ? (isVideoTooLarge
+            ? t('file.page.videoTooLarge', { limit: MAX_VIDEO_PREVIEW_MIB })
+            : formatReadFileError(fileError, t))
+        : null
+    const handleDownloadLargeVideo = useCallback(async () => {
+        if (!api || !sessionId || !filePath || !videoMimeType || videoDownloading) return
+        setVideoDownloading(true)
+        setVideoDownloadError(null)
+        try {
+            const result = await api.readSessionFile(sessionId, filePath, MAX_VIDEO_DOWNLOAD_BYTES)
+            if (result.success && result.content) {
+                downloadBase64File(fileName, result.content, videoMimeType)
+                return
+            }
+            setVideoDownloadError(formatReadFileError(result.error ?? 'Failed to read file', t))
+        } catch (error) {
+            setVideoDownloadError(formatReadFileError(error instanceof Error ? error.message : 'Failed to read file', t))
+        } finally {
+            setVideoDownloading(false)
+        }
+    }, [api, fileName, filePath, sessionId, t, videoDownloading, videoMimeType])
     const fileMetadata = formatFileMetadata(fileContentResult?.size, fileContentResult?.modified, locale)
 
     return (
@@ -432,7 +477,7 @@ export default function FilePage() {
                     {canDownload ? (
                         <button
                             type="button"
-                            onClick={() => downloadBase64File(fileName, fileContentResult!.content!, imageMimeType)}
+                            onClick={() => downloadBase64File(fileName, fileContentResult!.content!, imageMimeType ?? videoMimeType)}
                             className="shrink-0 rounded p-1 text-[var(--app-hint)] hover:bg-[var(--app-subtle-bg)] hover:text-[var(--app-fg)] transition-colors"
                             title={t('file.page.download')}
                         >
@@ -500,24 +545,79 @@ export default function FilePage() {
                         <div className="text-sm text-[var(--app-hint)]">{t('file.page.missingPath')}</div>
                     ) : loading ? (
                         <FileContentSkeleton label={t('loading.file')} />
-                    ) : fileErrorMessage ? (
-                        <ExpandableErrorMessage
-                            message={fileErrorMessage}
-                            expandLabel={t('file.page.expandError')}
-                            collapseLabel={t('file.page.collapseError')}
-                            className="text-sm text-[var(--app-hint)]"
-                        />
                     ) : displayMode === 'diff' && diffContent ? (
                         <DiffDisplay diffContent={diffContent} />
                     ) : displayMode === 'diff' && diffError ? null
                     : displayMode === 'file' ? (
-                        imagePreviewUrl ? (
+                        fileErrorMessage ? (
+                            isVideoTooLarge ? (
+                                <div
+                                    data-testid="video-too-large"
+                                    className="flex flex-col items-start gap-2 rounded-md border border-[var(--app-border)] bg-[var(--app-subtle-bg)] p-4 text-sm text-[var(--app-hint)]"
+                                >
+                                    <span>{fileErrorMessage}</span>
+                                    {canDownloadLargeVideo ? (
+                                        <button
+                                            type="button"
+                                            disabled={videoDownloading}
+                                            onClick={() => void handleDownloadLargeVideo()}
+                                            className="inline-flex items-center gap-1.5 rounded-md bg-[var(--app-button)] px-3 py-1.5 text-xs font-semibold text-[var(--app-button-text)] disabled:opacity-60"
+                                        >
+                                            <DownloadIcon className="h-3.5 w-3.5" />
+                                            <span>{t('file.page.download')}</span>
+                                        </button>
+                                    ) : null}
+                                    {videoDownloadError ? (
+                                        <span className="text-xs text-red-500">{videoDownloadError}</span>
+                                    ) : null}
+                                </div>
+                            ) : (
+                                <ExpandableErrorMessage
+                                    message={fileErrorMessage}
+                                    expandLabel={t('file.page.expandError')}
+                                    collapseLabel={t('file.page.collapseError')}
+                                    className="text-sm text-[var(--app-hint)]"
+                                />
+                            )
+                        ) : imagePreviewUrl ? (
                             <ImagePreview
                                 src={imagePreviewUrl}
                                 fileName={fileName}
                                 label={t('file.page.imagePreviewAlt', { name: fileName })}
                                 fileSize={fileContentResult?.size}
                             />
+                        ) : videoPreviewUrl ? (
+                            videoPlaybackError ? (
+                                <div
+                                    data-testid="video-preview-error"
+                                    className="flex flex-col items-start gap-2 rounded-md border border-[var(--app-border)] bg-[var(--app-subtle-bg)] p-4 text-sm text-[var(--app-hint)]"
+                                >
+                                    <span>{t('file.page.videoUnsupported')}</span>
+                                    {canDownload ? (
+                                        <button
+                                            type="button"
+                                            onClick={() => downloadBase64File(fileName, fileContentResult!.content!, videoMimeType)}
+                                            className="inline-flex items-center gap-1.5 rounded-md bg-[var(--app-button)] px-3 py-1.5 text-xs font-semibold text-[var(--app-button-text)]"
+                                        >
+                                            <DownloadIcon className="h-3.5 w-3.5" />
+                                            <span>{t('file.page.download')}</span>
+                                        </button>
+                                    ) : null}
+                                </div>
+                            ) : (
+                                <div className="overflow-hidden rounded-md border border-[var(--app-border)] bg-black">
+                                    <video
+                                        data-testid="video-preview"
+                                        src={videoPreviewUrl}
+                                        controls
+                                        playsInline
+                                        preload="metadata"
+                                        aria-label={fileName}
+                                        onError={() => setVideoPlaybackError(true)}
+                                        className="max-h-[75vh] w-full"
+                                    />
+                                </div>
+                            )
                         ) : binaryFile ? (
                             <div className="text-sm text-[var(--app-hint)]">
                                 {t('file.page.binary')}

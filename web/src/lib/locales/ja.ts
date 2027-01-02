@@ -813,6 +813,8 @@ export default {
   'file.page.htmlOpenInNewWindow': '新しいウィンドウで開く',
   'file.page.missingPath': 'ファイルパスが指定されていません。',
   'file.page.binary': 'バイナリファイルのようです。表示できません。',
+  'file.page.videoTooLarge': '動画が大きすぎるためインラインプレビューできません（上限 {limit} MiB）。',
+  'file.page.videoUnsupported': 'このブラウザではこの動画形式を再生できません。',
   'file.page.imagePreviewAlt': '{name} の画像プレビュー',
   'file.page.empty': 'ファイルは空です。',
   'file.page.noChanges': '表示する変更はありません。',

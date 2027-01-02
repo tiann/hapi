@@ -93,7 +93,7 @@ export function registerFileHandlers(rpcHandlerManager: RpcHandlerManager, worki
         try {
             const resolvedPath = await resolveReadablePath(resolve(workingDirectory, data.path), workingDirectory)
             const maxBytes = typeof data.maxBytes === 'number' && Number.isFinite(data.maxBytes) && data.maxBytes > 0
-                ? Math.min(Math.floor(data.maxBytes), 10 * 1024 * 1024)
+                ? Math.min(Math.floor(data.maxBytes), 35 * 1024 * 1024)
                 : undefined
             const stats = maxBytes === undefined ? await stat(resolvedPath) : undefined
             const buffer = maxBytes === undefined

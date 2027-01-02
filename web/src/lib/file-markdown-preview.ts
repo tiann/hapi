@@ -18,12 +18,28 @@ const IMAGE_MIME_BY_EXTENSION: Record<string, string> = {
     webp: 'image/webp'
 }
 
+const VIDEO_MIME_BY_EXTENSION: Record<string, string> = {
+    m4v: 'video/mp4',
+    mov: 'video/quicktime',
+    mp4: 'video/mp4',
+    ogv: 'video/ogg',
+    webm: 'video/webm'
+}
+
 export function resolveImageMimeType(path: string): string | null {
     const parts = path.split('.')
     if (parts.length <= 1) return null
     const ext = parts[parts.length - 1]?.toLowerCase()
     if (!ext) return null
     return IMAGE_MIME_BY_EXTENSION[ext] ?? null
+}
+
+export function resolveVideoMimeType(path: string): string | null {
+    const parts = path.split('.')
+    if (parts.length <= 1) return null
+    const ext = parts[parts.length - 1]?.toLowerCase()
+    if (!ext) return null
+    return VIDEO_MIME_BY_EXTENSION[ext] ?? null
 }
 
 function isBrowser(): boolean {
