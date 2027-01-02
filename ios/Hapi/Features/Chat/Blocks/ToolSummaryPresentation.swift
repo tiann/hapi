@@ -14,10 +14,11 @@ extension HapiTypography {
 
 /// Conversation-only labels. Keep the inspector's original tool/input presentation
 /// intact: a useful activity summary is not a replacement for the recorded call.
-func toolSummaryPresentation(_ tool: ChatToolCall, basePath: String?) -> ToolCardPresentation {
+func toolSummaryPresentation(_ tool: ChatToolCall, basePath: String?, width: TerminalWidth = .phone) -> ToolCardPresentation {
     var canonical = tool
     canonical.name = toolPresentationName(tool.name)
-    var presentation = toolCardPresentation(canonical, basePath: basePath)
+    var presentation = toolCardPresentation(tool, basePath: basePath, width: width)
+    if presentation.line != nil { return presentation }
     let input = tool.input
 
     func file(_ action: String, keys: [String], icon: String? = nil) -> ToolCardPresentation {
@@ -38,12 +39,6 @@ func toolSummaryPresentation(_ tool: ChatToolCall, basePath: String?) -> ToolCar
         return file(String(localized: "Write file"), keys: ["file_path", "path"])
     case "LS":
         return file(String(localized: "List files"), keys: ["path"])
-    case "CodexBash":
-        if let parsed = input?[chatKey: "parsed_cmd"]?.chatArray, parsed.count == 1,
-           parsed[0][chatKey: "type"]?.chatString == "read",
-           let path = parsed[0][chatKey: "name"]?.chatString {
-            return ToolCardPresentation(icon: "eye", title: "\(String(localized: "Read file")) · \(summaryBasename(path))", subtitle: nil)
-        }
     case "view_image":
         return file(String(localized: "View image"), keys: ["path", "file_path", "image_path"], icon: "photo")
     case "mcp__hapi__display_image", "hapi__display_image", "hapi_display_image":

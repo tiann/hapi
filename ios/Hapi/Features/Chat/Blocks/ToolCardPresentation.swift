@@ -12,6 +12,9 @@ struct ToolCardPresentation: Equatable {
     var icon: String
     var title: String
     var subtitle: String?
+    var directory: String?
+    var line: TerminalLine?
+    var commandTitle = false
 }
 
 private enum ToolIcon {
@@ -60,103 +63,54 @@ private func chatBasename(_ path: String) -> String {
 
 // MARK: - Terminal parsing (web `formatTerminalCommandTitle`)
 
-private let commandsWithSubcommand: Set<String> = [
-    "git", "bun", "npm", "pnpm", "yarn", "docker", "systemctl", "cargo", "go",
-]
-
-private func isAssignment(_ part: String?) -> Bool {
-    guard let part, let first = part.first,
-          first == "_" || first.isLetter else { return false }
-    var seenEquals = false
-    for (index, character) in part.enumerated() {
-        if character == "=" {
-            seenEquals = index > 0
-            break
-        }
-        let valid = character == "_" || character.isLetter || (index > 0 && character.isNumber)
-        if !valid { return false }
-    }
-    return seenEquals
+private func field(_ input: JSONValue?, _ keys: String...) -> String? {
+    keys.compactMap { input?[chatKey: $0]?.chatString }.first { !$0.isEmpty }
 }
 
-private func hasAmbiguousShellSyntax(_ command: String) -> Bool {
-    command.contains(where: { ";&|<>$`(){}\n\r".contains($0) })
-}
-
-/// The leading executable(+subcommand) of a simple command; nil when the
-/// command carries shell syntax that makes the guess ambiguous.
-func formatTerminalCommandTitle(_ command: String?) -> String? {
-    guard let command, !command.isEmpty, !hasAmbiguousShellSyntax(command) else { return nil }
-
-    let parts = command
-        .trimmingCharacters(in: .whitespacesAndNewlines)
-        .split(whereSeparator: { $0.isWhitespace })
-        .map(String.init)
-    var index = 0
-    func part(_ offset: Int) -> String? {
-        let position = index + offset
-        return position >= 0 && position < parts.count ? parts[position] : nil
-    }
-
-    while isAssignment(part(0)) { index += 1 }
-    if part(0) == "env" {
-        index += 1
-        while part(0) == "-i" || part(0) == "--ignore-environment" || isAssignment(part(0)) {
-            index += 1
-        }
-    }
-    if part(0) == "sudo" {
-        index += 1
-        while ["-n", "--non-interactive", "-E", "--preserve-env"].contains(part(0) ?? "") {
-            index += 1
-        }
-    }
-    if part(0)?.hasPrefix("-") == true { return nil }
-
-    guard let head = part(0) else { return nil }
-    let executable = chatBasename(head)
-    guard !executable.isEmpty else { return nil }
-
-    guard let subcommand = part(1), !subcommand.hasPrefix("-"),
-          commandsWithSubcommand.contains(executable) else {
-        return executable
-    }
-    if ["bun", "npm", "pnpm", "yarn"].contains(executable), subcommand == "run" {
-        if let script = part(2), !script.hasPrefix("-") {
-            return "\(executable) run \(script)"
-        }
-        return "\(executable) run"
-    }
-    if executable == "docker", subcommand == "compose" {
-        if let action = part(2), !action.hasPrefix("-") {
-            return "docker compose \(action)"
-        }
-        return "docker compose"
-    }
-    return "\(executable) \(subcommand)"
-}
-
-/// The command string, joining Codex-style `command: string[]` arrays.
 func chatTerminalCommand(_ input: JSONValue?) -> String? {
-    if let command = chatInputString(input, ["command", "cmd"]) {
-        return command
-    }
+    if let command = field(input, "command", "cmd") { return command }
     guard let array = input?[chatKey: "command"]?.chatArray else { return nil }
-    let parts = array.compactMap { $0.chatString }.filter { !$0.isEmpty }
+    let parts = array.compactMap { $0.chatString }.map(quoteArgument)
     return parts.isEmpty ? nil : parts.joined(separator: " ")
 }
 
-private func terminalTitle(_ input: JSONValue?, description: String?) -> String {
-    let command = chatTerminalCommand(input)
-    if let description, description != command {
-        return description
-    }
-    return formatTerminalCommandTitle(command) ?? description ?? String(localized: "Terminal")
+func codexAction(_ input: JSONValue?) -> JSONValue? {
+    let actions = input?[chatKey: "command_actions"]?.chatArray ?? input?[chatKey: "commandActions"]?.chatArray
+    guard actions?.count == 1, let action = actions?.first,
+          field(action, "command") != nil || field(input, "command") != nil else { return nil }
+    if field(action, "type") == "read", field(action, "name") == nil || field(action, "path") == nil { return nil }
+    return action
 }
 
-private func terminalSubtitle(_ input: JSONValue?, description: String?) -> String? {
-    let command = chatTerminalCommand(input)
-    return command == terminalTitle(input, description: description) ? nil : command
+private func terminalPresentation(_ tool: ChatToolCall, basePath: String?, width: TerminalWidth) -> ToolCardPresentation {
+    let input = tool.input
+    let raw = chatTerminalCommand(input) ?? ""
+    let action = tool.name == "CodexBash" ? codexAction(input) : nil
+    let type = field(action, "type")
+    let read = type == "read" ? field(action, "name") : nil
+    let title = [field(input, "description"), tool.description]
+        .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
+        .first { !$0.isEmpty && $0.lowercased() != tool.name.lowercased() && $0 != raw.trimmingCharacters(in: .whitespacesAndNewlines) } ?? read
+    let script = type == "unknown" ? field(action, "command") : nil
+    var command = unwrapShell(script ?? raw)
+    var directory = field(input, "workdir", "working_directory", "cwd")
+    let cd = #/cd[ \t]+(?:'([^']+)'|"([^"$`\\]+)"|([\w./~][\w./~-]*))[ \t]*(?:&&|;|\n)\s*(?=\S)/#
+    if let match = command.prefixMatch(of: cd), let target = match.1 ?? match.2 ?? match.3 {
+        if let root = directory, root != basePath, !target.hasPrefix("/"), !target.hasPrefix("~") {
+            directory = "\(root)/\(target)"
+        } else {
+            directory = String(target)
+        }
+        command = String(command[match.range.upperBound...])
+    }
+    let line = terminalLine(command, limit: title == nil ? width.title : width.subtitle)
+    return ToolCardPresentation(
+        icon: read == nil ? ToolIcon.terminal : ToolIcon.read,
+        title: title ?? (line.text.isEmpty ? String(localized: "Terminal") : line.text),
+        subtitle: title != nil && !line.text.isEmpty && line.text != title ? line.text : nil,
+        directory: directory == basePath ? nil : directory, line: line,
+        commandTitle: title == nil && !line.text.isEmpty
+    )
 }
 
 // MARK: - Questions
@@ -208,7 +162,7 @@ private func mcpTitle(_ toolName: String) -> String {
 
 // MARK: - Entry point
 
-func toolCardPresentation(_ tool: ChatToolCall, basePath: String?) -> ToolCardPresentation {
+func toolCardPresentation(_ tool: ChatToolCall, basePath: String?, width: TerminalWidth = .wide) -> ToolCardPresentation {
     let input = tool.input
     let name = toolPresentationName(tool.name)
     let description = tool.description
@@ -230,23 +184,7 @@ func toolCardPresentation(_ tool: ChatToolCall, basePath: String?) -> ToolCardPr
 
     switch name {
     case "Bash", "CodexBash", "shell_command", "run_shell_command":
-        // A CodexBash single parsed read renders as the file it reads.
-        if name == "CodexBash",
-           let parsed = input?[chatKey: "parsed_cmd"]?.chatArray,
-           parsed.count == 1,
-           parsed[0][chatKey: "type"]?.chatString == "read",
-           let file = parsed[0][chatKey: "name"]?.chatString {
-            return ToolCardPresentation(
-                icon: ToolIcon.read,
-                title: chatDisplayPath(file, basePath: basePath),
-                subtitle: terminalSubtitle(input, description: description)
-            )
-        }
-        return ToolCardPresentation(
-            icon: ToolIcon.terminal,
-            title: terminalTitle(input, description: description),
-            subtitle: terminalSubtitle(input, description: description)
-        )
+        return terminalPresentation(tool, basePath: basePath, width: width)
 
     case "Read":
         return ToolCardPresentation(
@@ -511,22 +449,23 @@ func toolCardPresentation(_ tool: ChatToolCall, basePath: String?) -> ToolCardPr
         break
     }
 
+    if chatTerminalCommand(input) != nil {
+        return terminalPresentation(tool, basePath: basePath, width: width)
+    }
+
     // Generic fallback (web `getToolPresentation` tail): promote a semantic
     // label when an ACP agent's title is the verbatim argument.
     let filePath = chatInputString(input, ["file_path", "path", "filePath", "file"])
-    let command = chatInputString(input, ["command", "cmd"])
     let pattern = chatInputString(input, ["pattern"])
     let url = chatInputString(input, ["url"])
     let query = chatInputString(input, ["query"])
     let nameInput = chatInputString(input, ["name"])
-    let subtitle = filePath ?? command ?? pattern ?? url ?? query ?? nameInput
+    let subtitle = filePath ?? pattern ?? url ?? query ?? nameInput
 
     var title = description ?? name
     if let subtitle, subtitle == title {
         if filePath != nil {
             title = String(localized: "Read file")
-        } else if command != nil {
-            title = String(localized: "Run shell")
         } else if pattern != nil {
             title = String(localized: "Search")
         } else if url != nil {

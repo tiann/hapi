@@ -18,7 +18,7 @@ struct ToolGroupBrowser: View {
         ScrollViewReader { proxy in
             List {
                 ForEach(group.tools, id: \.id) { block in
-                    ToolSummaryRow(presentation: toolSummaryPresentation(block.tool, basePath: basePath),
+                    ToolSummaryRow(presentation: toolSummaryPresentation(block.tool, basePath: basePath, width: .row),
                                    state: block.tool.state) {
                         selectTool(block.id)
                     }

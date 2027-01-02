@@ -96,7 +96,7 @@ final class ToolContentPresentationTests: XCTestCase {
         }
         XCTAssertEqual(text, "let x = 1\n")
         XCTAssertEqual(language, "swift")
-        let parsed = try json(#"{"parsed_cmd":[{"type":"read","name":"main.kt"}]}"#)
+        let parsed = try json(#"{"command":"cat main.kt","command_actions":[{"type":"read","name":"main.kt","path":"main.kt"}]}"#)
         XCTAssertEqual(toolResultStyle(tool("CodexBash", input: parsed)), .code("kotlin"))
         XCTAssertEqual(toolResultStyle(tool("WebFetch")), .markdown)
         XCTAssertEqual(toolResultStyle(tool("WebFetch", state: .error)), .terminal)

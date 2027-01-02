@@ -1,0 +1,271 @@
+import Foundation
+
+// Display only. Never reconstruct inspection or approval inputs from a summary.
+enum TerminalWidth: String, CaseIterable {
+    case wide, phone, row
+
+    var title: Int { switch self { case .wide: 144; case .phone: 72; case .row: 46 } }
+    var subtitle: Int { switch self { case .wide: 72; case .phone: 34; case .row: 28 } }
+}
+
+struct TerminalLine: Equatable {
+    let head: String
+    let tail: String
+    var text: String { head + tail }
+}
+
+func quoteArgument(_ arg: String) -> String {
+    if arg.wholeMatch(of: #/[a-zA-Z0-9_./:=@%+,~-]+/#) != nil { return arg }
+    return "'" + arg.replacingOccurrences(of: "'", with: "'\\''") + "'"
+}
+
+private extension String {
+    var trimmed: String { trimmingCharacters(in: .whitespacesAndNewlines) }
+    var flat: String { trimmed.replacing(#/\s+/#, with: " ") }
+}
+
+func unwrapShell(_ raw: String) -> String {
+    let command = raw.trimmed
+    guard let shell = command.prefixMatch(of: #/(?:/[\w./-]+/)?(?:bash|sh|zsh)\s+-l?c\s+/#) else { return command }
+    var rest = command[shell.range.upperBound...]
+    var script = ""
+    let part = #/'([^']*)'|"((?:[^"\\]|\\[\s\S])*)"|\\([\s\S])|([^\s'"\\]+)/#
+    while !rest.isEmpty {
+        guard let match = rest.prefixMatch(of: part) else { return command }
+        if let double = match.2 {
+            script += double.replacing(#/\\([$`"\\])/#) { String($0.1) }
+        } else if let piece = match.1 ?? match.3 ?? match.4 {
+            script += piece
+        }
+        rest = rest[match.range.upperBound...]
+    }
+    return script
+}
+
+private struct Step {
+    let op: String
+    let text: String
+    let hinted: String
+    let rank: Int
+}
+
+private func rank(_ command: String) -> Int {
+    var x = command[...]
+    let wrapper = #/(?:\w+=\S*|timeout(?: -[ks] \S+| -\S+)* \S+|env|time|nohup)\s+(?=\S)/#
+    while let match = x.prefixMatch(of: wrapper) { x = x[match.range.upperBound...] }
+    if x.hasPrefix("rm ") {
+        let paths = x.replacing(#/\d?>\S+/#, with: "").split(whereSeparator: \.isWhitespace)
+            .dropFirst().filter { !$0.hasPrefix("-") }
+        if paths.allSatisfy({ !$0.contains("..") && $0.prefixMatch(of: #/["']?(?:/tmp/|/var/tmp/|\$\{?\w*(?:TMP|tmp))/#) != nil }) {
+            return 3
+        }
+    }
+    if x.prefixMatch(of: #/kill(?: -\w+)* ["']?[$%]/#) != nil { return 3 }
+    if x.prefixMatch(of: #/(?:rm|kill|pkill|sudo|git(?: -C \S+)? (?:push|reset|clean)|gh pr (?:merge|comment|create|close)|gh issue (?:create|close|comment))(?=\s|$)/#) != nil { return 0 }
+    if x.prefixMatch(of: #/(?:cp|mv|tee|git(?: -C \S+)? (?:commit|merge|rebase|cherry-pick|worktree)|sed -i|python3?|node|bash|sh|bunx?|npm|npx|pnpm|yarn|make|cargo|go|pytest|docker|\./\S+)(?=\s|$)/#) != nil { return 1 }
+    let unquoted = x.replacing(#/'[^']*'|"[^"]*"/#, with: "Q")
+    if unquoted.range(of: #"(?<![\d&=>])>+\s*(?![&\s]|/dev/null)\S"#, options: .regularExpression) != nil { return 1 }
+    let setup = #/(?:cd|set|export|sleep|true|pwd|echo|printf|mkdir -p|exit|wait)(?:\s|$)|\w+=\S+$/#
+    return x.prefixMatch(of: setup) != nil && !x.contains(#/\$\(|[|<>]/#) ? 3 : 2
+}
+
+private func tellingLine(_ body: Substring) -> String {
+    let lines = body.split(separator: "\n").map { String($0).trimmed }.filter { !$0.isEmpty }
+    if let first = lines.first, first.hasPrefix("#"), !first.hasPrefix("#!") { return first }
+    return lines.first { $0.prefixMatch(of: #/(?:import|from|#|//|const .*require|set -)/#) == nil } ?? ""
+}
+
+// Keep one forward cursor. Quoted substitutions get their own nesting stack,
+// so an unmatched opener never makes us rescan the remaining script.
+private func scan(_ source: String) -> [Step]? {
+    let closes = ["for": "done", "while": "done", "until": "done", "select": "done",
+                  "if": "fi", "case": "esac", "{": "}"]
+    let token = #/\\[\s\S]|'[^']*'|`(?:\\[\s\S]|[^`\\])*`|\$?\(\((?:[^()]|\([^()]*\))*\)\)|\$\(|<<<|<<-?[ \t]*\\?(['"]?)([\w.-]+)\1|;;|&&|\|\||\|&|[^\s;&|()<>"'`\\$]+|[^\S\n]+|[\s\S]/#
+    let quoted = #/\\[\s\S]|\$\(\((?:[^()]|\([^()]*\))*\)\)|\$\(|[^"\\$]+|[\s\S]/#
+    var steps: [Step] = []
+    var stack: [String] = []
+    var nesting: [String] = []
+    var docs: [(Substring, Bool)] = []
+    var nestedStart = source.startIndex
+    var parens = 0
+    var start = true, continued = true
+    var previous = "", op = "", text = "", hinted = "", inner = ""
+    var best = 3
+
+    func finishInner() {
+        let value = inner.trimmed
+        if !value.isEmpty { best = min(best, rank(String(value.drop(while: { $0 == "(" })))) }
+        inner = ""
+    }
+    func flush(_ next: String) {
+        finishInner()
+        defer { text = ""; hinted = "" }
+        let flat = text.flat
+        guard !flat.isEmpty else { return }
+        let definition = flat.prefixMatch(of: #/[\w-]+\s*\(\)/#) != nil
+        let block = flat.prefixMatch(of: #/(?:for|while|until|select|if|case|\{|\()/#) != nil
+        steps.append(Step(op: op, text: flat, hinted: hinted.flat, rank: definition ? 3 : block ? best : rank(flat)))
+        best = 3
+        op = next
+    }
+
+    var rest = source[...]
+    while !rest.isEmpty {
+        let inQuotes = nesting.last == "\""
+        let offset = rest.startIndex
+        let before: Character? = offset == source.startIndex ? nil : source[source.index(before: offset)]
+        var word: String
+        if inQuotes {
+            guard let match = rest.prefixMatch(of: quoted) else { return nil }
+            word = String(match.0)
+            rest = rest[match.range.upperBound...]
+        } else {
+            guard let match = rest.prefixMatch(of: token) else { return nil }
+            word = String(match.0)
+            rest = rest[match.range.upperBound...]
+            if word == "'" || word == "`" { return nil }
+            if word.hasPrefix("#"), before.map({ $0.isWhitespace || ";&|()".contains($0) }) ?? true {
+                rest = rest.drop(while: { $0 != "\n" })
+                continue
+            }
+            if let delimiter = match.2 { docs.append((delimiter, word.hasPrefix("<<-"))) }
+        }
+        if word == "\n", !docs.isEmpty {
+            var hint = ""
+            for (delimiter, stripTabs) in docs {
+                let body = rest.startIndex
+                while true {
+                    let line = rest.prefix(while: { $0 != "\n" })
+                    let done = (stripTabs ? line.drop(while: { $0 == "\t" }) : line) == delimiter
+                    rest = rest[line.endIndex...].dropFirst()
+                    if done || line.endIndex == source.endIndex {
+                        if hint.isEmpty { hint = tellingLine(source[body..<(done ? line.startIndex : line.endIndex)]) }
+                        break
+                    }
+                }
+            }
+            docs.removeAll()
+            if !nesting.isEmpty { continue }
+            hinted += hint.isEmpty ? " …" : " \(hint) …"
+            text += " …"
+        }
+        if !nesting.isEmpty || word == "\"" || word == "$(" {
+            if nesting.isEmpty { nestedStart = offset }
+            if word == nesting.last { nesting.removeLast() }
+            else if word == "$(" || word == "(" && !inQuotes { nesting.append(")") }
+            else if word == "\"" { nesting.append("\"") }
+            if !nesting.isEmpty { continue }
+            word = String(source[nestedStart..<rest.startIndex])
+        }
+
+        let background = word == "&" && before != "<" && before != ">" && rest.first != ">"
+        var include = true
+        if word == "\n" && continued {
+            word = " "
+        } else if background || [";", "\n", "&&", "||", ";;"].contains(word) {
+            start = true
+            continued = true
+            previous = word
+            if word == "\n" { word = ";" }
+            if stack.isEmpty && parens == 0 { flush(word); continue }
+            finishInner()
+            include = false
+            word = word.hasPrefix(";") ? word + " " : " " + word + " "
+        } else if word == "\\\n" {
+            word = ""
+        } else if !word.trimmed.isEmpty {
+            continued = false
+            if word == "(" {
+                parens += 1
+                start = true
+                continued = true
+            } else if word == ")" {
+                if parens > 0 { parens -= 1 } else if stack.last != "esac" { return nil }
+                start = !stack.isEmpty || previous == "("
+            } else if start, let close = closes[word] {
+                stack.append(close)
+                start = ["{", "if", "while", "until"].contains(word)
+                continued = start
+                if start { finishInner(); include = false }
+            } else if start && word == stack.last {
+                stack.removeLast()
+                start = false
+            } else if start && ["do", "then", "else", "elif", "!", "time"].contains(word) {
+                continued = true
+                finishInner()
+                include = false
+            } else {
+                start = word == "|" || word == "|&"
+                continued = start
+            }
+            previous = word
+        }
+        text += word
+        hinted += word
+        if include { inner += word }
+    }
+    guard stack.isEmpty, parens == 0, docs.isEmpty, nesting.isEmpty else { return nil }
+    flush("")
+    return steps
+}
+
+private func cut(_ text: String, _ limit: Int) -> String {
+    let chars = text.unicodeScalars
+    guard chars.count > limit else { return text }
+    let last = text.split(separator: " ").last
+    if limit >= 16, let last, last.utf16.count > 8, last.contains("/") {
+        let head = Int(Double(limit - 3) * 0.55)
+        return String(chars.prefix(head)) + " … " + String(chars.suffix(limit - 3 - head))
+    }
+    return String(chars.prefix(limit - 1)) + "…"
+}
+
+func terminalLine(_ command: String, limit: Int) -> TerminalLine {
+    let source = command.trimmed
+    guard let steps = scan(source), !steps.isEmpty else {
+        let text = String(source.unicodeScalars.prefix(limit)).replacingOccurrences(of: "\n", with: " ")
+        return TerminalLine(head: text, tail: "")
+    }
+    let real = steps.indices.filter { steps[$0].rank != 3 }
+    let labels = steps.map { real.count < 2 ? $0.hinted : $0.text }
+    func render(_ indices: [Int], _ texts: [String], _ suffix: String) -> TerminalLine {
+        var head = ""
+        for (j, i) in indices.enumerated() {
+            let op = j == 0 || indices[j - 1] == i - 1 ? steps[i].op : "·"
+            let connector = j == 0 ? "" : op == ";" ? "; " : " \(op) "
+            let segment = connector + texts[j]
+            if j == indices.count - 1 { return TerminalLine(head: head, tail: segment + suffix) }
+            head += segment
+        }
+        return TerminalLine(head: head, tail: "")
+    }
+    let full = render(Array(steps.indices), labels, "")
+    if full.text.unicodeScalars.count <= limit { return full }
+
+    let candidates = real.isEmpty ? Array(steps.indices) : real
+    let maximum = max(2, limit / 36)
+    var selected = Set<Int>()
+    for priority in 0...3 {
+        for i in [candidates[0], candidates[candidates.count - 1]] + candidates {
+            if selected.count == maximum { break }
+            if steps[i].rank == priority { selected.insert(i) }
+        }
+    }
+    let visible = selected.sorted()
+    let hidden = candidates.count - visible.count
+    let suffix = hidden > 0 ? " +\(hidden)" : ""
+    var texts = visible.map { i in
+        labels[i].replacing(#/^(for \w+ in )([^;]{25,}?)(; do)/#) { match in
+            let list = String(decoding: match.2.utf16.prefix(20), as: UTF16.self)
+            return String(match.1) + list.replacing(#/\s+$/#, with: "") + "…" + String(match.3)
+        }
+    }
+    var left = limit - 4 * (visible.count - 1) - suffix.utf16.count
+    let shortest = texts.indices.sorted { texts[$0].utf16.count < texts[$1].utf16.count }
+    for (j, i) in shortest.enumerated() {
+        let size = min(left / (visible.count - j), texts[i].utf16.count)
+        left -= size
+        texts[i] = cut(texts[i], size)
+    }
+    return render(visible, texts, suffix)
+}

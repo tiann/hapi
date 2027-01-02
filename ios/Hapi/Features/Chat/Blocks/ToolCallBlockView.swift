@@ -6,6 +6,7 @@ import SwiftUI
 /// A bounded activity summary. Ordinary tools open the shared inspector;
 /// sidechains open their own transcript. Questions, plans and approvals stay inline.
 struct ToolCallBlockView: View {
+    @Environment(\.horizontalSizeClass) private var sizeClass
     let block: ToolCallBlock
     let basePath: String?
 
@@ -24,7 +25,7 @@ struct ToolCallBlockView: View {
 
     @ViewBuilder
     private var activityCard: some View {
-        let presentation = toolSummaryPresentation(block.tool, basePath: basePath)
+        let presentation = toolSummaryPresentation(block.tool, basePath: basePath, width: sizeClass == .regular ? .wide : .phone)
         VStack(alignment: .leading, spacing: 0) {
             headerRow(presentation)
             if let plan = planProposalMarkdown(block.tool) {
@@ -37,6 +38,10 @@ struct ToolCallBlockView: View {
             }
             if let permission = block.tool.permission {
                 if permission.status == .pending, let interactions {
+                    if presentation.line != nil, let command = chatTerminalCommand(block.tool.input) {
+                        ToolTextContent(language: "bash", code: command)
+                            .padding(.horizontal, 12)
+                    }
                     PermissionApprovalView(
                         tool: block.tool, requestId: permission.id, interactions: interactions,
                         openInput: { openTool?(block) }
@@ -101,20 +106,35 @@ struct ToolSummaryRow: View {
                         .foregroundStyle(theme.textSecondary)
                         .frame(width: typography.toolIconWidth)
                     VStack(alignment: .leading, spacing: 3) {
-                        Text(presentation.title)
-                            .font(typography.toolTitleFont)
-                            .foregroundStyle(theme.textPrimary)
-                            .lineLimit(typography.usesStackedToolLayout ? 2 : 1)
-                            .truncationMode(.middle)
-                            .fixedSize(horizontal: false, vertical: true)
+                        if presentation.commandTitle, let line = presentation.line {
+                            CommandLabel(line: line, title: true)
+                                .font(typography.toolTitleFont)
+                                .foregroundStyle(theme.textPrimary)
+                        } else {
+                            Text(presentation.title)
+                                .font(typography.toolTitleFont)
+                                .foregroundStyle(theme.textPrimary)
+                                .lineLimit(typography.usesStackedToolLayout ? 2 : 1)
+                                .truncationMode(.middle)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
                         if let subtitle = presentation.subtitle {
-                            Text(subtitle)
+                            Group {
+                                if let line = presentation.line {
+                                    CommandLabel(line: line, title: false)
+                                } else {
+                                    Text(subtitle).lineLimit(typography.usesStackedToolLayout ? 2 : 1)
+                                }
+                            }
+                            .font(typography.toolSubtitleFont)
+                            .foregroundStyle(theme.textSecondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                        }
+                        if let directory = presentation.directory {
+                            Text(verbatim: directory)
                                 .font(typography.toolSubtitleFont)
                                 .foregroundStyle(theme.textSecondary)
-                                // Full commands belong in the inspector, not above approval controls.
-                                .lineLimit(typography.usesStackedToolLayout ? 2 : 1)
-                                .truncationMode(.tail)
-                                .fixedSize(horizontal: false, vertical: true)
+                                .lineLimit(1).truncationMode(.middle)
                         }
                     }
                 }
@@ -219,5 +239,29 @@ private struct PermissionLine: View {
             .font(typography.captionFont)
             .foregroundStyle(isError ? theme.danger : theme.textSecondary)
             .fixedSize(horizontal: false, vertical: true)
+    }
+}
+
+/// Keep the final step and omission count when the character budget exceeds
+/// the available pixels (narrow rows, wide glyphs, Dynamic Type).
+private struct CommandLabel: View {
+    let line: TerminalLine
+    let title: Bool
+
+    var body: some View {
+        ViewThatFits(in: .horizontal) {
+            Text(verbatim: line.text).fixedSize()
+            if !line.head.isEmpty && !line.tail.isEmpty {
+                let layout = title ? AnyLayout(VStackLayout(alignment: .leading, spacing: 0))
+                                   : AnyLayout(HStackLayout(spacing: 0))
+                layout {
+                    Text(verbatim: line.head).lineLimit(1)
+                    Text(verbatim: line.tail).lineLimit(1).truncationMode(.middle).layoutPriority(1)
+                }
+            } else {
+                Text(verbatim: line.text).lineLimit(title ? 2 : 1).truncationMode(.middle)
+            }
+        }
+        .fixedSize(horizontal: false, vertical: true)
     }
 }

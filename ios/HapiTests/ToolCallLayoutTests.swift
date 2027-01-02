@@ -34,7 +34,7 @@ final class ToolCallLayoutTests: XCTestCase {
         return host.sizeThatFits(in: CGSize(width: 320, height: CGFloat.greatestFiniteMagnitude)).height
     }
 
-    func testSummaryPreviewIsOneLineAndRemainsBoundedAtAccessibilitySizes() {
+    func testSummaryPreviewUsesAtMostTwoLinesAndRemainsBoundedAtAccessibilitySizes() {
         for name in ["Bash", "CodexBash", "exec_command", "functions.exec_command"] {
             for size in [DynamicTypeSize.large, .accessibility5] {
                 let oneLine = height(of: block(name: name, command: "cat <<'EOF'"), size: size)
@@ -42,7 +42,7 @@ final class ToolCallLayoutTests: XCTestCase {
                 let longerScript = height(of: block(name: name, command: script + script), size: size)
                 XCTAssertEqual(longScript, longerScript, accuracy: 1, "\(name), \(size): summary must not grow with output")
                 if size == .large {
-                    XCTAssertEqual(longScript, oneLine, accuracy: 1)
+                    XCTAssertLessThanOrEqual(longScript, oneLine + 20)
                     XCTAssertLessThanOrEqual(longScript, 60)
                 }
             }
@@ -82,8 +82,9 @@ final class ToolCallLayoutTests: XCTestCase {
     func testInspectorCommandKeepsTheCompleteScript() {
         for name in ["Bash", "CodexBash", "exec_command", "functions.exec_command"] {
             let longBlock = block(name: name, command: script)
-            XCTAssertEqual(toolCardPresentation(longBlock.tool, basePath: nil).subtitle, script)
-            XCTAssertEqual(chatTerminalCommand(longBlock.tool.input), script)
+            XCTAssertNil(toolCardPresentation(longBlock.tool, basePath: nil).subtitle)
+            let original = name == "CodexBash" ? "cat " + quoteArgument(String(script.dropFirst(4))) : script
+            XCTAssertEqual(chatTerminalCommand(longBlock.tool.input), original)
             let shortHeight = height(of: block(name: name, command: prefix + "\nEOF"), size: .large, details: true)
             let fullHeight = height(of: longBlock, size: .large, details: true)
             XCTAssertGreaterThan(fullHeight, shortHeight + 1000, "\(name): inspector body must retain all 100 extra lines")
