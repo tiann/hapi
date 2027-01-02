@@ -39,7 +39,8 @@ import {
     isNewerVersionedPatch,
     isRenderIrrelevantSessionPatch,
     isStaleThinkingSnapshot,
-    mergeSessionDetailSnapshot
+    mergeSessionDetailSnapshot,
+    newerCachedMetadata
 } from '@/lib/sessionPatch'
 
 // Pure patch-application rules live in @/lib/sessionPatch (React-free, shared
@@ -569,6 +570,7 @@ export function useSSE(options: {
                     && isStaleThinkingSnapshot(existing, session)
                 const summary = {
                     ...toSessionSummary(session),
+                    ...newerCachedMetadata(existing, session),
                     // `active`/`activeAt` are presence, not thinking state,
                     // but the hub bumps `thinkingRevision` on every path
                     // that touches them too (handleSessionAlive,
