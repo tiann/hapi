@@ -244,6 +244,8 @@ export interface QueryOptions {
     resumeSessionAt?: string
     model?: string
     effort?: string
+    /** Added to the environment of the Claude process. */
+    env?: Record<string, string>
     fallbackModel?: string
     settingsPath?: string
     strictMcpConfig?: boolean
