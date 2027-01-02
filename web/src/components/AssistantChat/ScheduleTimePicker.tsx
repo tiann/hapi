@@ -262,16 +262,8 @@ export function ScheduleTimePicker({ onSchedule, onClose, anchorRef, quotaSource
     const maxDatetimeLocal = toDatetimeLocal(now + 7 * 24 * HOUR_MS)
 
     const pick = (ms: number) => {
-        onSchedule({ type: 'absolute', ms })
-        onClose()
-    }
-
-    const handleSpecificSubmit = () => {
-        if (!specificValue) return
-        const parsed = new Date(specificValue).getTime()
-        if (isNaN(parsed)) return
-        const now = Date.now()
-        const error = validateSpecificDatetime(parsed, now)
+        // Check again on press: the panel may have been open for a while.
+        const error = validateSpecificDatetime(ms, Date.now())
         if (error) {
             const errorKeyMap = {
                 scheduleErrorPast: 'composer.scheduleErrorPast',
@@ -280,7 +272,13 @@ export function ScheduleTimePicker({ onSchedule, onClose, anchorRef, quotaSource
             setSpecificError(t(errorKeyMap[error]))
             return
         }
-        pick(parsed)
+        onSchedule({ type: 'absolute', ms })
+        onClose()
+    }
+
+    const handleSpecificSubmit = () => {
+        const parsed = new Date(specificValue).getTime()
+        if (!isNaN(parsed)) pick(parsed)
     }
 
     const handleSpecificChange = (value: string) => {

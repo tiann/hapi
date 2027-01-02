@@ -31,7 +31,10 @@ function renderPicker(quotaSource?: ScheduleQuotaSource) {
     return { onSchedule, onClose, onParentKeyDown }
 }
 
-afterEach(cleanup)
+afterEach(() => {
+    cleanup()
+    vi.restoreAllMocks()
+})
 
 describe('ScheduleTimePicker interactions', () => {
     it('submits the prefilled custom time when Enter is pressed', () => {
@@ -67,5 +70,11 @@ describe('ScheduleTimePicker interactions', () => {
         const { ms } = onSchedule.mock.calls[0]![0]
         expect(ms - resetsAt).toBeGreaterThanOrEqual(60_000)
         expect(ms - resetsAt).toBeLessThanOrEqual(5 * 60_000)
+
+        // The panel stayed open until that time passed: nothing is scheduled and the option goes away.
+        vi.spyOn(Date, 'now').mockReturnValue(resetsAt + 10 * 60_000)
+        fireEvent.click(screen.getByRole('button', { name: /After limit reset/ }))
+        expect(onSchedule).toHaveBeenCalledTimes(1)
+        expect(screen.queryByText('After limit reset')).toBeNull()
     })
 })
