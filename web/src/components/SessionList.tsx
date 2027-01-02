@@ -3,9 +3,9 @@ import { createContext, Fragment, memo, useCallback, useContext, useEffect, useE
 import * as Popover from '@radix-ui/react-popover'
 import { SessionListScrollAnchor } from './SessionListScrollAnchor'
 import type { SessionContentSearchResponse, SessionSummary } from '@/types/api'
-import type { ApiClient } from '@/api/client'
+import { apiErrorMessage, type ApiClient } from '@/api/client'
 import { collectGroupMembers, layoutSessionGroups, summarizeGroupMembers } from '@/lib/sessionGroups'
-import { canDissolveGroup, DissolveGroupDialog } from '@/components/DissolveGroupDialog'
+import { canDissolveGroup, DissolveGroupDialog, hasUnconfirmedDissolve } from '@/components/DissolveGroupDialog'
 import {
     buildSessionSearchScoreIndex,
     compareSessionsBySearchRelevance,
@@ -21,8 +21,9 @@ import {
     archiveToastId, sessionArchiveMutationKey, sessionPinMutationKey,
     sessionReopenMutationPrefix, useSessionActions
 } from '@/hooks/mutations/useSessionActions'
-import { useIsMutating, useMutationState } from '@tanstack/react-query'
+import { useIsMutating, useMutationState, useQueryClient } from '@tanstack/react-query'
 import { SessionActionMenu } from '@/components/SessionActionMenu'
+import { MoveToGroupDialog } from '@/components/MoveToGroupDialog'
 import { SessionExportDialog } from '@/components/SessionExportDialog'
 import { RenameSessionDialog } from '@/components/RenameSessionDialog'
 import { LinkPrDialog } from '@/components/LinkPrDialog'
@@ -36,6 +37,7 @@ import { useFue } from '@/lib/use-fue'
 import { FueCallout, FueDot } from '@/components/Fue'
 import { safeCopyToClipboard } from '@/lib/clipboard'
 import { isChatShortcutEvent, isGlobalChatShortcutInScope, matchesSessionSearchShortcut } from '@/lib/chatShortcuts'
+import { queryKeys } from '@/lib/query-keys'
 
 function PinnedSectionIcon(props: { className?: string }) {
     return (
@@ -2258,6 +2260,10 @@ const SessionItem = memo(function SessionItem(props: SessionItemProps) {
     const [exportOpen, setExportOpen] = useState(false)
     const [archiveOpen, setArchiveOpen] = useState(false)
     const [dissolveOpen, setDissolveOpen] = useState(false)
+    const [moveOpen, setMoveOpen] = useState(false)
+    const [ungroupOpen, setUngroupOpen] = useState(false)
+    const [regrouping, setRegrouping] = useState(false)
+    const queryClient = useQueryClient()
     const githubPrAwarenessEnabled = Boolean(features?.githubPrAwareness.enabled)
     const prChipDisplay = features?.prChipDisplay
     const forkFlow = useForkFlow({
@@ -2329,7 +2335,7 @@ const SessionItem = memo(function SessionItem(props: SessionItemProps) {
     // `unblockOpen` belongs here with the other dialogs: without it, a row
     // revealed by the jump exemption unmounted two seconds later and took the
     // open Mark-unblocked dialog with it, mid-entry.
-    const overlayOpen = menuOpen || renameOpen || linkPrOpen || exportOpen || archiveOpen || dissolveOpen || forkFlowOpen || unblockOpen
+    const overlayOpen = menuOpen || renameOpen || linkPrOpen || exportOpen || archiveOpen || dissolveOpen || moveOpen || ungroupOpen || forkFlowOpen || unblockOpen
     useEffect(() => {
         if (!overlayOpen || !holdPanel) return
         holdPanel(true)
@@ -2346,6 +2352,23 @@ const SessionItem = memo(function SessionItem(props: SessionItemProps) {
                 sessionId: s.id,
                 url: `/sessions/${s.id}`
             })
+        }
+    }
+
+    const regroup = async (action: 'leave' | 'ungroup') => {
+        setRegrouping(true)
+        try {
+            await api?.changeSessionGroup(s.id, { action })
+            void queryClient.invalidateQueries({ queryKey: queryKeys.sessions })
+        } catch (error) {
+            addToast({
+                title: t('session.action.groupFailed'),
+                body: apiErrorMessage(error, t('dialog.error.default')),
+                sessionId: s.id,
+                url: `/sessions/${s.id}`
+            })
+        } finally {
+            setRegrouping(false)
         }
     }
 
@@ -2522,6 +2545,23 @@ const SessionItem = memo(function SessionItem(props: SessionItemProps) {
     // Read only while the menu is open: it consults the unconfirmed-archive store.
     const canDissolve = menuOpen && api && groupMembers && groupMembers.length > 0
         ? canDissolveGroup(s, groupMembers, api.getReadStateScope?.() ?? null, api.hubClock?.now() ?? Date.now())
+        : false
+    const leadsGroup = Boolean(groupMembers?.length)
+    useEffect(() => {
+        // Another client emptied the group: do not reopen with the next member.
+        if (!leadsGroup) {
+            setDissolveOpen(false)
+            setUngroupOpen(false)
+        }
+    }, [leadsGroup])
+    // An unconfirmed dissolve is stored under its leader, so moving a session
+    // that still owes a retry would lose it.
+    const canRegroup = menuOpen && api
+        ? !hasUnconfirmedDissolve(
+            api.getReadStateScope?.() ?? null,
+            leadsGroup ? s.id : s.metadata?.groupLeaderId ?? s.id,
+            [s, ...(groupMembers ?? [])]
+        )
         : false
     const primaryPrRef = getPrimaryGithubPrRef(s.metadata?.externalRefs)
     const linkedPr = useMemo(() => {
@@ -2751,6 +2791,9 @@ const SessionItem = memo(function SessionItem(props: SessionItemProps) {
                     }
                     : undefined}
                 onArchive={() => setArchiveOpen(true)}
+                onMoveToGroup={canRegroup && !leadsGroup ? () => setMoveOpen(true) : undefined}
+                onLeaveGroup={canRegroup && !leadsGroup && s.metadata?.groupLeaderId ? () => void regroup('leave') : undefined}
+                onUngroup={canRegroup && leadsGroup ? () => setUngroupOpen(true) : undefined}
                 onDissolveGroup={canDissolve ? () => setDissolveOpen(true) : undefined}
                 onReopen={cursorReopenDisabledReason ? undefined : () => void handleReopen()}
                 reopenDisabledReason={reopening ? t('session.reopen.pending') : cursorReopenDisabledReason}
@@ -2856,6 +2899,32 @@ const SessionItem = memo(function SessionItem(props: SessionItemProps) {
                     leaderTitle={sessionName}
                     api={api}
                     onClose={() => setDissolveOpen(false)}
+                />
+            ) : null}
+
+            {moveOpen && api ? (
+                <MoveToGroupDialog
+                    session={s}
+                    api={api}
+                    listSessions={prepareSidebarSessions}
+                    onClose={() => setMoveOpen(false)}
+                />
+            ) : null}
+
+            {ungroupOpen && api && groupMembers ? (
+                <ConfirmDialog
+                    isOpen={true}
+                    onClose={() => setUngroupOpen(false)}
+                    title={t('sessions.members.ungroup')}
+                    description={t('dialog.ungroup.description', {
+                        n: groupMembers.length,
+                        archived: groupMembers.filter(member => member.metadata?.lifecycleState === 'archived').length,
+                        name: sessionName
+                    })}
+                    confirmLabel={t('sessions.members.ungroup')}
+                    confirmingLabel={t('dialog.ungroup.confirming')}
+                    isPending={regrouping}
+                    onConfirm={() => regroup('ungroup')}
                 />
             ) : null}
 

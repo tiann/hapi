@@ -224,6 +224,31 @@ describe('useSSE connection liveness (mobile suspend/resume)', () => {
         ])
     })
 
+    it('keeps newer list metadata when the other stream delivers an older snapshot', () => {
+        const { queryClient, unmount } = renderUseSSE()
+        const selected = renderUseSSE({ subscription: { sessionId: 'moved' } }, queryClient)
+        const [globalStream, selectedStream] = FakeEventSource.instances
+        const snapshot = (groupLeaderId: string, metadataVersion: number) => ({
+            type: 'session-updated', sessionId: 'moved',
+            data: {
+                ...makeSummary({ id: 'moved', metadataVersion }),
+                metadata: { path: '/p', host: 'h', groupLeaderId },
+                namespace: 'test', seq: 1, createdAt: 1, thinkingAt: 0, agentState: null
+            }
+        })
+        const row = () => queryClient.getQueryData<SessionsResponse>(queryKeys.sessions)!.sessions[0]
+        queryClient.setQueryData(queryKeys.sessions, { sessions: [] })
+
+        act(() => globalStream!.simulateMessage(snapshot('leader-new', 6)))
+        act(() => selectedStream!.simulateMessage(snapshot('leader-old', 5)))
+        expect(row()).toMatchObject({ metadata: { groupLeaderId: 'leader-new' }, metadataVersion: 6 })
+
+        act(() => selectedStream!.simulateMessage(snapshot('leader-next', 7)))
+        expect(row()).toMatchObject({ metadata: { groupLeaderId: 'leader-next' }, metadataVersion: 7 })
+        selected.unmount()
+        unmount()
+    })
+
     it.each([
         ['aaaaaaaa:9:cccccccc', false],
         ['aaaaaaaa:11:cccccccc', true],

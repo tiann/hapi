@@ -4,7 +4,7 @@ import { safeCopyToClipboard } from '@/lib/clipboard'
 import { buildSessionReferenceText } from '@/lib/sessionReference'
 import { usePlatform } from '@/hooks/usePlatform'
 import { useAnchoredMenu } from '@/hooks/useAnchoredMenu'
-import { ArchiveIcon, CheckIcon, CopyIcon, ForkIcon } from '@/components/icons'
+import { ArchiveIcon, ArrowRightIcon, CheckIcon, CopyIcon, ForkIcon, MinusIcon } from '@/components/icons'
 import { buildSessionWindowPath } from '@/lib/sessionNavigation'
 import { getSessionManualUnreadAt, sessionNeedsReadAction, markListedSessionSeen, markSessionUnread, useSessionLastSeenVersion } from '@/lib/sessionLastSeen'
 import type { SessionSummary } from '@/types/api'
@@ -87,6 +87,9 @@ type SessionActionMenuProps = {
     onSyncCodex?: () => void
     onSyncPi?: () => void
     onArchive: () => void
+    onMoveToGroup?: () => void
+    onLeaveGroup?: () => void
+    onUngroup?: () => void
     /** Present on a group leader whose group still has sessions to archive. */
     onDissolveGroup?: () => void
     onReopen?: () => void
@@ -292,6 +295,9 @@ export function SessionActionMenu(props: SessionActionMenuProps) {
         onSyncCodex,
         onSyncPi,
         onArchive,
+        onMoveToGroup,
+        onLeaveGroup,
+        onUngroup,
         onDissolveGroup,
         onReopen,
         reopenDisabledReason,
@@ -334,6 +340,12 @@ export function SessionActionMenu(props: SessionActionMenuProps) {
         onClose()
         onArchive()
     }
+
+    const groupActions = [
+        { run: onMoveToGroup, Icon: ArrowRightIcon, label: t('sessions.members.moveToGroup') },
+        { run: onLeaveGroup, Icon: MinusIcon, label: t('sessions.members.leaveGroup') },
+        { run: onUngroup, Icon: ForkIcon, label: t('sessions.members.ungroup') }
+    ]
 
     const handleDissolveGroup = () => {
         onClose()
@@ -598,6 +610,21 @@ export function SessionActionMenu(props: SessionActionMenuProps) {
                     </button>
                 ) : null}
 
+                {groupActions.map(({ run, Icon, label }) => run ? (
+                    <button
+                        key={label}
+                        type="button"
+                        role="menuitem"
+                        className={`${baseItemClassName} hover:bg-[var(--app-subtle-bg)]`}
+                        onClick={() => {
+                            onClose()
+                            run()
+                        }}
+                    >
+                        <Icon className="h-[18px] w-[18px] text-[var(--app-hint)]" />
+                        {label}
+                    </button>
+                ) : null)}
                 {onDissolveGroup ? (
                     <button
                         type="button"

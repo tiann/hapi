@@ -1,9 +1,10 @@
 import { randomUUID } from 'node:crypto'
 import { getFlavorForNativeIdField, getNativeIdDedupPolicy, getNativeIdentityBinding, getNativeSessionId, getNativeSessionIdField, isMachineScopedNativeIdField, isSameNativeIdDedupIdentity, mergeClaudeSessionIdHistory, mergeReadState, notifyBlockerKey, requestBlockerKey, resolveNativeIdDedupIdentity, resolveNativeIdForDedup, computePendingRequests, getNotifyBlockReason, type NativeIdDedupIdentity, type NativeSessionIdField } from '@hapi/protocol'
-import { SESSION_LIFECYCLE_IDLE, SESSION_LIFECYCLE_RUNNING } from '@hapi/protocol'
+import { SESSION_LIFECYCLE_IDLE, SESSION_LIFECYCLE_RUNNING, canArchiveSession, isStartingSession } from '@hapi/protocol'
 import type { ScratchlistAttachmentMetadata } from '@hapi/protocol'
 import { AgentStateSchema, ExternalRefsSchema, MetadataSchema, SessionPatchSchema, TeamStateSchema } from '@hapi/protocol/schemas'
 import type { BackgroundTask, CodexCollaborationMode, CopilotAgentMode, ExternalRef, PermissionMode, Session, SessionPatch } from '@hapi/protocol/types'
+import type { ArchiveGroupErrorCode, SessionGroupErrorCode, SessionGroupRequest, SessionGroupResponse } from '@hapi/protocol'
 import type { SessionTurnEndReason, SessionTurnTrigger, Store, StoredMessage, StoredSession } from '../store'
 import type { TransferSessionJobsResult } from '../store/sessionJobs'
 import { clampAliveTime } from './aliveTime'
@@ -659,6 +660,13 @@ export class SessionCache {
         const sessions = this.store.sessions.getSessions()
         for (const session of sessions) {
             this.refreshSession(session.id)
+        }
+        // Deleting a leader used to leave its id on the members.
+        for (const { id, namespace, metadata } of [...this.sessions.values()]) {
+            const leaderId = metadata?.groupLeaderId
+            if (leaderId && this.sessions.get(leaderId)?.namespace !== namespace) {
+                this.applyGroupLeaders([[id, null]], namespace)
+            }
         }
     }
 
@@ -2825,6 +2833,7 @@ export class SessionCache {
         this.activeMaintenanceTurnSessionIds.delete(sessionId)
         this.agentProgressAtBySessionId.delete(sessionId)
         this.attachedJobEmitVersion.delete(sessionId)
+        this.changeGroup(sessionId, { action: 'ungroup' }, session.namespace)
 
         void import('../scratchlistAttachments/storage').then(async ({
             deleteScratchlistAttachmentFiles,
@@ -3058,12 +3067,10 @@ export class SessionCache {
                     }
                 }
 
-                const groupSessionIds = this.transferSessionMetadataAndGroup(
-                    oldSessionId,
-                    newSessionId,
-                    namespace,
-                    options.deleteOldSession
-                )
+                this.transferSessionMetadata(oldSessionId, newSessionId, namespace, options.deleteOldSession)
+                const groupSessionIds = options.deleteOldSession
+                    ? this.transferGroupMembership(oldSessionId, newSessionId, namespace, this.joinSourceGroup(oldSessionId, newSessionId, namespace))
+                    : []
                 const applyNotifyCacheUpdate = this.transferMergedSessionFields(
                     oldSessionId,
                     newSessionId,
@@ -3214,12 +3221,12 @@ export class SessionCache {
         }
     }
 
-    private transferSessionMetadataAndGroup(
+    private transferSessionMetadata(
         oldSessionId: string,
         newSessionId: string,
         namespace: string,
         deleteOldSession: boolean
-    ): string[] {
+    ): void {
         let metadataTransferred = false
         for (let attempt = 0; attempt < METADATA_RETRY_ATTEMPTS; attempt += 1) {
             const source = this.store.sessions.getSessionByNamespace(oldSessionId, namespace)
@@ -3236,9 +3243,6 @@ export class SessionCache {
             if (result.result === 'error') break
         }
         if (!metadataTransferred) throw new Error('Failed to preserve session metadata during merge')
-        return deleteOldSession
-            ? this.transferGroupMembership(oldSessionId, newSessionId, namespace)
-            : []
     }
 
     /** Preserve the incremental merge ordering for callers without an identity guard. */
@@ -3258,14 +3262,11 @@ export class SessionCache {
             throw new Error('Session not found for merge')
         }
 
-        for (const sessionId of this.transferSessionMetadataAndGroup(
-            oldSessionId,
-            newSessionId,
-            namespace,
-            options.deleteOldSession
-        )) {
-            this.refreshSession(sessionId)
-        }
+        this.transferSessionMetadata(oldSessionId, newSessionId, namespace, options.deleteOldSession)
+        // Before the first await: a peer the survivor spawns during the merge joins the same group.
+        const followedLeader = options.deleteOldSession
+            ? this.joinSourceGroup(oldSessionId, newSessionId, namespace)
+            : undefined
 
         const movedMessages = this.store.messages.mergeSessionMessages(oldSessionId, newSessionId)
         this.syncReadState(newSessionId)
@@ -3377,6 +3378,10 @@ export class SessionCache {
         )?.()
 
         if (options.deleteOldSession) {
+            // After the last await: a group change on the old id during the merge is carried over.
+            for (const sessionId of this.transferGroupMembership(oldSessionId, newSessionId, namespace, followedLeader)) {
+                this.refreshSession(sessionId)
+            }
             // Deleting the row cascades to its turns; they're the new row's history now.
             this.store.turns.transferSession(oldSessionId, newSessionId)
             // Write the redirect before the row disappears so a concurrent
@@ -4208,46 +4213,141 @@ export class SessionCache {
         return allocated
     }
 
+    private storedGroupLeader(metadata: unknown): string | undefined {
+        const leader = (metadata as { groupLeaderId?: unknown } | null)?.groupLeaderId
+        return typeof leader === 'string' && leader ? leader : undefined
+    }
+
+    private groupState(sessionId: string, namespace: string): { leaderId?: string; memberIds: string[] } {
+        const leaderId = this.storedGroupLeader(this.sessions.get(sessionId)?.metadata)
+        const memberIds = [...this.sessions.values()]
+            .filter(session => session.namespace === namespace && this.storedGroupLeader(session.metadata) === sessionId)
+            .map(session => session.id)
+        return { leaderId, memberIds }
+    }
+
+    /** Writes every change or none of them. */
+    private applyGroupLeaders(changes: Array<[sessionId: string, groupLeaderId: string | null]>, namespace: string): boolean {
+        try {
+            this.store.runInTransaction(() => {
+                for (const [sessionId, groupLeaderId] of changes) {
+                    if (!this.setGroupLeader(sessionId, groupLeaderId, namespace)) throw new Error('Group leader not saved')
+                }
+            })
+        } catch {
+            return false
+        }
+        for (const [sessionId] of changes) this.refreshSession(sessionId)
+        return true
+    }
+
+    /**
+     * Groups have two levels: a session is never both a member and a leader.
+     * Synchronous, so nothing can change between the checks and the write.
+     */
+    changeGroup(
+        sessionId: string,
+        request: SessionGroupRequest,
+        namespace: string
+    ): SessionGroupResponse | { ok: false; code: SessionGroupErrorCode } {
+        const state = this.groupState(sessionId, namespace)
+        let changes: Array<[string, string | null]>
+        let response: SessionGroupResponse
+        if (request.action === 'join') {
+            const leader = this.resolveSessionAccessFollowingRedirects(request.leaderId, namespace)
+            if (!leader.ok) return { ok: false, code: 'group_leader_not_found' }
+            const leaderId = leader.sessionId
+            if (leaderId === sessionId) return { ok: false, code: 'group_leader_invalid' }
+            if (state.memberIds.length > 0) return { ok: false, code: 'group_has_members' }
+            if (this.groupState(leaderId, namespace).leaderId) return { ok: false, code: 'group_leader_invalid' }
+            changes = state.leaderId === leaderId ? [] : [[sessionId, leaderId]]
+            response = { ok: true, groupLeaderId: leaderId }
+        } else if (request.action === 'leave') {
+            changes = state.leaderId ? [[sessionId, null]] : []
+            response = { ok: true, groupLeaderId: null }
+        } else {
+            changes = state.memberIds.map(memberId => [memberId, null])
+            response = { ok: true, released: changes.length }
+        }
+        return this.applyGroupLeaders(changes, namespace) ? response : { ok: false, code: 'group_update_failed' }
+    }
+
+    /**
+     * Why an archive that expects this membership must not run: `null` expects
+     * a session in no group that leads no running member. An id from before the
+     * leader was merged still matches.
+     */
+    checkArchiveGroup(sessionId: string, groupLeaderId: string | null, namespace: string): ArchiveGroupErrorCode | null {
+        const state = this.groupState(sessionId, namespace)
+        if (groupLeaderId !== null) {
+            const leader = this.resolveSessionAccessFollowingRedirects(groupLeaderId, namespace)
+            return leader.ok && leader.sessionId === state.leaderId ? null : 'group_changed'
+        }
+        if (state.leaderId) return 'group_changed'
+        const now = Date.now()
+        const running = state.memberIds.some(id => {
+            const member = this.sessions.get(id)
+            return member && (canArchiveSession(member) || isStartingSession(member, now))
+        })
+        return running ? 'group_members_running' : null
+    }
+
     /**
      * Session groups name their leader by row id. When a merge replaces a row
      * (resume, dedup), the group follows the surviving row: a replaced member
-     * stays in its group, and a replaced leader keeps its members.
+     * stays in its group, and a replaced leader keeps its members unless the
+     * surviving row is a member itself: groups are two levels, so they are released.
      */
-    private transferGroupMembership(oldSessionId: string, newSessionId: string, namespace: string): string[] {
-        const refreshedSessionIds: string[] = []
-        const leaderOf = (metadata: unknown): string | undefined => {
-            const leader = (metadata as { groupLeaderId?: unknown } | null)?.groupLeaderId
-            return typeof leader === 'string' && leader ? leader : undefined
-        }
-        const stored = (sessionId: string) => this.store.sessions.getSessionByNamespace(sessionId, namespace)
-        const oldLeader = leaderOf(stored(oldSessionId)?.metadata)
-        let newLeader = leaderOf(stored(newSessionId)?.metadata)
-        if (newLeader === oldSessionId) {
+    private transferGroupMembership(
+        oldSessionId: string,
+        newSessionId: string,
+        namespace: string,
+        followed: string | null | undefined
+    ): string[] {
+        const sessions = this.store.sessions.getSessionsByNamespace(namespace)
+        const source = sessions.find((session) => session.id === oldSessionId)
+        const sourceLeader = this.storedGroupLeader(source?.metadata)
+        let leader = this.storedGroupLeader(sessions.find((session) => session.id === newSessionId)?.metadata)
+        if (leader === oldSessionId) {
             // A member takes over from its leader and leads the group itself.
             this.setGroupLeader(newSessionId, null, namespace)
-            refreshedSessionIds.push(newSessionId)
-            newLeader = undefined
-        } else if (!newLeader && oldLeader && oldLeader !== newSessionId) {
-            this.setGroupLeader(newSessionId, oldLeader, namespace)
-            refreshedSessionIds.push(newSessionId)
-            newLeader = oldLeader
+            leader = undefined
+        } else if (source && (leader ?? null) === followed && (sourceLeader ?? null) !== followed) {
+            // Only the source changed group since the survivor joined it. A source that
+            // is gone was deleted or merged by another call, so nothing is left to follow.
+            if (leader) this.setGroupLeader(newSessionId, null, namespace)
+            leader = this.joinSourceGroup(oldSessionId, newSessionId, namespace) ?? undefined
         }
-        // Groups are two levels, so a member cannot take members along.
-        if (newLeader) return refreshedSessionIds
-        for (const session of this.store.sessions.getSessionsByNamespace(namespace)) {
-            if (session.id !== newSessionId && leaderOf(session.metadata) === oldSessionId) {
-                this.setGroupLeader(session.id, newSessionId, namespace)
-                refreshedSessionIds.push(session.id)
-            }
-        }
-        return refreshedSessionIds
+        const members = sessions.filter((session) =>
+            session.id !== newSessionId && this.storedGroupLeader(session.metadata) === oldSessionId
+        )
+        for (const member of members) this.setGroupLeader(member.id, leader ? null : newSessionId, namespace)
+        return members.map((member) => member.id)
     }
 
-    private setGroupLeader(sessionId: string, groupLeaderId: string | null, namespace: string): void {
+    /**
+     * Puts the surviving row in the source's group and returns the leader it
+     * follows from now on, `null` while the source has none. A survivor with a
+     * group of its own keeps it and follows nothing (`undefined`).
+     */
+    private joinSourceGroup(oldSessionId: string, newSessionId: string, namespace: string): string | null | undefined {
+        const sessions = this.store.sessions.getSessionsByNamespace(namespace)
+        const leaderOf = (sessionId: string) =>
+            this.storedGroupLeader(sessions.find((session) => session.id === sessionId)?.metadata)
+        const survivorLeads = sessions.some((session) =>
+            session.id !== oldSessionId && session.id !== newSessionId && this.storedGroupLeader(session.metadata) === newSessionId
+        )
+        if (survivorLeads || leaderOf(newSessionId)) return undefined
+        const leader = leaderOf(oldSessionId)
+        if (!leader || leader === newSessionId) return null
+        return this.setGroupLeader(newSessionId, leader, namespace) ? leader : undefined
+    }
+
+    private setGroupLeader(sessionId: string, groupLeaderId: string | null, namespace: string): boolean {
         for (let attempt = 0; attempt < METADATA_RETRY_ATTEMPTS; attempt += 1) {
             const stored = this.store.sessions.getSessionByNamespace(sessionId, namespace)
             const metadata = stored?.metadata
-            if (!stored || typeof metadata !== 'object' || metadata === null || Array.isArray(metadata)) return
+            if (!stored || typeof metadata !== 'object' || metadata === null || Array.isArray(metadata)) return false
             const result = this.store.sessions.updateSessionMetadata(
                 sessionId,
                 // `null` is the store's explicit-clear sentinel for carried fields.
@@ -4256,8 +4356,10 @@ export class SessionCache {
                 namespace,
                 { touchUpdatedAt: false, preservePreallocation: true }
             )
-            if (result.result !== 'version-mismatch') break
+            if (result.result === 'success') return true
+            if (result.result !== 'version-mismatch') return false
         }
+        return false
     }
 
     private mergeSessionMetadata(oldMetadata: unknown | null, newMetadata: unknown | null): unknown | null {

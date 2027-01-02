@@ -46,3 +46,15 @@ export function canArchiveSession(session: {
     return session.active || isLiveLifecycleState(session.metadata?.lifecycleState)
         || Boolean(session.metadata?.codexResumePending)
 }
+
+const STARTING_SESSION_WINDOW_MS = 2 * 60_000
+
+/** A spawned session the hub has created whose agent has not connected yet. */
+export function isStartingSession(
+    session: { active: boolean; createdAt?: number; metadata?: { lifecycleState?: string } | null },
+    now: number
+): boolean {
+    return !session.active
+        && !session.metadata?.lifecycleState
+        && now - (session.createdAt ?? 0) < STARTING_SESSION_WINDOW_MS
+}
