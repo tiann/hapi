@@ -27,7 +27,7 @@ struct ToolCallBlockView: View {
 
     private func activityCard(_ presentation: ToolCardPresentation, preview: Bool) -> some View {
         VStack(alignment: .leading, spacing: 0) {
-            if block.tool.permission?.status == .pending,
+            if block.tool.permission?.status == .pending, let line = presentation.line,
                let command = chatTerminalCommand(block.tool.input) {
                 // Never rely on a clipped summary to approve a command.
                 let fullInput = VStack(alignment: .leading, spacing: 0) {
@@ -35,7 +35,7 @@ struct ToolCallBlockView: View {
                     ToolTextContent(language: "bash", code: command, wrap: true)
                         .padding(.horizontal, 12)
                 }
-                if !preview, presentation.line?.text == command, presentation.commandTitle || presentation.subtitle != nil {
+                if !preview, line.text == command, presentation.commandTitle || presentation.subtitle != nil {
                     ViewThatFits(in: .horizontal) {
                         headerRow(presentation).fixedSize(horizontal: true, vertical: true)
                         fullInput

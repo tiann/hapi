@@ -88,7 +88,12 @@ struct ToolSummary<Content: View>: View {
             let card = resolved?.key == key ? resolved?.card : key.cached
             content(card ?? key.preview(tool), card == nil)
                 .task(id: key) {
-                    guard card == nil else { return }
+                    guard resolved?.key != key else { return }
+                    // Keep a visible row resolved even if NSCache evicts its entry.
+                    if let cached = key.cached {
+                        resolved = (key, cached)
+                        return
+                    }
                     let card = await Task.detached(priority: .userInitiated) { [tool] in
                         toolSummaryPresentation(tool, basePath: key.basePath, width: key.width)
                     }.value

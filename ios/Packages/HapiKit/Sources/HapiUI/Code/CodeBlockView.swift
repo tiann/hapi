@@ -1,7 +1,8 @@
 import SwiftUI
 
 /// Fenced code block: rounded container with a header (language chip + copy
-/// button) and horizontally scrollable monospaced body. Highlighting runs off
+/// button) and monospaced body. The body scrolls horizontally by default;
+/// `wrap: true` fits it to the available width instead. Highlighting runs off
 /// the main thread through the injected `SyntaxHighlighting` engine and is
 /// applied when ready; until then (or when the engine declines) the code
 /// renders as plain text.

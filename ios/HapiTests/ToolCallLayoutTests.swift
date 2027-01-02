@@ -87,6 +87,15 @@ final class ToolCallLayoutTests: XCTestCase {
         XCTAssertGreaterThan(height(of: pending, size: .large), collapsed + 1000)
     }
 
+    func testPendingPatchDoesNotDisplayItsCommandFieldAsBash() {
+        var patch = block(name: "CodexPatch", command: script)
+        patch.tool.state = .pending
+        patch.tool.permission = ToolPermission(id: "approval", status: .pending)
+        let heightWithCommand = height(of: patch, size: .large)
+        patch.tool.input = .object([:])
+        XCTAssertEqual(heightWithCommand, height(of: patch, size: .large), accuracy: 1)
+    }
+
     func testLargeApprovalShowsOriginalInputBeforeSummaryFinishes() {
         let command = "echo " + String(repeating: "a", count: 4200) + String(repeating: "\ngit status", count: 1600)
         var pending = block(name: "Bash", command: command)
