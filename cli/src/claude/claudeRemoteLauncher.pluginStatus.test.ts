@@ -1,3 +1,4 @@
+import { idleLiveText } from '@/test/idleLiveText'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { RPC_METHODS } from '@hapi/protocol/rpcMethods'
 import { MessageQueue2 } from '@/utils/MessageQueue2'
@@ -39,6 +40,7 @@ it('shows plugin status lines in the session state, not in the transcript', asyn
     const transcript: unknown[] = []
     let agentState: Record<string, unknown> = {}
     const client = {
+        liveText: idleLiveText(),
         rpcHandlerManager: {
             registerHandler: (method: string, handler: (payload?: unknown) => unknown) => { rpcHandlers.set(method, handler) }
         },

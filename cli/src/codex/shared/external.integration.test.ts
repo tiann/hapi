@@ -5,6 +5,7 @@ import { access, chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/
 import { join } from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import { EventEmitter } from 'node:events';
+import { idleLiveText } from '@/test/idleLiveText';
 import type { Metadata, AgentState } from '@/api/types';
 import type { ApiSessionClient } from '@/api/apiSession';
 import type { SessionBootstrapResult } from '@/agent/sessionFactory';
@@ -21,6 +22,7 @@ class BridgeSession extends EventEmitter {
     readonly sessionId: string; metadata: Metadata; state: AgentState = {};
     messages: unknown[]; private seen: Set<string>; dead = false;
     user?: (message: { content: { text: string } }, id?: string) => void;
+    readonly liveText = idleLiveText();
     rpc = new Map<string, (params: unknown) => Promise<unknown>>();
     rpcHandlerManager = { registerHandler: (method: string, handler: (params: unknown) => Promise<unknown>) => { this.rpc.set(method, handler); } };
     constructor(cwd: string, overrides: Partial<Metadata>, previous?: BridgeSession) {
