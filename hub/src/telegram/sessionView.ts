@@ -7,7 +7,7 @@
 
 import { InlineKeyboard } from 'grammy'
 import type { Machine, Session } from '../sync/syncEngine'
-import { ACTIONS } from './callbacks'
+import { ACTIONS, requestCallbackToken } from './callbacks'
 import { createCallbackData, getSessionName } from './renderer'
 import { getAgentName } from '../notifications/sessionInfo'
 import { formatToolArgumentsDetailed } from '../notifications/toolArgs'
@@ -136,12 +136,11 @@ export function createNotificationKeyboard(session: Session, publicUrl: string):
     const canControl = session.active
 
     if (canControl && pending && !isInputRequestTool(pending.request.tool)) {
-        const requestId = pending.requestId
-        const reqPrefix = requestId.slice(0, 8)
+        const reqToken = requestCallbackToken(pending.requestId)
 
         keyboard
-            .text('Allow', createCallbackData(ACTIONS.APPROVE, session.id, reqPrefix))
-            .text('Deny', createCallbackData(ACTIONS.DENY, session.id, reqPrefix))
+            .text('Allow', createCallbackData(ACTIONS.APPROVE, session.id, reqToken))
+            .text('Deny', createCallbackData(ACTIONS.DENY, session.id, reqToken))
         keyboard.row()
 
         keyboard.webApp(

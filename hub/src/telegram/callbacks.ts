@@ -5,6 +5,7 @@
  * Simplified to only support APPROVE and DENY actions.
  */
 
+import { createHash } from 'node:crypto'
 import { InlineKeyboard } from 'grammy'
 import type { Session, SyncEngine } from '../sync/syncEngine'
 import { parseCallbackData, findSessionByPrefix } from './renderer'
@@ -61,7 +62,7 @@ export async function handleCallback(
                     return
                 }
 
-                const requestId = findRequestByPrefix(session, extra || '')
+                const requestId = findRequestByToken(session, extra || '')
                 if (!requestId) {
                     await ctx.answerCallback('Request not found or already processed')
                     return
@@ -81,7 +82,7 @@ export async function handleCallback(
                     return
                 }
 
-                const requestId = findRequestByPrefix(session, extra || '')
+                const requestId = findRequestByToken(session, extra || '')
                 if (!requestId) {
                     await ctx.answerCallback('Request not found or already processed')
                     return
@@ -105,13 +106,25 @@ export async function handleCallback(
 }
 
 /**
- * Find request ID by prefix
+ * Short token that identifies one permission request in callback data.
+ *
+ * Request IDs can share a long prefix (Shared Codex puts the host generation
+ * first), so a truncated ID cannot tell two requests of one session apart.
+ * A digest of the full ID fits Telegram's 64-byte callback limit and still
+ * names exactly one request.
  */
-function findRequestByPrefix(session: Session, prefix: string): string | undefined {
+export function requestCallbackToken(requestId: string): string {
+    return createHash('sha256').update(requestId).digest('base64url').slice(0, 16)
+}
+
+/**
+ * Find the pending request a button was made for
+ */
+function findRequestByToken(session: Session, token: string): string | undefined {
     const requests = session.agentState?.requests
-    if (!requests || !prefix) return undefined
+    if (!requests || !token) return undefined
 
     // No match means the button's request was already answered. Never fall
     // back to another pending request: the user has not seen that one.
-    return Object.keys(requests).find((reqId) => reqId.startsWith(prefix))
+    return Object.keys(requests).find((reqId) => requestCallbackToken(reqId) === token)
 }
