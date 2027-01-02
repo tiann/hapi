@@ -73,6 +73,7 @@ vi.mock('@/claude/utils/startHappyServer', () => ({
         harness.happyServerOptions = options;
         return {
             url: 'http://127.0.0.1:45678/',
+            token: 'session-token',
             toolNames: ['list_peers', 'search_peers', 'ping_peer', 'inspect_peer', 'spawn_peer'],
             stop: () => {
                 harness.happyServerStopCount += 1;
@@ -263,7 +264,9 @@ describe('runPi startup', () => {
         });
         expect(harness.transportOptions?.env).toMatchObject({
             HAPI_PI_MCP_URL: 'http://127.0.0.1:45678/',
+            HAPI_MCP_TOKEN: 'session-token',
         });
+        expect(JSON.stringify(harness.transportOptions?.args)).not.toContain('session-token');
         expect(harness.happyServerStopCount).toBe(1);
     });
 

@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
 import { tmpdir } from 'node:os'
 
 const {
@@ -49,9 +49,11 @@ function stripAnsi(value: string): string {
 describe('doctorInlineMedia', () => {
     afterEach(() => {
         isBunCompiledMock.mockReturnValue(false)
+        vi.unstubAllEnvs()
     })
 
     it('formatInlineMediaCommand uses repo scripts path', () => {
+        vi.stubEnv('HAPI_HOME', undefined)
         const script = inlineMediaHelperScriptPath()
         if (script === null) {
             throw new Error('expected a repo checkout path when not running a compiled binary')
@@ -62,6 +64,7 @@ describe('doctorInlineMedia', () => {
     })
 
     it('formatInlineMediaCommand shell-quotes paths with spaces and metacharacters', () => {
+        vi.stubEnv('HAPI_HOME', undefined)
         const cmd = formatInlineMediaCommand(
             '/tmp/my repo/cli/src/ui/doctorInlineMedia.ts',
             'abc12345',
@@ -72,6 +75,12 @@ describe('doctorInlineMedia', () => {
         expect(cmd).toMatch(/^cd '.+my repo[\\/]cli' && bun scripts\/tooling\/hapi-display-image\.mjs /)
         expect(cmd).toContain("'abc12345'")
         expect(cmd).toContain("'/tmp/my pics/shot.png'")
+    })
+
+    it('formatInlineMediaCommand resolves a relative HAPI_HOME before the cd', () => {
+        vi.stubEnv('HAPI_HOME', 'my home')
+        expect(formatInlineMediaCommand('/repo/scripts/tooling/x.mjs', 'abc'))
+            .toContain(`hapi-display-image.mjs --hapi-home ${shellSingleQuote(resolve('my home'))} 'abc'`)
     })
 
     it('shellSingleQuote escapes embedded single quotes for POSIX', () => {

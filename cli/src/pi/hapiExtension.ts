@@ -72,6 +72,7 @@ export default function hapiPiExtension(pi) {
         String(process.env.HAPI_DISABLE_PEER_TOOLS || '').toLowerCase()
     );
     const mcpUrl = String(process.env.HAPI_PI_MCP_URL || '').trim();
+    const mcpAuthHeaders = { Authorization: 'Bearer ' + String(process.env.HAPI_MCP_TOKEN || '') };
     let peerToolsAvailable = false;
 
     if (!peerToolsDisabled && mcpUrl) {
@@ -79,6 +80,7 @@ export default function hapiPiExtension(pi) {
             try {
                 pi.registerMcpServer(MCP_SERVER_NAME, {
                     url: mcpUrl,
+                    headers: mcpAuthHeaders,
                     exposure: 'direct',
                     description: 'HAPI peer-session tools for this HAPI session'
                 });
@@ -126,6 +128,7 @@ export default function hapiPiExtension(pi) {
         async function callMcpTool(toolName, args, signal) {
             async function doCall(sessionId) {
                 const headers = {
+                    ...mcpAuthHeaders,
                     'Content-Type': 'application/json',
                     'Accept': 'application/json, text/event-stream'
                 };
@@ -161,6 +164,7 @@ export default function hapiPiExtension(pi) {
                 const initRes = await fetch(serverUrl, {
                     method: 'POST',
                     headers: {
+                        ...mcpAuthHeaders,
                         'Content-Type': 'application/json',
                         'Accept': 'application/json, text/event-stream'
                     },
