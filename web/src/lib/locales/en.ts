@@ -919,6 +919,8 @@ export default {
   'file.page.htmlOpenInNewWindow': 'Open in new window',
   'file.page.missingPath': 'No file path provided.',
   'file.page.binary': 'This looks like a binary file. It cannot be displayed.',
+  'file.page.videoTooLarge': 'Video is too large to preview inline (limit {limit} MiB).',
+  'file.page.videoUnsupported': 'This video format cannot be played in this browser.',
   'file.page.imagePreviewAlt': 'Image preview for {name}',
   'file.page.empty': 'File is empty.',
   'file.page.noChanges': 'No changes to display.',

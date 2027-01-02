@@ -877,6 +877,8 @@ export default {
   'file.page.htmlOpenInNewWindow': '在新窗口打开',
   'file.page.missingPath': '未提供文件路径。',
   'file.page.binary': '该文件看起来是二进制文件，无法显示。',
+  'file.page.videoTooLarge': '视频过大，无法内联预览（上限 {limit} MiB）。',
+  'file.page.videoUnsupported': '当前浏览器无法播放此视频格式。',
   'file.page.imagePreviewAlt': '{name} 图片预览',
   'file.page.empty': '文件为空。',
   'file.page.noChanges': '没有可显示的变更。',

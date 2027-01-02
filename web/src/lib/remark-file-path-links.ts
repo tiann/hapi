@@ -14,9 +14,9 @@ const TRAILING_PUNCTUATION = new Set(['.', ',', ';', ':', '!', '?'])
 // and common languages not already covered. TLD-lookalikes (org/com/io/dev/co)
 // are deliberately excluded so URLs like "example.org" don't autolink.
 export const COMMON_FILE_EXTENSIONS = new Set([
-    'adoc', 'astro', 'avi', 'avif', 'bat', 'bmp', 'c', 'cfg', 'cjs', 'conf', 'cpp', 'css', 'csv',
+    'adoc', 'astro', 'avif', 'bat', 'bmp', 'c', 'cfg', 'cjs', 'conf', 'cpp', 'css', 'csv',
     'env', 'gif', 'go', 'gql', 'gradle', 'graphql', 'h', 'hpp', 'html', 'ico', 'ini', 'java',
-    'jpeg', 'jpg', 'js', 'json', 'jsx', 'kt', 'lock', 'm4v', 'md', 'mdx', 'mjs', 'mkv', 'mmd', 'mov', 'mp4', 'ogv', 'php', 'png',
+    'jpeg', 'jpg', 'js', 'json', 'jsx', 'kt', 'lock', 'm4v', 'md', 'mdx', 'mjs', 'mmd', 'mov', 'mp4', 'ogv', 'php', 'png',
     'prisma', 'properties', 'proto', 'ps1', 'puml', 'py', 'rb', 'rs', 'rst', 'scss', 'sh',
     'sql', 'svelte', 'svg', 'swift', 'tex', 'toml', 'ts', 'tsv', 'tsx', 'txt', 'vue', 'webm', 'webp',
     'xml', 'yaml', 'yml', 'zsh'

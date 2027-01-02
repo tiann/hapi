@@ -918,6 +918,8 @@ export default {
   'file.page.htmlOpenInNewWindow': 'Відкрити в новому вікні',
   'file.page.missingPath': 'Не вказано шлях до файлу.',
   'file.page.binary': 'Це виглядає як двійковий файл. Його не можна відобразити.',
+  'file.page.videoTooLarge': 'Відео завелике для вбудованого перегляду (ліміт {limit} MiB).',
+  'file.page.videoUnsupported': 'Цей формат відео не підтримується в цьому браузері.',
   'file.page.imagePreviewAlt': 'Попередній перегляд зображення для {name}',
   'file.page.empty': 'Файл порожній.',
   'file.page.noChanges': 'Немає змін для відображення.',

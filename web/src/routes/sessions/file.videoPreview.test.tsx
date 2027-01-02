@@ -81,7 +81,22 @@ describe('FilePage video preview', () => {
         expect(fallback.querySelector('button')).not.toBeNull()
     })
 
-    it('shows a clear size-limit message when a video exceeds the bounded preview limit', async () => {
+    it('shows a clear size-limit message with an explicit download action for a 20 MiB video', async () => {
+        readSessionFileMock.mockResolvedValue({
+            success: false,
+            error: 'File too large',
+            reason: 'too-large',
+            size: 20 * 1024 * 1024
+        })
+        renderPage()
+
+        const box = await waitFor(() => screen.getByTestId('video-too-large'))
+        expect(box).toHaveTextContent('Video is too large to preview inline (limit 10 MiB).')
+        expect(box.querySelector('button')).not.toBeNull()
+        expect(screen.queryByTestId('video-preview')).toBeNull()
+    })
+
+    it('hides the download button when a video exceeds the 25 MiB safe transfer bound', async () => {
         readSessionFileMock.mockResolvedValue({
             success: false,
             error: 'File too large',
@@ -90,9 +105,9 @@ describe('FilePage video preview', () => {
         })
         renderPage()
 
-        await waitFor(() => {
-            expect(screen.getByText('Video is too large to preview inline (limit 10 MiB).')).toBeInTheDocument()
-        })
+        const box = await waitFor(() => screen.getByTestId('video-too-large'))
+        expect(box).toHaveTextContent('Video is too large to preview inline (limit 10 MiB).')
+        expect(box.querySelector('button')).toBeNull()
         expect(screen.queryByTestId('video-preview')).toBeNull()
     })
 })
