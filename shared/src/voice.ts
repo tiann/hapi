@@ -222,7 +222,7 @@ export interface VoiceAgentConfig {
     }
 }
 
-export const ELEVENLABS_AGENT_LLM = 'gemini-3.8-flash'
+export const ELEVENLABS_AGENT_LLM = 'gemini-helium'
 
 /**
  * Build the agent configuration for Hapi Voice Assistant.
