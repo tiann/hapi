@@ -29,9 +29,9 @@ function rank(command: string): number {
 function scan(source: string): Step[] | null {
     const steps: Step[] = []
     const stack: string[] = []
-    const docs: string[] = []
+    const docs: { delimiter: string; stripTabs: boolean }[] = []
     // Sticky matches advance one cursor, including inside quoted substitutions.
-    const token = /\\[\s\S]|'[^']*'|`(?:\\[\s\S]|[^`\\])*`|\$\(|<<<|<<-?\s*(['"]?)([\w.-]+)\1|;;|&&|\|\||[^\s;&|()<>"'`\\$]+|[^\S\n]+|[\s\S]/y
+    const token = /\\[\s\S]|'[^']*'|`(?:\\[\s\S]|[^`\\])*`|\$\(|<<<|<<-?\s*(['"]?)([\w.-]+)\1|;;|&&|\|\||\|&|[^\s;&|()<>"'`\\$]+|[^\S\n]+|[\s\S]/y
     const quoted = /\\[\s\S]|\$\(|[^"\\$]+|[\s\S]/y
     const nesting: string[] = []
     let nestedStart = 0
@@ -76,16 +76,17 @@ function scan(source: string): Step[] | null {
             token.lastIndex = end < 0 ? source.length : end
             continue
         }
-        if (match[2]) docs.push(match[2])
+        if (match[2]) docs.push({ delimiter: match[2], stripTabs: word.startsWith('<<-') })
         if (word === '\n' && docs.length) {
             let hint = ''
-            for (const delimiter of docs) {
+            for (const { delimiter, stripTabs } of docs) {
                 const body = token.lastIndex
                 while (true) {
                     const offset = token.lastIndex
                     const newline = source.indexOf('\n', offset)
                     const end = newline < 0 ? source.length : newline
-                    if (source.slice(offset, end).replace(/^\t*/, '').trimEnd() === delimiter) {
+                    const line = source.slice(offset, end)
+                    if ((stripTabs ? line.replace(/^\t+/, '') : line) === delimiter) {
                         hint ||= tellingLine(source.slice(body, offset))
                         token.lastIndex = newline < 0 ? end : end + 1
                         break
@@ -117,7 +118,7 @@ function scan(source: string): Step[] | null {
 
         const background = word === '&' && source[match.index - 1] !== '>' && source[token.lastIndex] !== '>'
         let include = true
-        if (word === '\n' && ['do', 'then', 'else', '{', '|', '(', '&&', '||'].includes(previous)) {
+        if (word === '\n' && ['do', 'then', 'else', '{', '|', '|&', '(', '&&', '||'].includes(previous)) {
             word = ' '
         } else if (background || [';', '\n', '&&', '||', ';;'].includes(word)) {
             start = true
@@ -155,7 +156,7 @@ function scan(source: string): Step[] | null {
                 finishInner()
                 include = false
             } else {
-                start = word === '|'
+                start = word === '|' || word === '|&'
             }
             previous = word
         }
@@ -183,15 +184,18 @@ function join(steps: Step[]): string {
     return steps.map(({ op, text }, i) => (i ? (op === ';' ? '; ' : ' ' + op + ' ') : '') + text).join('')
 }
 
-export function formatTerminalCommandTitle(command: string, described = false): string {
+export function formatTerminalCommandTitle(command: string, described = false): { text: string; suffix: string } {
     const limit = described ? 72 : 144
     const source = command.trim()
     const steps = scan(source)
-    if (!steps?.length) return Array.from(source.slice(0, 2 * limit)).slice(0, limit).join('').replace(/\n/g, ' ')
+    if (!steps?.length) {
+        const text = Array.from(source.slice(0, 2 * limit)).slice(0, limit).join('').replace(/\n/g, ' ')
+        return { text, suffix: '' }
+    }
     const real = steps.filter(step => step.rank !== 3)
     if (real.length < 2) for (const step of steps) step.text = step.hinted
     const full = join(steps)
-    if (full.length <= 2 * limit && Array.from(full).length <= limit) return full
+    if (full.length <= 2 * limit && Array.from(full).length <= limit) return { text: full, suffix: '' }
 
     // Within a rank prefer the first and last steps, then fill in source order.
     const candidates = real.length ? real : steps
@@ -222,5 +226,5 @@ export function formatTerminalCommandTitle(command: string, described = false): 
         left -= size
         step.text = cut(step.text, size)
     })
-    return join(visible) + suffix
+    return { text: join(visible) + suffix, suffix }
 }

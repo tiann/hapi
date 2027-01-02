@@ -24,6 +24,10 @@ describe('terminal commands', () => {
         const metadata = { path: '/demo', host: 'local' }
         expect(getToolPresentation({ ...base, input, metadata })).toMatchObject({ title: 'ls -la', terminal: { directory: null } })
         expect(getToolPresentation({ ...base, input }).terminal?.directory).toBe('/demo')
+        const standalone = { command: 'cd\n/bin/pwd && ls', cwd: '/outside' }
+        expect(getToolPresentation({ ...base, input: standalone })).toMatchObject({
+            title: 'cd; /bin/pwd && ls', terminal: { directory: '/outside' }
+        })
     })
 
     it.each(['Bash', 'CodexBash', 'shell_command', 'run_shell_command'])('uses the command fallback for %s', (toolName) => {

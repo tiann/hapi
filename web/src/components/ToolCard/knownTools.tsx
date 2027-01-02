@@ -56,24 +56,24 @@ function terminalPresentation(opts: ToolOpts): ToolPresentation {
     let command = action?.type === 'unknown' && action.command !== raw ? action.command : unwrapShell(raw)
     let directory = getInputStringAny(opts.input, ['workdir', 'working_directory', 'cwd'])
     // Only peel a simple, literal leading cd. Keep conditional fallbacks and expansions intact.
-    const cd = /^cd\s+(?:'([^']+)'|"([^"$`\\]+)"|([\w./~-]+))[ \t]*(?:&&|;|\n)\s*(?=\S)/.exec(command)
+    const cd = /^cd[ \t]+(?:'([^']+)'|"([^"$`\\]+)"|([\w./~-]+))[ \t]*(?:&&|;|\n)\s*(?=\S)/.exec(command)
     if (cd) {
         directory = cd[1] ?? cd[2] ?? cd[3]
         command = command.slice(cd[0].length)
     }
-    const summary = formatTerminalCommandTitle(command, !!title)
+    const { text: summary, suffix } = formatTerminalCommandTitle(command, !!title)
     const result = codex && isObject(opts.result) ? opts.result : null
     return {
         icon: read ? <EyeIcon className={DEFAULT_ICON_CLASS} /> : <TerminalIcon className={DEFAULT_ICON_CLASS} />,
         title: title || summary || 'Terminal',
         subtitle: title && summary && summary !== title ? summary : null,
-        terminal: { commandTitle: !title, directory: directory === opts.metadata?.path ? null : directory },
+        terminal: { commandTitle: !title, suffix, directory: directory === opts.metadata?.path ? null : directory },
         minimal: ![result?.stdout, result?.stderr].some(value => typeof value === 'string' && value.trim())
     }
 }
 
 export type ToolPresentation = {
-    terminal?: { commandTitle: boolean; directory: string | null }
+    terminal?: { commandTitle: boolean; suffix: string; directory: string | null }
     icon: ReactNode
     title: string
     subtitle: string | null

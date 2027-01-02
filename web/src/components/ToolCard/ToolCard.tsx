@@ -495,6 +495,7 @@ function ToolCardInner(props: ToolCardProps & { closedByReceipt: boolean }) {
     const isCodexAgentCard = toolName === 'CodexAgent'
     const isTerminalTool = isTerminalToolBlock(props.block)
     const useCompactTerminalCard = shouldUseCompactTerminalToolCard(toolName, props.terminalToolDisplayMode, isTerminalTool)
+    const suffix = useCompactTerminalCard ? presentation.terminal?.suffix : null
     const permission = props.block.tool.permission
     const isRequestUserInput = isRequestUserInputToolName(toolName)
     const showInline = (isRequestUserInput && permission?.answerSubmitted === true)
@@ -554,9 +555,14 @@ function ToolCardInner(props: ToolCardProps & { closedByReceipt: boolean }) {
                 {subtitle ? (
                     <CardDescription className={cn(
                         'font-mono text-xs text-[var(--app-tool-card-subtitle)]',
-                        isCodexAgentCard || useCompactTerminalCard ? 'truncate whitespace-nowrap' : 'break-all'
+                        suffix ? 'flex whitespace-nowrap' : isCodexAgentCard || useCompactTerminalCard ? 'truncate whitespace-nowrap' : 'break-all'
                     )}>
-                        {truncate(subtitle, 160)}
+                        {suffix ? (
+                            <>
+                                <span className="truncate">{subtitle.slice(0, -suffix.length)}</span>
+                                <span className="shrink-0 whitespace-pre">{suffix}</span>
+                            </>
+                        ) : truncate(subtitle, 160)}
                     </CardDescription>
                 ) : null}
             </div>

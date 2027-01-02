@@ -1,11 +1,15 @@
 import { describe, expect, it } from 'vitest'
-import { formatTerminalCommandTitle as format } from './terminalCommand'
+import { formatTerminalCommandTitle } from './terminalCommand'
+
+function format(command: string, described = false) {
+    return formatTerminalCommandTitle(command, described).text
+}
 
 describe('terminal command titles', () => {
     const setup = 'echo ' + 'starting '.repeat(20)
 
     it('keeps short commands, quoting and connectors intact', () => {
-        expect(format('echo "a;b" &&\nls | head & wait')).toBe('echo "a;b" && ls | head & wait')
+        expect(format('echo "a;b" &&\nls |& head & wait')).toBe('echo "a;b" && ls |& head & wait')
     })
 
     it('prefers important steps, keeping gaps, source order and the non-setup count', () => {
@@ -25,6 +29,10 @@ describe('terminal command titles', () => {
         const script = "python <<'END'\nimport sys\nprint('a;b')\nEND"
         expect(format(script)).toBe("python <<'END' print('a;b') …")
         expect(format(script + '\nls')).toBe("python <<'END' …; ls")
+    })
+
+    it('requires an exact heredoc terminator', () => {
+        expect(format('cat <<END\nEND \nbun test\nEND\nls')).toBe('cat <<END …; ls')
     })
 
     it('handles quotes inside substitutions and a heredoc ending at EOF', () => {
