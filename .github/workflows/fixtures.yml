@@ -6,6 +6,8 @@ on:
             - main
         paths:
             - 'web/src/chat/**'
+            - 'web/src/components/ToolCard/**'
+            - 'web/src/lib/toolInputUtils.ts'
             - 'web/src/lib/message-window-store.ts'
             - 'web/src/lib/sessionPatch.ts'
             - 'web/src/lib/messages.ts'
@@ -16,6 +18,8 @@ on:
     pull_request:
         paths:
             - 'web/src/chat/**'
+            - 'web/src/components/ToolCard/**'
+            - 'web/src/lib/toolInputUtils.ts'
             - 'web/src/lib/message-window-store.ts'
             - 'web/src/lib/sessionPatch.ts'
             - 'web/src/lib/messages.ts'

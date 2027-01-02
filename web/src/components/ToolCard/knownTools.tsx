@@ -38,7 +38,7 @@ function getTerminalTitle(opts: ToolOpts, command: string): string | null {
     // ACP can repeat either the tool id or the entire command as its title.
     const descriptions = [getInputStringAny(opts.input, ['description']), opts.description]
     return descriptions.map(value => value?.trim()).find(value =>
-        value && value.toLowerCase() !== opts.toolName.toLowerCase() && value !== command.trim()) ?? null
+        value && value.toLowerCase() !== opts.toolName.toLowerCase() && !/^(?:bash|shell|terminal)$/i.test(value) && value !== command.trim()) ?? null
 }
 
 // Characters that fit a 390px phone: a title gets two lines, a compact subtitle one. Group rows are narrower still.

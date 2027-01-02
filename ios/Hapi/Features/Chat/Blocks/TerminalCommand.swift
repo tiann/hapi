@@ -29,7 +29,7 @@ func unwrapShell(_ raw: String) -> String {
     guard let shell = command.prefixMatch(of: #/(?:/[\w./-]+/)?(?:bash|sh|zsh)\s+-l?c\s+/#) else { return command }
     var rest = command[shell.range.upperBound...]
     var script = ""
-    let part = #/'([^']*)'|"((?:[^"\\]|\\[\s\S])*)"|\\([\s\S])|([^\s'"\\]+)/#
+    let part = #/'([^']*)'|"((?:[^"\\]|\\[\s\S])*)"|\\([\s\S])|([^\s'"\\;&|<>()]+)/#
     while !rest.isEmpty {
         guard let match = rest.prefixMatch(of: part) else { return command }
         if let double = match.2 {

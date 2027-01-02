@@ -98,7 +98,10 @@ internal fun terminalPresentation(tool: ChatToolCall, basePath: String?, width: 
     val type = action?.get("type").asStringOrNull()
     val read = if (type == "read") action?.get("name").asStringOrNull() else null
     val title = listOfNotNull(getInputStringAny(input, listOf("description")), tool.description)
-        .map { it.trim() }.firstOrNull { it.isNotEmpty() && !it.equals(tool.name, true) && it != raw.trim() } ?: read
+        .map { it.trim() }.firstOrNull {
+            it.isNotEmpty() && !it.equals(tool.name, true) && it != raw.trim() &&
+                it.lowercase() !in listOf("bash", "shell", "terminal")
+        } ?: read
     val script = if (type == "unknown") getInputStringAny(action, listOf("command")) else null
     var command = unwrapShell(script ?: raw)
     var directory = getInputStringAny(input, listOf("workdir", "working_directory", "cwd"))

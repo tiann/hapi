@@ -90,7 +90,11 @@ private func terminalPresentation(_ tool: ChatToolCall, basePath: String?, width
     let read = type == "read" ? field(action, "name") : nil
     let title = [field(input, "description"), tool.description]
         .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
-        .first { !$0.isEmpty && $0.lowercased() != tool.name.lowercased() && $0 != raw.trimmingCharacters(in: .whitespacesAndNewlines) } ?? read
+        .first {
+            !$0.isEmpty && $0.lowercased() != tool.name.lowercased() &&
+                !["bash", "shell", "terminal"].contains($0.lowercased()) &&
+                $0 != raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        } ?? read
     let script = type == "unknown" ? field(action, "command") : nil
     var command = unwrapShell(script ?? raw)
     var directory = field(input, "workdir", "working_directory", "cwd")

@@ -99,6 +99,7 @@ export function getWorkingLabel(input: {
                 : phase === 'thinking' ? 'Thinking'
                     : phase === 'responding' ? 'Responding'
                         : getToolPresentation({
+                            narrowTerminal: 'row',
                             toolName: phase.tool.name,
                             input: phase.tool.input,
                             result: phase.tool.result,
