@@ -1,5 +1,5 @@
 import { singleCodexAction } from '@/chat/codexCommandPresentation'
-import { formatTerminalCommandTitle, unwrapShell, type TerminalSummary } from './terminalCommand'
+import { formatTerminalCommandTitle, joinArguments, unwrapShell, type TerminalSummary } from './terminalCommand'
 import type { ReactNode } from 'react'
 import type { SessionMetadataSummary } from '@/types/api'
 import { isObject } from '@hapi/protocol'
@@ -31,11 +31,7 @@ function getTerminalCommand(input: unknown): string | null {
     const command = getInputStringAny(input, ['command', 'cmd'])
     if (command) return command
     if (!isObject(input) || !Array.isArray(input.command)) return null
-    const parts = input.command.filter((part): part is string => typeof part === 'string')
-    // Quote the arguments, so that a commit message containing `;` does not read as another command.
-    return parts.length > 0
-        ? parts.map(part => /^[\w./:=@%+,~-]+$/.test(part) ? part : `'${part.replace(/'/g, `'\\''`)}'`).join(' ')
-        : null
+    return joinArguments(input.command) || null
 }
 
 function getTerminalTitle(opts: ToolOpts, command: string): string | null {
@@ -61,7 +57,7 @@ function terminalPresentation(opts: ToolOpts): ToolPresentation {
     let command = unwrapShell(action?.type === 'unknown' ? action.command : raw)
     let directory = getInputStringAny(opts.input, ['workdir', 'working_directory', 'cwd'])
     // Only peel a simple, literal leading cd. Keep conditional fallbacks and expansions intact.
-    const cd = /^cd[ \t]+(?:'([^']+)'|"([^"$`\\]+)"|([\w./~-]+))[ \t]*(?:&&|;|\n)\s*(?=\S)/.exec(command)
+    const cd = /^cd[ \t]+(?:'([^']+)'|"([^"$`\\]+)"|([\w./~][\w./~-]*))[ \t]*(?:&&|;|\n)\s*(?=\S)/.exec(command)
     if (cd) {
         const target = cd[1] ?? cd[2] ?? cd[3]
         directory = directory && directory !== opts.metadata?.path && !/^[/~]/.test(target) ? `${directory}/${target}` : target

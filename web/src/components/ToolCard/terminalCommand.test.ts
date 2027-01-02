@@ -49,6 +49,7 @@ describe('terminal command titles', () => {
         ['echo ok;# git push\nls', 'echo ok; ls'],
         ['echo do\ngit push', 'echo do; git push'],
         ['echo $((1 << 2))\ngit push', 'echo $((1 << 2)); git push'],
+        ['cat <&3; ls', 'cat <&3; ls'],
         ['cat <<\\END\nbun test\nEND\nls', 'cat <<\\END …; ls']
     ])('splits %j at real step boundaries', (script, title) => {
         expect(format(script)).toBe(title)
@@ -59,7 +60,7 @@ describe('terminal command titles', () => {
     })
 
     it('looks through any order of wrappers and assignments', () => {
-        expect(format('ls; timeout 5 env A=1 git push; bun test; ' + setup, true)).toBe('timeout 5 env A=1 git push; bun test +1')
+        expect(format('ls; timeout -k 9 5 env A=1 git push; bun test; ' + setup, true)).toBe('timeout -k 9 5 env A=1 git push; bun test +1')
     })
 
     it('falls back to the original prefix for broken quotes', () => {

@@ -12,7 +12,7 @@ function tellingLine(body: string): string {
 
 // Prefer destructive/remote operations, then writes and builds, then inspection, then setup.
 function rank(command: string): number {
-    const x = command.replace(/^(?:(?:\w+=\S*|timeout(?: -\S+)* \S+|env|time|nohup)\s+)+(?=\S)/, '')
+    const x = command.replace(/^(?:(?:\w+=\S*|timeout(?: -[ks] \S+| -\S+)* \S+|env|time|nohup)\s+)+(?=\S)/, '')
     if (/^rm\s/.test(x)) {
         const paths = x.replace(/\d?>\S+/g, '').trim().split(/\s+/).slice(1).filter(arg => !arg.startsWith('-'))
         if (paths.every(path => !path.includes('..') && /^["']?(?:\/tmp\/|\/var\/tmp\/|\$\{?\w*(?:TMP|tmp))/.test(path))) return 3
@@ -119,7 +119,7 @@ function scan(source: string): Step[] | null {
             word = source.slice(nestedStart, token.lastIndex)
         }
 
-        const background = word === '&' && source[match.index - 1] !== '>' && source[token.lastIndex] !== '>'
+        const background = word === '&' && !/[<>]/.test(source[match.index - 1] ?? '') && source[token.lastIndex] !== '>'
         let include = true
         if (word === '\n' && continued) {
             word = ' '
@@ -203,8 +203,15 @@ function summarize(steps: Step[], suffix: string): TerminalSummary {
     return { text: head + tail, head, tail }
 }
 
+// Quote argv entries, so that a commit message containing `;` does not read as another command.
+export function joinArguments(args: unknown[]): string {
+    return args.filter((arg): arg is string => typeof arg === 'string')
+        .map(arg => /^[\w./:=@%+,~-]+$/.test(arg) ? arg : `'${arg.replace(/'/g, `'\\''`)}'`).join(' ')
+}
+
 // Codex joins `bash -lc <script>` into one string, mixing quote styles inside the script word.
-export function unwrapShell(command: string): string {
+export function unwrapShell(source: string): string {
+    const command = source.trim()
     const shell = /^(?:\/[\w./-]+\/)?(?:bash|sh|zsh)\s+-l?c\s+/.exec(command)
     if (!shell) return command
     const part = /'([^']*)'|"((?:[^"\\]|\\[\s\S])*)"|\\([\s\S])|([^\s'"\\]+)/y
@@ -254,7 +261,7 @@ export function formatTerminalCommandTitle(command: string, limit = 144): Termin
     const hidden = candidates.length - visible.length
     const suffix = hidden ? ' +' + hidden : ''
     // Share the budget equally, redistributing space left over by short steps.
-    let left = limit - 3 * (visible.length - 1) - suffix.length
+    let left = limit - 4 * (visible.length - 1) - suffix.length
     const shortest = [...visible].sort((a, b) => a.text.length - b.text.length)
     shortest.forEach((step, i) => {
         const size = Math.min(Math.floor(left / (visible.length - i)), step.text.length)

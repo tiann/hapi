@@ -25,6 +25,7 @@ import { backgroundExitCode } from '@/chat/backgroundWork'
 import type { TerminalToolDisplayMode } from '@/hooks/useToolCardDisplayMode'
 import { useNarrowViewport } from '@/hooks/useNarrowViewport'
 import { TerminalLine } from '@/components/ToolCard/TerminalLine'
+import { joinArguments } from '@/components/ToolCard/terminalCommand'
 import { usePointerFocusRing } from '@/hooks/usePointerFocusRing'
 import { getInputStringAny, truncate } from '@/lib/toolInputUtils'
 import { resolveToolNameAlias } from '@/components/ToolCard/toolNameAliases'
@@ -336,7 +337,7 @@ function renderToolInput(block: ToolCallBlock, surface: 'inline' | 'dialog' = 'i
     const commandArray = isObject(input) && Array.isArray(input.command) ? input.command : null
     if (isTerminalToolBlock(block)) {
         const cmd = Array.isArray(commandArray)
-            ? commandArray.filter((part) => typeof part === 'string').join(' ')
+            ? joinArguments(commandArray)
             : getInputStringAny(input, ['command', 'cmd'])
         if (cmd) {
             return <CodeBlock code={cmd} language="bash" title="Command" collapseLongContent={collapseLongContent} {...codeBlockSurfaceProps} />
