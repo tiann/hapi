@@ -260,7 +260,7 @@ export function formatTerminalCommandTitle(command: string, limit = 144): Termin
         if (!selected.has(step)) continue
         if (i && !selected.has(steps[i - 1])) step.op = '·'
         step.text = step.text.replace(/^(for \w+ in )([^;]{25,}?)(; do)/,
-            (_, prefix, list, suffix) => prefix + list.slice(0, 20).trimEnd() + '…' + suffix)
+            (_, prefix, list, suffix) => prefix + Array.from(list.slice(0, 40)).slice(0, 20).join('').trimEnd() + '…' + suffix)
     }
     const hidden = candidates.length - visible.length
     const suffix = hidden ? ' +' + hidden : ''

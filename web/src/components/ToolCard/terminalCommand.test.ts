@@ -29,6 +29,11 @@ describe('terminal command titles', () => {
         expect(format('timeout ' + '-k '.repeat(5000)).length).toBeLessThanOrEqual(144)
     })
 
+    it('never cuts an emoji in half when shortening a list', () => {
+        const command = 'for x in ' + 'a'.repeat(19) + '🍐 more pears; do rm "$x"; done; ls; bun test; ' + setup
+        expect(format(command)).toContain('a🍐…; do rm')
+    })
+
     it('keeps function declarations together', () => {
         expect(format('f(){\nls; pwd; }; f')).toBe('f(){ ls; pwd; }; f')
     })
