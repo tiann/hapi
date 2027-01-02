@@ -49,6 +49,8 @@ vi.mock('./utils/permissionHandler', () => ({
         onMessage(): void {}
         handleToolCall = async () => ({ behavior: 'allow', updatedInput: {} })
         reset(): void {}
+        forgetGrants() {}
+        getGrantedRules() { return [] }
         isAborted(): boolean { return false }
         handleModeChange(): void {}
         denyPendingForSteer = harness.denyPendingForSteer
@@ -213,11 +215,11 @@ describe('claudeRemoteLauncher steer', () => {
         }
     })
 
-    it('keeps a non-isolated Claude command queued before checking its mode', async () => {
+    it.each(['/compact', '/clear'])('keeps a non-isolated %s queued before checking its mode', async (command) => {
         const { client, queue, steer, stop } = await startTurn()
         try {
             queue.push('Follow up', DEFAULT_MODE, 'before')
-            queue.push('/compact', { permissionMode: 'plan' }, 'command')
+            queue.push(command, { permissionMode: 'plan' }, 'command')
             queue.push('Check the result', DEFAULT_MODE, 'after')
 
             await expect(steer('command')).resolves.toEqual({

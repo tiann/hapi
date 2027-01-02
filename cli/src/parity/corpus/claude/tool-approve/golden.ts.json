@@ -964,6 +964,29 @@
                   },
                   "createdAt": "<ts>",
                   "inputInTranscript": true,
+                  "options": [
+                    {
+                      "action": "allow",
+                      "id": "hapi:allow",
+                      "kind": "allow",
+                      "label": "Allow",
+                      "scope": "once"
+                    },
+                    {
+                      "action": "allow_same_request",
+                      "id": "hapi:allow_same_request",
+                      "kind": "allow",
+                      "label": "Don't ask again for this request in this session",
+                      "scope": "session"
+                    },
+                    {
+                      "action": "deny",
+                      "id": "hapi:deny",
+                      "kind": "deny",
+                      "label": "Deny",
+                      "scope": "once"
+                    }
+                  ],
                   "tool": "Bash"
                 }
               },
@@ -986,6 +1009,29 @@
                   },
                   "createdAt": "<ts>",
                   "inputInTranscript": true,
+                  "options": [
+                    {
+                      "action": "allow",
+                      "id": "hapi:allow",
+                      "kind": "allow",
+                      "label": "Allow",
+                      "scope": "once"
+                    },
+                    {
+                      "action": "allow_same_request",
+                      "id": "hapi:allow_same_request",
+                      "kind": "allow",
+                      "label": "Don't ask again for this request in this session",
+                      "scope": "session"
+                    },
+                    {
+                      "action": "deny",
+                      "id": "hapi:deny",
+                      "kind": "deny",
+                      "label": "Deny",
+                      "scope": "once"
+                    }
+                  ],
                   "tool": "Bash"
                 }
               },

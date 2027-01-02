@@ -215,7 +215,7 @@ class ClaudeRemoteLauncher extends RemoteLauncherBase {
                 const admitted = openQueuedSteer(
                     session.queue, session.client, localId,
                     (item) => item.modeHash === active.modeHash,
-                    (message) => parseSpecialCommand(message).type !== null
+                    (message) => parseSpecialCommand(message).type !== null || getClaudeNativeSlashCommand(message) === 'clear'
                 );
                 if ('error' in admitted) return { steered: false, error: admitted.error };
                 const steer = admitted.steer;
@@ -645,6 +645,7 @@ class ClaudeRemoteLauncher extends RemoteLauncherBase {
                         session.clearSessionId();
                     }
                     permissionHandler.reset();
+                    permissionHandler.forgetGrants();
                     sdkToLogConverter.resetParentChain();
                     backgroundWork.reset();
                     session.consumeOneTimeFlags();
@@ -685,6 +686,7 @@ class ClaudeRemoteLauncher extends RemoteLauncherBase {
                         path: session.path,
                         claudeArgs: spawnArgs,
                         allowedTools: session.allowedTools ?? [],
+                        grantedRules: permissionHandler.getGrantedRules(),
                         mcpServers: session.mcpServers,
                         hookSettingsPath: session.hookSettingsPath,
                         canCallTool: permissionHandler.handleToolCall,
@@ -767,11 +769,17 @@ class ClaudeRemoteLauncher extends RemoteLauncherBase {
                                     return null;
                                 }
                                 const command = msg.isolate ? parseSpecialCommand(msg.message).type : null;
+                                // Claude keeps granted rules across an in-process /clear, /reset or
+                                // /new, so the new conversation starts in a new process.
+                                const dropsGrants = permissionHandler.getGrantedRules().length > 0
+                                    && !spawnArgs?.includes('--disable-slash-commands')
+                                    && getClaudeNativeSlashCommand(msg.message) === 'clear';
+                                if (dropsGrants) permissionHandler.forgetGrants();
                                 const canRunIsolatedInProcess = deliveredMessageThisAttempt
                                     && correlatesResults
                                     && !spawnArgs?.includes('--disable-slash-commands')
                                     && (command === 'compact' || command === 'clear');
-                                const requiresIsolationRestart = msg.isolate && !canRunIsolatedInProcess;
+                                const requiresIsolationRestart = dropsGrants || (msg.isolate && !canRunIsolatedInProcess);
                                 // An effort-only change is applied to the running process.
                                 // The batch is already dequeued, so park it first: if Claude
                                 // refuses, times out or exits meanwhile, it stays in `pending`

@@ -15,6 +15,16 @@ export const PermissionRequestHookSchema = z.object({
 
 export type PermissionRequestHook = z.infer<typeof PermissionRequestHookSchema>
 
+export const AddAllowRulesSchema = z.object({
+    type: z.literal('addRules'),
+    rules: z.array(z.object({ toolName: z.string(), ruleContent: z.string().optional() })),
+    behavior: z.literal('allow'),
+    destination: z.literal('session')
+})
+
+export type AddAllowRules = z.infer<typeof AddAllowRulesSchema>
+export type PermissionRule = AddAllowRules['rules'][number]
+
 export const LocalPermissionDecisionSchema = z.object({
     behavior: z.enum(['allow', 'deny']),
     updatedInput: z.record(z.string(), z.unknown()).optional(),
@@ -25,12 +35,7 @@ export const LocalPermissionDecisionSchema = z.object({
             mode: z.enum(['default', 'acceptEdits', 'auto', 'bypassPermissions', 'plan']),
             destination: z.literal('session')
         }),
-        z.object({
-            type: z.literal('addRules'),
-            rules: z.array(z.object({ toolName: z.string(), ruleContent: z.string().optional() })),
-            behavior: z.literal('allow'),
-            destination: z.literal('session')
-        })
+        AddAllowRulesSchema
     ])).optional()
 })
 

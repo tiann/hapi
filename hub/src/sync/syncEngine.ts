@@ -58,6 +58,7 @@ import { resolveForkBoundary, resolveRewindBoundary, invokedTailRows, sameInvoke
 import { buildForkSessionSummary } from './forkSessionSummary'
 import { isMachineSpawnPreallocatedStub } from '../store/sessions'
 import {
+    PermissionDecisionRejectedError,
     RpcGateway,
     RpcTargetMissingError,
     RunnerStopRpcError,
@@ -3493,6 +3494,17 @@ export class SyncEngine {
         this.messageService.sweepImmediateQueuedOnSessionEnd(sessionId, invokedAt, holdUndelivered)
     }
 
+    /**
+     * Telegram, voice and phone notifications send no option. They can approve or
+     * deny, but not choose between answers such as the plans Kimi offers.
+     */
+    private assertSingleAnswer(sessionId: string, requestId: string, kind: 'allow' | 'deny'): void {
+        const options = this.getSession(sessionId)?.agentState?.requests?.[requestId]?.options ?? []
+        if (options.filter((option) => option.kind === kind && option.scope === 'once').length > 1) {
+            throw new PermissionDecisionRejectedError('answer', 'This request has several answers. Open the session to choose one.')
+        }
+    }
+
     async approvePermission(
         sessionId: string,
         requestId: string,
@@ -3500,22 +3512,26 @@ export class SyncEngine {
         allowTools?: string[],
         decision?: 'approved' | 'approved_for_session' | 'denied' | 'abort',
         answers?: Record<string, string[]> | Record<string, { answers: string[] }>,
-        instanceId?: string
+        instanceId?: string,
+        optionId?: string
     ): Promise<PermissionDecisionResponse['acknowledgement']> {
+        if (!optionId) this.assertSingleAnswer(sessionId, requestId, 'allow')
         // Do not clear agentState.requests here on PermissionRequestNotFoundError.
         // A concurrent first answer may still be finalizing asynchronously; hub-side
         // cancel would race it into "canceled" and drop the real decision
         // (tiann/hapi#2415 review). CLI orphan finalize owns sticky-badge cleanup.
-        return this.rpcGateway.approvePermission(sessionId, requestId, mode, allowTools, decision, answers, instanceId)
+        return this.rpcGateway.approvePermission(sessionId, requestId, mode, allowTools, decision, answers, instanceId, optionId)
     }
 
     async denyPermission(
         sessionId: string,
         requestId: string,
         decision?: 'approved' | 'approved_for_session' | 'denied' | 'abort',
-        instanceId?: string
+        instanceId?: string,
+        optionId?: string
     ): Promise<PermissionDecisionResponse['acknowledgement']> {
-        return this.rpcGateway.denyPermission(sessionId, requestId, decision, instanceId)
+        if (!optionId && decision !== 'abort') this.assertSingleAnswer(sessionId, requestId, 'deny')
+        return this.rpcGateway.denyPermission(sessionId, requestId, decision, instanceId, optionId)
     }
 
     async abortSession(sessionId: string): Promise<void> {

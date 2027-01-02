@@ -22,6 +22,8 @@ vi.mock('./utils/permissionHandler', () => ({
         onMessage(): void {}
         handleToolCall = async () => ({ behavior: 'allow', updatedInput: {} })
         reset(): void {}
+        forgetGrants() {}
+        getGrantedRules() { return [] }
         isAborted(): boolean { return false }
         handleModeChange(): void {}
         denyPendingForSteer(): void {}

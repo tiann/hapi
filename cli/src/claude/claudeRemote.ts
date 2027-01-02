@@ -110,6 +110,8 @@ export async function claudeRemote(opts: {
     claudeEnvVars?: Record<string, string>,
     claudeArgs?: string[],
     allowedTools: string[],
+    /** Rules the user granted earlier in this conversation, for the new process to start with. */
+    grantedRules?: string[],
     hookSettingsPath: string,
     signal?: AbortSignal,
     canCallTool: (toolName: string, input: unknown, mode: EnhancedMode, options: { signal: AbortSignal }) => Promise<PermissionResult>,
@@ -538,6 +540,12 @@ export async function claudeRemote(opts: {
         updateThinking(false);
         closeSteering();
         throw e;
+    }
+
+    if (opts.grantedRules?.length) {
+        response.setAllowRules(opts.grantedRules).catch((e) => {
+            logger.debug('[claudeRemote] could not restore the granted permission rules', e);
+        });
     }
 
     // plan/auto are enforced by Claude itself, so a mid-turn switch into or out

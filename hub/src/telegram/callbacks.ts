@@ -5,6 +5,7 @@
  * Simplified to only support APPROVE and DENY actions.
  */
 
+import { PermissionDecisionRejectedError } from '../sync/rpcGateway'
 import { InlineKeyboard } from 'grammy'
 import type { Session, SyncEngine } from '../sync/syncEngine'
 import { parseCallbackData, findSessionByPrefix } from './renderer'
@@ -100,7 +101,7 @@ export async function handleCallback(
         }
     } catch (error) {
         console.error('[Callback] Error:', error)
-        await ctx.answerCallback('An error occurred')
+        await ctx.answerCallback(error instanceof PermissionDecisionRejectedError ? error.message : 'An error occurred')
     }
 }
 
