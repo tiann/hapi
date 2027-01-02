@@ -46,6 +46,10 @@ final class ChatSession {
     /// the chat model can re-run its pipeline over the freshly patched data.
     @ObservationIgnored var onStoreActivity: (@MainActor () -> Void)?
     @ObservationIgnored var onSessionRemoved: (@MainActor () -> Void)?
+    /// Text the agent is still writing. Not observed: it changes up to ten
+    /// times a second and the chat model paces its own updates.
+    @ObservationIgnored private(set) var liveText = LiveText()
+    @ObservationIgnored var onLiveTextActivity: (@MainActor () -> Void)?
 
     private let baseURL: URL
     private let api: APIClient
@@ -130,6 +134,7 @@ final class ChatSession {
         unregisterActive(self)
         onStoreActivity = nil
         onSessionRemoved = nil
+        onLiveTextActivity = nil
         consumeTask?.cancel()
         consumeTask = nil
         reconnectNotice.update(.idle)
@@ -194,7 +199,8 @@ final class ChatSession {
         }
     }
 
-    private func handle(_ event: SSEClientEvent) async {
+    /// Internal so app-hosted tests can deliver events without a hub.
+    func handle(_ event: SSEClientEvent) async {
         switch event {
         case .stateChanged(let state):
             reconnectNotice.update(state)
@@ -203,16 +209,43 @@ final class ChatSession {
         case .handshake(let resume, let subscriptionId):
             self.subscriptionId = subscriptionId
             onHandshake(subscriptionId)
+            if !liveText.isEmpty {
+                liveText.markStale()
+                updateLiveTextLater { $0.removeStale() }
+            }
             // `.ok` = the replay that follows covers the gap. Anything else
             // (including the verdict-less first connect) cannot prove
             // continuity for this filter set.
             if resume != .ok {
                 recoverFromGap()
             }
+        case .event(.messageDelta(_, let eventSessionId, let delta)):
+            // Live text changes no store, so it skips the full recompute.
+            guard eventSessionId == sessionId else { return }
+            liveText.apply(delta)
+            onLiveTextActivity?()
+            return
+        case .event(.messageDeltaEnd(_, let eventSessionId, let streamId)):
+            guard eventSessionId == sessionId else { return }
+            liveText.end(streamId)
+            onLiveTextActivity?()
+            return
         case .event(let syncEvent):
             await route(syncEvent)
         }
         onStoreActivity?()
+    }
+
+    /// The transcript hides live text in the same update that shows its
+    /// message. This removes what is left, also when the window has no place
+    /// for that message.
+    private func updateLiveTextLater(_ change: @escaping @MainActor (inout LiveText) -> Void) {
+        Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(1500))
+            guard let self, !self.stopped else { return }
+            change(&self.liveText)
+            self.onLiveTextActivity?()
+        }
     }
 
     private func route(_ event: SyncEvent) async {
@@ -224,6 +257,12 @@ final class ChatSession {
             // re-checks the session id defensively).
             if let controller = windowController {
                 await controller.onMessageEvent(event)
+            }
+            if case .messageReceived(_, _, let message) = event {
+                let replaced = completedLiveStreamIds(message.content)
+                if liveText.streams.contains(where: { replaced.contains($0.id) }) {
+                    updateLiveTextLater { live in replaced.forEach { live.end($0) } }
+                }
             }
         case .sessionRemoved(_, let removedId):
             router.route(event, scope: .session(sessionId))

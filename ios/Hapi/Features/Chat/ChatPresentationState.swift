@@ -7,6 +7,11 @@ final class ChatPresentationState {
     struct Key: Hashable { let id: String; let field: String }
     var values: [Key: Any] = [:]
 
+    /// Live text and the message that replaces it have different ids.
+    func copy(from source: String, to id: String) {
+        for (key, value) in values where key.id == source { values[Key(id: id, field: key.field)] = value }
+    }
+
     func prune(to ids: Set<String>) {
         for key in values.keys.filter({ !ids.contains($0.id) }) { values.removeValue(forKey: key) }
     }

@@ -142,6 +142,9 @@ public enum SyncEvent: Equatable, Sendable {
     case messagesIndeterminate(namespace: String?, sessionId: String, localIds: [String])
     case messagesRequeued(namespace: String?, sessionId: String, localIds: [String])
     case messageCancelled(namespace: String?, sessionId: String, messageId: String, localId: String?)
+    /// Text the agent is still writing. Carries no SSE `id`; never stored.
+    case messageDelta(namespace: String?, sessionId: String, delta: LiveTextDelta)
+    case messageDeltaEnd(namespace: String?, sessionId: String, streamId: String)
     /// Feeds the staleness watchdog only. Carries no SSE `id`.
     case heartbeat(namespace: String?, timestamp: Int?)
     /// Subscription handshake. Carries no SSE `id`.
@@ -163,6 +166,8 @@ extension SyncEvent: Decodable {
         case invokedAt
         case messageId
         case localId
+        case streamId
+        case kind
     }
 
     private struct HeartbeatData: Decodable {
@@ -261,6 +266,23 @@ extension SyncEvent: Decodable {
                 sessionId: try container.decode(String.self, forKey: .sessionId),
                 messageId: try container.decode(String.self, forKey: .messageId),
                 localId: try container.decodeIfPresent(String.self, forKey: .localId)
+            )
+        case "message-delta":
+            // A kind this client cannot show still arrives as a full message.
+            guard LiveTextKind(rawValue: try container.decode(String.self, forKey: .kind)) != nil else {
+                self = .unknown(type: type, namespace: namespace)
+                return
+            }
+            self = .messageDelta(
+                namespace: namespace,
+                sessionId: try container.decode(String.self, forKey: .sessionId),
+                delta: try LiveTextDelta(from: decoder)
+            )
+        case "message-delta-end":
+            self = .messageDeltaEnd(
+                namespace: namespace,
+                sessionId: try container.decode(String.self, forKey: .sessionId),
+                streamId: try container.decode(String.self, forKey: .streamId)
             )
         case "heartbeat":
             self = .heartbeat(

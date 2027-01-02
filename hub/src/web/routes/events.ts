@@ -130,6 +130,7 @@ export function createEventsRoutes(
                     await stream.writeSSE({ data: item.serialized, id: item.eventId })
                 }
                 await manager.drainPending(subscriptionId)
+                manager.startLive(subscriptionId)
 
                 await new Promise<void>((resolve) => {
                     const done = () => resolve()
@@ -162,6 +163,7 @@ export function createEventsRoutes(
         if (!updated) {
             return c.json({ error: 'Subscription not found' }, 404)
         }
+        getSseManager()?.refreshLive(parsed.data.subscriptionId)
 
         return c.json({ ok: true })
     })
