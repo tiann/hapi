@@ -35,14 +35,13 @@ final class SessionConfigModel {
     }
 
     var modelLabel: String {
-        config.modelOptions?.first { $0.value == currentModel }?.label
-            ?? currentModel ?? "Default"
+        config.modelOptions?.selectionLabel(for: currentModel) ?? currentModel ?? "Default"
     }
 
     /// Give the menu a read-only matching tag, even when Codex has neither an
     /// explicit selection nor a catalog default. Never imply its first model.
     var unlistedModelOption: CatalogOption? {
-        guard config.modelOptions?.contains(where: { $0.value == currentModel }) != true else { return nil }
+        guard config.modelOptions?.selectable.contains(where: { $0.value == currentModel }) != true else { return nil }
         return CatalogOption(value: currentModel, label: modelLabel)
     }
 
@@ -70,7 +69,7 @@ final class SessionConfigModel {
     }
 
     func selectModel(_ value: String?) {
-        guard !isApplying, config.modelOptions?.contains(where: { $0.value == value }) == true else { return }
+        guard !isApplying, config.modelOptions?.selectable.contains(where: { $0.value == value }) == true else { return }
         if value != currentModel { interactor.setModel(value) }
     }
 
@@ -93,7 +92,7 @@ final class SessionConfigModel {
     func applyProfile(_ profile: AgentProfile) {
         Task { @MainActor in
             if let modelValue = profile.model,
-               config.modelOptions?.contains(where: { $0.value == modelValue }) == true,
+               config.modelOptions?.selectable.contains(where: { $0.value == modelValue }) == true,
                modelValue != currentModel {
                 await waitUntilIdle()
                 selectModel(modelValue)
