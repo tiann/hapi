@@ -22,10 +22,13 @@ import kotlinx.serialization.json.JsonPrimitive
  * default" and is a per-card expansion default here). Icons are monochrome
  * Material Symbols mirroring the iOS SF Symbol choices, tinted at the call site.
  */
-data class ToolCardPresentation(
+internal data class ToolCardPresentation(
     @param:DrawableRes val icon: Int,
     val title: String,
     val subtitle: String?,
+    val directory: String? = null,
+    val line: TerminalLine? = null,
+    val commandTitle: Boolean = false,
 )
 
 private object ToolIcons {
@@ -70,66 +73,51 @@ private fun basename(path: String): String =
 
 // ------------------------------------------------------- terminal parsing --
 
-private val COMMANDS_WITH_SUBCOMMAND =
-    setOf("git", "bun", "npm", "pnpm", "yarn", "docker", "systemctl", "cargo", "go")
-private val COMMAND_ASSIGNMENT_RE = Regex("^[A-Za-z_][A-Za-z0-9_]*=")
-private val AMBIGUOUS_SHELL_RE = Regex("[;&|<>$`(){}\n\r]")
-
-/** `formatTerminalCommandTitle` (web): the leading executable(+subcommand) of a simple command. */
-internal fun formatTerminalCommandTitle(command: String?): String? {
-    if (command.isNullOrEmpty() || AMBIGUOUS_SHELL_RE.containsMatchIn(command)) return null
-
-    val parts = command.trim().split(Regex("\\s+")).filter { it.isNotEmpty() }
-    var index = 0
-    while (COMMAND_ASSIGNMENT_RE.containsMatchIn(parts.getOrNull(index) ?: "")) index += 1
-
-    if (parts.getOrNull(index) == "env") {
-        index += 1
-        while (
-            parts.getOrNull(index) == "-i" ||
-            parts.getOrNull(index) == "--ignore-environment" ||
-            COMMAND_ASSIGNMENT_RE.containsMatchIn(parts.getOrNull(index) ?: "")
-        ) index += 1
-    }
-    if (parts.getOrNull(index) == "sudo") {
-        index += 1
-        while (parts.getOrNull(index) in setOf("-n", "--non-interactive", "-E", "--preserve-env")) index += 1
-    }
-    if (parts.getOrNull(index)?.startsWith("-") == true) return null
-
-    val executable = parts.getOrNull(index)?.let(::basename) ?: return null
-    if (executable.isEmpty()) return null
-
-    val subcommand = parts.getOrNull(index + 1)?.takeUnless { it.startsWith("-") }
-    if (subcommand == null || executable !in COMMANDS_WITH_SUBCOMMAND) return executable
-    if (executable in setOf("bun", "npm", "pnpm", "yarn") && subcommand == "run") {
-        val script = parts.getOrNull(index + 2)
-        return if (script != null && !script.startsWith("-")) "$executable run $script" else "$executable run"
-    }
-    if (executable == "docker" && subcommand == "compose") {
-        val action = parts.getOrNull(index + 2)
-        return if (action != null && !action.startsWith("-")) "docker compose $action" else "docker compose"
-    }
-    return "$executable $subcommand"
-}
-
-/** The command string, joining Codex-style `command: string[]` arrays. */
 internal fun terminalCommand(input: JsonElement?): String? {
     getInputStringAny(input, listOf("command", "cmd"))?.let { return it }
     val array = input.asObjectOrNull()?.get("command") as? JsonArray ?: return null
-    val parts = array.mapNotNull { it.asStringOrNull()?.takeIf(String::isNotEmpty) }
-    return if (parts.isEmpty()) null else parts.joinToString(" ")
+    return array.mapNotNull { it.asStringOrNull() }.joinToString(" ", transform = ::quoteArgument).ifEmpty { null }
 }
 
-private fun terminalTitle(input: JsonElement?, description: String?, res: Resources): String {
-    val command = terminalCommand(input)
-    if (description != null && description != command) return description
-    return formatTerminalCommandTitle(command) ?: description ?: res.getString(R.string.tool_terminal)
+internal fun codexAction(input: JsonElement?): JsonObject? {
+    val obj = input as? JsonObject ?: return null
+    val actions = (obj["command_actions"] ?: obj["commandActions"]) as? JsonArray
+    val action = actions?.singleOrNull() as? JsonObject ?: return null
+    if (getInputStringAny(action, listOf("command")) == null && getInputStringAny(input, listOf("command")) == null) return null
+    if (action["type"].asStringOrNull() == "read" &&
+        listOf("path", "name").any { action[it].asStringOrNull().isNullOrEmpty() }) return null
+    return action
 }
 
-private fun terminalSubtitle(input: JsonElement?, description: String?, res: Resources): String? {
-    val command = terminalCommand(input)
-    return if (command == terminalTitle(input, description, res)) null else command
+private val cd = Regex("""^cd[ \t]+(?:'([^']+)'|"([^"$`\\]+)"|([\w./~][\w./~-]*))[ \t]*(?:&&|;|\n)\s*(?=\S)""")
+
+internal fun terminalPresentation(tool: ChatToolCall, basePath: String?, width: TerminalWidth, fallback: String): ToolCardPresentation {
+    val input = tool.input
+    val raw = terminalCommand(input).orEmpty()
+    val action = if (toolPresentationName(tool.name) == "CodexBash") codexAction(input) else null
+    val type = action?.get("type").asStringOrNull()
+    val read = if (type == "read") action?.get("name").asStringOrNull() else null
+    val title = listOfNotNull(getInputStringAny(input, listOf("description")), tool.description)
+        .map { it.trim() }.firstOrNull {
+            it.isNotEmpty() && !it.equals(tool.name, true) && it != raw.trim() &&
+                it.lowercase() !in listOf("bash", "shell", "terminal")
+        } ?: read
+    val script = if (type == "unknown") getInputStringAny(action, listOf("command")) else null
+    var command = unwrapShell(script ?: raw)
+    var directory = getInputStringAny(input, listOf("workdir", "working_directory", "cwd"))
+    cd.find(command)?.let { match ->
+        val target = match.groupValues.drop(1).first { it.isNotEmpty() }
+        directory = if (directory != null && directory != basePath && target.first() !in "/~") "$directory/$target" else target
+        command = command.drop(match.value.length)
+    }
+    val line = terminalLine(command, if (title == null) width.title else width.subtitle)
+    fun preview(value: String) = value.take(240).dropLastWhile { it.isHighSurrogate() }
+    return ToolCardPresentation(
+        if (read == null) ToolIcons.TERMINAL else ToolIcons.READ,
+        title?.let(::preview) ?: line.text.ifEmpty { fallback },
+        line.text.takeIf { title != null && it.isNotEmpty() && it != title },
+        directory.takeUnless { it == basePath }?.let(::preview), line, title == null && line.text.isNotEmpty(),
+    )
 }
 
 // ------------------------------------------------------------- questions --
@@ -170,7 +158,9 @@ private fun mcpTitle(toolName: String): String {
 // ------------------------------------------------------------ entry point --
 
 @Suppress("CyclomaticComplexMethod", "LongMethod")
-fun toolCardPresentation(
+private fun toolCardPresentation(
+    original: ChatToolCall,
+    width: TerminalWidth,
     tool: ChatToolCall,
     basePath: String?,
     /** Localizes the semantic fallback titles (B-M5a). */
@@ -191,27 +181,8 @@ fun toolCardPresentation(
         getInputStringAny(input, keys)?.let { displayPath(it, basePath) } ?: fallback
 
     when (name) {
-        "Bash", "CodexBash", "shell_command", "run_shell_command" -> {
-            // CodexBash single parsed read renders as the file it reads.
-            if (name == "CodexBash") {
-                val parsed = input.asObjectOrNull()?.get("parsed_cmd") as? JsonArray
-                val first = parsed?.singleOrNull().asObjectOrNull()
-                if (first?.get("type").asStringOrNull() == "read") {
-                    first?.get("name").asStringOrNull()?.let { file ->
-                        return ToolCardPresentation(
-                            ToolIcons.READ,
-                            displayPath(file, basePath),
-                            terminalSubtitle(input, description, res),
-                        )
-                    }
-                }
-            }
-            return ToolCardPresentation(
-                ToolIcons.TERMINAL,
-                terminalTitle(input, description, res),
-                terminalSubtitle(input, description, res),
-            )
-        }
+        "Bash", "CodexBash", "shell_command", "run_shell_command" ->
+            return terminalPresentation(original, basePath, width, res.getString(R.string.tool_terminal))
 
         "Read" -> return ToolCardPresentation(
             ToolIcons.READ, filePathTitle(listOf("file_path", "path", "file"), res.getString(R.string.tool_read_file)), null,
@@ -417,21 +388,23 @@ fun toolCardPresentation(
         "AgyError" -> return ToolCardPresentation(ToolIcons.WARNING, description ?: res.getString(R.string.tool_error), null)
     }
 
+    if (terminalCommand(original.input) != null) {
+        return terminalPresentation(original, basePath, width, res.getString(R.string.tool_terminal))
+    }
+
     // Generic fallback (web `getToolPresentation` tail): promote a semantic
     // label when an ACP agent's title is the verbatim argument.
     val filePath = getInputStringAny(input, listOf("file_path", "path", "filePath", "file"))
-    val command = getInputStringAny(input, listOf("command", "cmd"))
     val pattern = getInputStringAny(input, listOf("pattern"))
     val url = getInputStringAny(input, listOf("url"))
     val query = getInputStringAny(input, listOf("query"))
     val nameInput = getInputStringAny(input, listOf("name"))
-    val subtitle = filePath ?: command ?: pattern ?: url ?: query ?: nameInput
+    val subtitle = filePath ?: pattern ?: url ?: query ?: nameInput
 
     var title = description ?: name
     if (subtitle != null && subtitle == title) {
         title = when {
             filePath != null -> res.getString(R.string.tool_read_file)
-            command != null -> res.getString(R.string.tool_run_shell)
             pattern != null -> res.getString(R.string.tool_search)
             url != null -> res.getString(R.string.tool_open_url)
             query != null -> res.getString(R.string.tool_query)
@@ -447,7 +420,10 @@ fun toolCardPresentation(
 
 
 /** Transcript labels have a layout budget independent of recorded input size. */
-internal fun toolSummaryPresentation(tool: ChatToolCall, basePath: String?, res: Resources): ToolCardPresentation {
+internal fun toolSummaryPresentation(
+    tool: ChatToolCall, basePath: String?, res: Resources, width: TerminalWidth,
+    previewOnly: Boolean = false,
+): ToolCardPresentation {
     val name = toolPresentationName(tool.name)
     val fileAction = when (name) {
         "Read", "NotebookRead" -> R.string.tool_read_file
@@ -462,16 +438,27 @@ internal fun toolSummaryPresentation(tool: ChatToolCall, basePath: String?, res:
         return ToolCardPresentation(if (name in setOf("Edit", "MultiEdit", "NotebookEdit", "Write")) ToolIcons.EDIT else ToolIcons.READ,
             res.getString(fileAction) + (path?.let { " · " + basename(it.takeLast(240)) } ?: ""), null)
     }
-    // Bound all textual preview inputs BEFORE title parsing (shell splitting, regexes,
-    // question descriptions). The inspector always uses the original tool instead.
+    // Bound non-terminal previews before parsing. Terminal selection needs
+    // the original tail and bounds retained steps and displayed text instead.
     fun bounded(value: JsonElement?, depth: Int = 0): JsonElement? = when {
         depth > 3 -> null
-        value is JsonPrimitive && value.isString -> JsonPrimitive(value.content.take(240))
+        value is JsonPrimitive && value.isString -> JsonPrimitive(value.content.take(240).dropLastWhile { it.isHighSurrogate() })
         value is JsonObject -> JsonObject(value.entries.take(32).mapNotNull { (key, item) -> bounded(item, depth + 1)?.let { key to it } }.toMap())
         value is JsonArray -> JsonArray(value.take(8).mapNotNull { bounded(it, depth + 1) })
         else -> value
     }
-    val presentation = toolCardPresentation(tool.copy(input = bounded(tool.input), description = tool.description?.take(240), result = null), basePath, res)
+    val preview = tool.copy(input = bounded(tool.input), description = tool.description?.take(240), result = null)
+    val presentation = toolCardPresentation(if (previewOnly) preview else tool, width, preview, basePath, res)
+    if (presentation.line != null) return presentation
     return presentation.copy(title = presentation.title.take(240),
         subtitle = presentation.subtitle?.take(240)?.split(Regex("\\s+"))?.joinToString(" ")?.takeIf { it != presentation.title })
+}
+
+// Avoid copying or joining unbounded argv just to decide where to scan.
+internal fun hasLargeCommand(input: JsonElement?): Boolean {
+    val limit = 4096
+    if ((getInputStringAny(input, listOf("command", "cmd"))?.length ?: 0) > limit) return true
+    if ((getInputStringAny(codexAction(input), listOf("command"))?.length ?: 0) > limit) return true
+    val args = input.asObjectOrNull()?.get("command") as? JsonArray ?: return false
+    return args.size > 128 || args.sumOf { it.asStringOrNull()?.length?.toLong() ?: 0L } > limit
 }

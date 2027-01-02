@@ -84,7 +84,7 @@ internal sealed interface ToolResultStyle {
 internal fun toolResultStyle(tool: ChatToolCall): ToolResultStyle {
     val name = toolPresentationName(tool.name)
     if (tool.state == "error") return ToolResultStyle.Terminal
-    val parsed = ((tool.input as? JsonObject)?.get("parsed_cmd") as? JsonArray)?.singleOrNull()
+    val parsed = app.hapi.companion.feature.chat.codexAction(tool.input)
     val readCommand = name == "CodexBash" && getInputStringAny(parsed, listOf("type")) == "read"
     if (name in setOf("Read", "NotebookRead") || readCommand) {
         val file = (tool.result as? JsonObject)?.get("file")

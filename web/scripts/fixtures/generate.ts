@@ -1,3 +1,4 @@
+import { terminalCases } from './terminal'
 import { mkdirSync, readdirSync, unlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -63,6 +64,9 @@ function pruneSuite(writer: SuiteWriter): void {
 }
 
 export async function generateAllFixtures(): Promise<void> {
+    const terminal = terminalCases().map(row => JSON.stringify(row))
+    writeFileSync(join(FIXTURES_DIR, 'terminal.json'), '[\n' + terminal.join(',\n') + '\n]\n')
+
     const chat = openSuite('chat')
     for (const fixtureCase of fixtureCases) {
         writeSuiteDocument(chat, fixtureCase.name, buildFixtureDocument(fixtureCase))

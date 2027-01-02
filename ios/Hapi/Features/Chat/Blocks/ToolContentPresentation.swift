@@ -130,13 +130,13 @@ func toolResultStyle(_ tool: ChatToolCall) -> ToolResultStyle {
     let name = toolPresentationName(tool.name)
     // Errors are literal diagnostics, not markdown or source code.
     if tool.state == .error { return .terminal }
-    let parsed = tool.input?[chatKey: "parsed_cmd"]?.chatArray
-    let readCommand = name == "CodexBash" && parsed?.count == 1 && parsed?.first?[chatKey: "type"]?.chatString == "read"
+    let parsed = codexAction(tool.input)
+    let readCommand = name == "CodexBash" && parsed?[chatKey: "type"]?.chatString == "read"
     if ["Read", "NotebookRead"].contains(name) || readCommand {
         let file = tool.result?[chatKey: "file"]
         let path = chatInputString(file, ["filePath", "file_path"])
             ?? chatInputString(tool.input, ["file_path", "path", "file", "notebook_path"])
-            ?? (readCommand ? chatInputString(parsed?.first, ["name", "path", "file_path"]) : nil)
+            ?? (readCommand ? chatInputString(parsed, ["name", "path", "file_path"]) : nil)
         return .code(languageForPath(path))
     }
     if ["WebFetch", "WebSearch", "Task", "Agent", "Skill", "ExitPlanMode", "exit_plan_mode"].contains(name) {
