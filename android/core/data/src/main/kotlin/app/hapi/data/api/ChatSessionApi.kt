@@ -136,7 +136,12 @@ interface ChatSessionApi : MessagesApi, AttachmentUploadApi {
     )
 
     /** `POST .../permissions/:rid/deny` — [decision] is only ever `'abort'` or absent. */
-    suspend fun denyPermission(sessionId: String, requestId: String, decision: String? = null)
+    suspend fun denyPermission(
+        sessionId: String,
+        requestId: String,
+        decision: String? = null,
+        optionId: String? = null,
+    )
 
     /** `POST /api/sessions/:id/permission-mode` — allowed set per flavor. */
     suspend fun setPermissionMode(sessionId: String, mode: String)

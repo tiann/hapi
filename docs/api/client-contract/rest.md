@@ -150,9 +150,10 @@ candidate. `canceled` can instead mean withdrawal after a transport disconnect.
 
 | Method & path | Request | Response |
 |---|---|---|
-| `POST /api/sessions/:id/permissions/:requestId/approve` | `{mode?, allowTools?: string[], decision?, answers?, instanceId?}` | `{ok: true, acknowledgement?}` |
-| `POST /api/sessions/:id/permissions/:requestId/deny` | `{decision?, instanceId?}` | `{ok: true, acknowledgement?}` |
+| `POST /api/sessions/:id/permissions/:requestId/approve` | `{mode?, allowTools?: string[], decision?, answers?, instanceId?, optionId?}` | `{ok: true, acknowledgement?}` |
+| `POST /api/sessions/:id/permissions/:requestId/deny` | `{decision?, instanceId?, optionId?}` | `{ok: true, acknowledgement?}` |
 
+- `optionId`: the `id` of the entry chosen from the request's `options`; send it alone. `kind: 'allow'` uses `/approve`, `'deny'` and `'abort'` use `/deny`. An id that the request does not offer on that route returns 400.
 - `decision`: `'approved' | 'approved_for_session' | 'denied' | 'abort'`.
 - `mode`: optionally switch permission mode while approving; validated against the session flavor. agy `auto` is rejected here; switch to it with `permission-mode` below.
 - `answers` has **two formats**, matching the requesting tool: flat `Record<string, string[]>` (AskUserQuestion) or nested `Record<string, {answers: string[]}>` (request_user_input). Both routes 404 with `Request not found` if the id is not currently pending, and 409 `session_inactive` when the session is inactive.

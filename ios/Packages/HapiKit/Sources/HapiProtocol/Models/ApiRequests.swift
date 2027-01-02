@@ -65,26 +65,33 @@ public struct PermissionApproveRequest: Codable, Equatable, Sendable {
     public var allowTools: [String]?
     public var decision: PermissionDecision?
     public var answers: JSONValue?
+    /// Id of the chosen entry in the request's `options`; sent alone.
+    public var optionId: String?
 
     public init(
         mode: PermissionMode? = nil,
         allowTools: [String]? = nil,
         decision: PermissionDecision? = nil,
-        answers: JSONValue? = nil
+        answers: JSONValue? = nil,
+        optionId: String? = nil
     ) {
         self.mode = mode
         self.allowTools = allowTools
         self.decision = decision
         self.answers = answers
+        self.optionId = optionId
     }
 }
 
 /// Body of `POST /api/sessions/:id/permissions/:requestId/deny`.
 public struct PermissionDenyRequest: Codable, Equatable, Sendable {
     public var decision: PermissionDecision?
+    /// Id of the chosen entry in the request's `options`; sent alone.
+    public var optionId: String?
 
-    public init(decision: PermissionDecision? = nil) {
+    public init(decision: PermissionDecision? = nil, optionId: String? = nil) {
         self.decision = decision
+        self.optionId = optionId
     }
 }
 

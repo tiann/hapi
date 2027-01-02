@@ -707,11 +707,11 @@ class HapiApi internal constructor(
     }
 
     /** `POST /api/sessions/:id/permissions/:requestId/deny`. */
-    override suspend fun denyPermission(sessionId: String, requestId: String, decision: String?) {
+    override suspend fun denyPermission(sessionId: String, requestId: String, decision: String?, optionId: String?) {
         request<Unit>(
             "POST",
             url("api", "sessions", sessionId, "permissions", requestId, "deny").build(),
-            DenyPermissionRequest(decision).toJsonBody(),
+            DenyPermissionRequest(decision, optionId).toJsonBody(),
         )
     }
 

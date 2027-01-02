@@ -26,6 +26,25 @@ data class AgentState(
     val codexPlanProposalId: String? = null,
 )
 
+/**
+ * One answer that a pending permission request accepts, in display order
+ * (`PermissionOptionSchema`). Reply with its [id].
+ */
+@Serializable
+data class PermissionOption(
+    val id: String,
+    /** `'allow'` replies on `/approve`; `'deny'` and `'abort'` on `/deny`. */
+    val kind: String,
+    /** The agent's own wording, or English text when [action] is set. */
+    val label: String,
+    /** Set when HAPI words the option, so that the app can translate it. */
+    val action: String? = null,
+    /** `'once' | 'session' | 'permanent'`. */
+    val scope: String? = null,
+    /** What `allow_rules` covers: command patterns or file paths. */
+    val rules: List<String>? = null,
+)
+
 /** A pending tool-permission / user-input request (`AgentStateRequestSchema`). */
 @Serializable
 data class AgentStateRequest(
@@ -35,6 +54,8 @@ data class AgentStateRequest(
     val createdAt: Long? = null,
     /** Native correlation only; approve/deny uses the request map key. */
     val toolCallId: String? = null,
+    /** Absent from older CLIs and for questions; the app then shows its built-in buttons. */
+    val options: List<PermissionOption>? = null,
 )
 
 /** A resolved request (`AgentStateCompletedRequestSchema`). */

@@ -17,6 +17,7 @@ import app.hapi.protocol.chat.ToolGroupingOptions
 import app.hapi.protocol.chat.ToolPermission
 import app.hapi.protocol.chat.ToolState
 import app.hapi.protocol.chat.buildVisibleChatBlocks
+import app.hapi.protocol.wire.PermissionOption
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -69,6 +70,7 @@ class ToolCardSpecimenTest {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         ToolCallBlockView(pending("p1", "Bash", mapOf("command" to "rm -rf android/app/build && ./gradlew assembleDebug")), basePath = "/repo")
                         ToolCallBlockView(pending("p2", "Edit", mapOf("file_path" to "/repo/web/src/App.tsx")), basePath = "/repo")
+                        ToolCallBlockView(pending("p5", "Bash", mapOf("command" to "npm run build"), OFFERED), basePath = "/repo")
                         ToolCallBlockView(settled("p3", "Bash", "approved", mapOf("command" to "git status")), basePath = "/repo")
                         ToolCallBlockView(settled("p4", "Write", "denied", mapOf("file_path" to "/repo/.env")), basePath = "/repo")
                     }
@@ -89,9 +91,11 @@ class ToolCardSpecimenTest {
         CompositionLocalProvider(LocalChatInteractions provides interactions, content = content)
     }
 
-    private fun pending(id: String, name: String, input: Map<String, String>) = previewToolCall(
+    private fun pending(
+        id: String, name: String, input: Map<String, String>, options: List<PermissionOption>? = null,
+    ) = previewToolCall(
         id, name, ToolState.PENDING, input,
-        permission = ToolPermission(id = id, status = "pending", presence = setOf("id", "status")),
+        permission = ToolPermission(id = id, status = "pending", options = options, presence = setOf("id", "status")),
     )
 
     private fun settled(id: String, name: String, status: String, input: Map<String, String>) = previewToolCall(
@@ -110,3 +114,12 @@ class ToolCardSpecimenTest {
             .filterIsInstance<ToolGroupBlock>().first()
     }
 }
+
+private val OFFERED = listOf(
+    PermissionOption("once", "allow", "Yes, proceed", scope = "once"),
+    PermissionOption(
+        "saved", "allow", "", action = "allow_rules", scope = "permanent",
+        rules = listOf("npm run *", "./gradlew :app:testDebugUnitTest --tests *"),
+    ),
+    PermissionOption("no", "deny", "", action = "deny", scope = "once"),
+)

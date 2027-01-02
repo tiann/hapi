@@ -1,5 +1,6 @@
 package app.hapi.protocol.wire
 
+import app.hapi.protocol.chat.getPermissions
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -19,6 +20,21 @@ import kotlinx.serialization.json.jsonPrimitive
  * on (unknown keys ignored, `nullish` coercion, absent nullables).
  */
 class SessionDecodingTest {
+
+    @Test
+    fun `permission options keep their order and drop unknown kinds`() {
+        val state = HapiJson.decodeFromString(
+            AgentState.serializer(),
+            """
+            {"requests": {"r": {"tool": "Bash", "arguments": {}, "options": [
+              {"id": "rule", "kind": "allow", "label": "English", "action": "newer", "scope": "permanent"},
+              {"id": "future", "kind": "later", "label": "Unknown kind"},
+              {"id": "no", "kind": "deny", "label": "No"}
+            ]}}}
+            """.trimIndent(),
+        )
+        assertEquals(listOf("rule", "no"), getPermissions(state)["r"]?.permission?.options?.map { it.id })
+    }
 
     @Test
     fun `decodes a realistic full session with lenient metadata`() {

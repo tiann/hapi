@@ -90,6 +90,7 @@ import app.hapi.protocol.wire.GrokReasoningEffortOption
 import app.hapi.protocol.wire.HapiJson
 import app.hapi.protocol.wire.Machine
 import app.hapi.protocol.wire.OpencodeReasoningEffortOption
+import app.hapi.protocol.wire.PermissionOption
 import app.hapi.protocol.wire.PiModelSummary
 import app.hapi.protocol.wire.SendMessageRequest
 import app.hapi.protocol.wire.Session
@@ -451,6 +452,9 @@ sealed interface PermissionAction {
 
     /** Codex family: deny with `{"decision":"abort"}`. */
     data object Abort : PermissionAction
+
+    /** One of the request's own `options`: `{"optionId":"…"}`. */
+    data class Option(val option: PermissionOption) : PermissionAction
 
     /** AskUserQuestion: flat `{"<key>": ["label", …]}`. */
     data class FlatAnswers(val answers: Map<String, List<String>>) : PermissionAction
@@ -3017,6 +3021,12 @@ class ChatViewModel(
                         api.denyPermission(sessionId, requestId, decision = "abort")
                         bridgedEventId.value = null
                     }
+                    is PermissionAction.Option -> if (action.option.kind == "allow") {
+                        api.approvePermission(sessionId, requestId, ApprovePermissionRequest(optionId = action.option.id))
+                    } else {
+                        api.denyPermission(sessionId, requestId, optionId = action.option.id)
+                        if (action.option.kind == "abort") bridgedEventId.value = null
+                    }
                     else -> api.approvePermission(sessionId, requestId, approveBody(requestId, action))
                 }
                 // Success: stay `Resolving`; the agentState patch clears the
@@ -3091,8 +3101,8 @@ class ChatViewModel(
                 },
             )
 
-            PermissionAction.Deny, PermissionAction.Abort ->
-                error("deny actions do not build approve bodies")
+            PermissionAction.Deny, PermissionAction.Abort, is PermissionAction.Option ->
+                error("handled by resolvePermission")
         }
     }
 

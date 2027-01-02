@@ -44,12 +44,20 @@ struct PermissionApprovalView: View {
             header(override: override)
                 .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
             if override != .alreadyHandled {
-                PermissionActionsRow(
-                    options: PermissionActionOptions(flavor: interactions.flavor, toolName: tool.name),
-                    requestId: requestId,
-                    resolving: override == .resolving
-                ) { action in
-                    interactions.resolvePermission(requestId: requestId, action: action)
+                if let options = tool.permission?.options {
+                    PermissionOptionList(
+                        options: options, requestId: requestId, resolving: override == .resolving
+                    ) { option in
+                        interactions.resolvePermission(requestId: requestId, action: .option(option))
+                    }
+                } else {
+                    PermissionActionsRow(
+                        options: PermissionActionOptions(flavor: interactions.flavor, toolName: tool.name),
+                        requestId: requestId,
+                        resolving: override == .resolving
+                    ) { action in
+                        interactions.resolvePermission(requestId: requestId, action: action)
+                    }
                 }
             }
         }
@@ -91,6 +99,61 @@ struct PermissionApprovalView: View {
             .foregroundStyle(theme.link)
             .accessibilityIdentifier("permission-input-\(requestId)")
         }
+    }
+}
+
+/// The answers that the request itself offers, in its order. Labels can be long
+/// rules or paths, so each option takes a full-width row and wraps.
+struct PermissionOptionList: View {
+    let options: [PermissionOption]
+    let requestId: String
+    let resolving: Bool
+    let submit: (PermissionOption) -> Void
+    @Environment(\.hapiTheme) private var theme
+    @Environment(\.hapiTypography) private var typography
+
+    var body: some View {
+        VStack(spacing: 8) {
+            ForEach(options, id: \.id) { option in
+                Button {
+                    option.kind == "allow" ? HapiHaptics.success() : HapiHaptics.warning()
+                    submit(option)
+                } label: {
+                    VStack(spacing: 2) {
+                        label(option)
+                        if option.scope == "permanent" {
+                            Text("Saved: later sessions will not ask either")
+                                .font(typography.captionFont)
+                                .foregroundStyle(theme.textSecondary)
+                        }
+                    }
+                    .fixedSize(horizontal: false, vertical: true)
+                }
+                .buttonStyle(ChatActionButtonStyle(emphasis: emphasis(option)))
+                .accessibilityIdentifier("permission-option-\(option.id)-\(requestId)")
+            }
+        }
+        .font(typography.toolTitleFont)
+        .disabled(resolving)
+    }
+
+    private func label(_ option: PermissionOption) -> Text {
+        let rules = option.rules?.joined(separator: ", ") ?? ""
+        return switch option.action {
+        case "allow": Text("Allow")
+        case "allow_rules" where option.scope == "session": Text("Don't ask again for \(rules) in this session")
+        case "allow_rules": Text("Don't ask again for \(rules)")
+        case "allow_same_request": Text("Don't ask again for this request in this session")
+        case "allow_edits": Text("Allow all file edits in this session")
+        case "deny": Text("Deny")
+        case "abort": Text("Abort")
+        default: Text(verbatim: option.label)
+        }
+    }
+
+    private func emphasis(_ option: PermissionOption) -> ChatActionButtonStyle.Emphasis {
+        if option.kind != "allow" { return .destructive }
+        return option.scope == "session" || option.scope == "permanent" ? .secondary : .primary
     }
 }
 

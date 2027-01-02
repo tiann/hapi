@@ -44,6 +44,7 @@ export function getPermissions(agentState: AgentState | null | undefined): Map<s
                     id,
                     status: 'pending',
                     ...(request.instanceId !== undefined ? { instanceId: request.instanceId } : {}),
+                    ...(request.options?.length ? { options: request.options } : {}),
                     createdAt: request.createdAt ?? null
                 }
             })

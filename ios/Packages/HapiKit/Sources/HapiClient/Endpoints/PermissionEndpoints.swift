@@ -24,12 +24,13 @@ extension APIClient {
     public func denyPermission(
         sessionId: String,
         requestId: String,
-        decision: PermissionDecision? = nil
+        decision: PermissionDecision? = nil,
+        optionId: String? = nil
     ) async throws {
         try await requestVoid(
             .post,
             "/api/sessions/\(encodePathComponent(sessionId))/permissions/\(encodePathComponent(requestId))/deny",
-            body: PermissionDenyRequest(decision: decision)
+            body: PermissionDenyRequest(decision: decision, optionId: optionId)
         )
     }
 }

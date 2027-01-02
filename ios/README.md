@@ -624,7 +624,9 @@ draft and reading position.
 Inline approvals use a neutral card with a quiet pending/submitting/handled
 status, a full-input link, and adaptive action rows. `ChatActionButtonStyle`
 owns the complete 44pt minimum target (10pt corners); do not add system bordered
-button padding or another minimum label height. Approvals, question navigation
+button padding or another minimum label height. A request that
+lists its own `options` shows exactly those, one full-width row each; the
+flavor-based buttons are for requests without them. Approvals, question navigation
 and plan actions share only this style, never their submission semantics.
 Queued-message actions also keep 44pt targets and stack when the column is too
 narrow. Native alerts, sheets and form controls retain their system styling.

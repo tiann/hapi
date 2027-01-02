@@ -102,6 +102,9 @@ public enum PermissionAction: Equatable, Sendable {
     /// Codex family: deny with `{"decision":"abort"}`.
     case abort
 
+    /// One of the request's own `options`: `{"optionId":"…"}`.
+    case option(PermissionOption)
+
     /// AskUserQuestion: flat `{"<key>": ["label", …]}`.
     case flatAnswers([String: [String]])
 
@@ -179,6 +182,9 @@ public func permissionApproveBody(
                 .object(["answers": .array(values.map(JSONValue.string))])
             }
         ))
+
+    case .option(let option):
+        return PermissionApproveRequest(optionId: option.id)
 
     case .deny, .abort:
         assertionFailure("deny actions do not build approve bodies")
