@@ -265,6 +265,17 @@ describe.skipIf(process.env.HAPI_RUN_SHARED_CODEX_TESTS !== '1' || process.platf
             runtimePids.add(Number(record(record(independent.session).metadata).hostPid));
             await api(`/sessions/${webId}/messages`, { text: 'HELLO_WEB_CREATED', localId: randomUUID() });
             await eventually(() => api(`/sessions/${webId}/messages`), value => hasReply(value, 'HELLO_WEB_CREATED'), 'new Web execution reply');
+            // A build restart must suspend rather than natively archive the
+            // root. Require a new process and the original thread and history.
+            const beforeRestart = record(record(independent.session).metadata);
+            const restarted = await api(`/sessions/${webId}/restart`, { force: true });
+            expect(restarted.sessionId).toBe(webId);
+            const afterRestart = record(record((await webDetail()).session).metadata);
+            runtimePids.delete(Number(beforeRestart.hostPid));
+            runtimePids.add(Number(afterRestart.hostPid));
+            expect(afterRestart.hostPid).not.toBe(beforeRestart.hostPid);
+            expect(afterRestart.codexSessionId).toBe(beforeRestart.codexSessionId);
+            expect(afterRestart.lifecycleState).not.toBe('archived');
             const newAttachOutput = output.length;
             const newAttached = openTerminal(['resume', webId]);
             await eventually(async () => output.slice(newAttachOutput), text => text.includes('HELLO_WEB_CREATED'), 'attach to Web-created session');

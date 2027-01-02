@@ -19,6 +19,7 @@ export type RunnerLifecycle = {
     markCrash: (error: unknown) => void
     cleanup: () => Promise<void>
     cleanupConfirmed: (options?: { timeoutMs?: number }) => Promise<void>
+    suspendAndExit: () => void
     cleanupAndExit: (codeOverride?: number) => Promise<void>
     registerProcessHandlers: () => void
 }
@@ -75,7 +76,14 @@ export function createRunnerLifecycle(options: RunnerLifecycleOptions): RunnerLi
         }
     }
 
-    const archiveAndClose = async () => {
+    let suspending = false
+    const closeSession = async () => {
+        if (suspending) {
+            options.session.sendSessionDeath('terminated', { preserveUploads: true })
+            await options.session.flush({ timeoutMs: 1_000 })
+            await options.session.close()
+            return
+        }
         options.session.updateMetadata((currentMetadata) => ({
             ...currentMetadata,
             lifecycleState: 'archived',
@@ -102,7 +110,7 @@ export function createRunnerLifecycle(options: RunnerLifecycleOptions): RunnerLi
             try {
                 options.stopKeepAlive?.()
                 await options.onBeforeClose?.()
-                await archiveAndClose()
+                await closeSession()
                 debugBestEffort(`${logPrefix} Cleanup complete`)
             } finally {
                 try {
@@ -273,6 +281,11 @@ export function createRunnerLifecycle(options: RunnerLifecycleOptions): RunnerLi
         markCrash,
         cleanup,
         cleanupConfirmed,
+        suspendAndExit() {
+            if (cleanupStarted) throw new Error('Session is already closing')
+            suspending = true
+            void cleanupAndExit()
+        },
         cleanupAndExit,
         registerProcessHandlers
     }

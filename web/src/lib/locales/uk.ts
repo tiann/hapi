@@ -470,6 +470,11 @@ export default {
   // Session header
   'session.title': 'Файли',
   'session.view.returnToChat': 'Повернутися до розмови',
+  'session.restart.action': 'Перезапустити',
+  'session.restart.hint': 'HAPI оновлено. Перезапустіть цей сеанс, щоб він працював на новій версії.',
+  'session.restart.busyTitle': 'Сеанс зайнятий',
+  'session.restart.busyBody': 'У цьому сеансі ще щось виконується або очікує. Перезапуск зупинить це, розмова збережеться.',
+  'session.restart.failed': 'Не вдалося перезапустити',
   'session.more': 'Більше дій',
   'session.sidebar.show': 'Показати список сеансів',
   'session.outline.open': 'План бесіди',

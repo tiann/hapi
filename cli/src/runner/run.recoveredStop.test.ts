@@ -55,6 +55,7 @@ import { startRunner } from './run'
 
 describe('runner stop of recovered persisted sessions while the Hub is unavailable', () => {
     let stopSession: Parameters<typeof startRunnerControlServer>[0]['stopSession']
+    let spawnSession: Parameters<typeof startRunnerControlServer>[0]['spawnSession']
     let home: string
 
     const startWith = async (records: unknown[]) => {
@@ -63,6 +64,7 @@ describe('runner stop of recovered persisted sessions while the Hub is unavailab
         const captured = new Error('control handlers captured before runner networking')
         mocks.controlServer.mockImplementation(async handlers => {
             stopSession = handlers.stopSession
+            spawnSession = handlers.spawnSession
             throw captured
         })
         vi.spyOn(process, 'on').mockReturnValue(process)
@@ -101,6 +103,22 @@ describe('runner stop of recovered persisted sessions while the Hub is unavailab
         await expect(stopSession('claude-session')).resolves.toBe('stopped')
         expect(mocks.prepare).not.toHaveBeenCalled()
         expect(mocks.kill).toHaveBeenCalled()
+    })
+
+    it.each(['claude-session', 'PID-4242'])('starts the session again right after a stop of %s finds its process gone', async (target) => {
+        await startWith([{
+            requestedSessionId: 'claude-session', confirmedSessionId: 'claude-session',
+            pid: 4242, processStartMarker: 'generation', flavor: 'claude',
+        }])
+        // A path below a file cannot become a working directory, so a real start fails.
+        const blocker = join(home, 'file')
+        writeFileSync(blocker, '')
+        const start = () => spawnSession({ directory: join(blocker, 'dir'), existingSessionId: 'claude-session' })
+        await expect(start()).resolves.toEqual({ type: 'success', sessionId: 'claude-session' })
+
+        mocks.alive.mockReturnValue(false)
+        await expect(stopSession(target)).resolves.toBe('already_gone')
+        await expect(start()).resolves.toMatchObject({ type: 'error' })
     })
 
     it('keeps the mandatory Hub preparation for a recovered OpenCode process', async () => {

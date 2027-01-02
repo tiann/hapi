@@ -2,6 +2,7 @@ import { RpcHandlerManager } from "@/api/rpc/RpcHandlerManager";
 import { logger } from "@/lib";
 import { DEFAULT_RPC_TIMEOUT_MS, getSessionStopPreparationMethod, RPC_METHODS, type SessionStopPreparationLease } from '@hapi/protocol/rpcMethods';
 import { getProcessStartMarker } from '@/utils/process';
+import { registerSuspendForRestart } from '@/agent/sessionRestart';
 import { monotonicTimeMs } from '@/utils/time';
 
 interface KillSessionRequest {
@@ -34,6 +35,7 @@ interface KillSessionResponse {
  */
 export interface KillSessionLifecycle {
     cleanupAndExit: () => Promise<void>;
+    suspendAndExit?: () => void;
     setArchiveReason?: (reason: string) => void;
     /** Complete queued publications before the hub starts runner termination. */
     beforeKill?: (lease?: SessionStopPreparationLease) => Promise<boolean | void>;
@@ -53,6 +55,14 @@ export function registerKillSessionHandler(
         ? { cleanupAndExit: lifecycleOrCleanup }
         : lifecycleOrCleanup;
     const machineId = lifecycle.machineId;
+
+    const suspend = lifecycle.suspendAndExit;
+    if (suspend) {
+        registerSuspendForRestart(rpcHandlerManager, async () => {
+            if (await lifecycle.beforeKill?.() === false) throw new Error('Session is not ready to suspend');
+            suspend();
+        });
+    }
 
     const exitFromHubArchive = () => {
         logger.debug('Hub-archived metadata received; exiting CLI');

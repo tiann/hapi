@@ -30,6 +30,28 @@ function createSession(overrides?: Partial<Session>): Session {
 }
 
 describe('session-attached jobs routes (tiann/hapi#1404)', () => {
+    it('refuses a new job on either route while a restart is in flight', async () => {
+        const session = createSession()
+        const engine = {
+            resolveSessionAccess: () => ({ ok: true, sessionId: session.id, session }),
+            resolveAttachedJobSessionId: () => session.id,
+            resolveAttachedJobKey: () => 'job',
+            resolveAttachedJobKeyForUpsert: () => 'job',
+            isSessionRestarting: () => true
+        } as unknown as SyncEngine
+        const app = new Hono<WebAppEnv>()
+        app.use('*', async (c, next) => { c.set('namespace', 'default'); await next() })
+        app.route('/api', createSessionsRoutes(() => engine))
+        for (const method of ['PUT', 'PATCH']) {
+            const res = await app.request(`/api/sessions/${session.id}/jobs/job`, {
+                method, headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(method === 'PUT' ? { label: 'batch' } : { status: 'running' })
+            })
+            expect(res.status).toBe(409)
+            expect(await res.text()).toContain('restarting')
+        }
+    })
+
     it('lists attachedJob on GET /sessions for inactive session', async () => {
         const session = createSession()
         const jobs = new Map<string, AttachedJob>()
@@ -65,6 +87,7 @@ describe('session-attached jobs routes (tiann/hapi#1404)', () => {
                 }
             })(),
             listSessionJobs: () => [...jobs.values()],
+            isSessionRestarting: () => false,
             upsertSessionJob: (_sid: string, key: string, body: AttachedJobUpsert) => {
                 const now = Date.now()
                 const job: AttachedJob = {
