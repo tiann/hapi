@@ -3061,7 +3061,7 @@ export class SessionCache {
 
                 this.transferSessionMetadata(oldSessionId, newSessionId, namespace, options.deleteOldSession)
                 const groupSessionIds = options.deleteOldSession
-                    ? this.transferGroupMembership(oldSessionId, newSessionId, namespace)
+                    ? this.transferGroupMembership(oldSessionId, newSessionId, namespace, this.joinSourceGroup(oldSessionId, newSessionId, namespace))
                     : []
                 const applyNotifyCacheUpdate = this.transferMergedSessionFields(
                     oldSessionId,
@@ -3255,6 +3255,10 @@ export class SessionCache {
         }
 
         this.transferSessionMetadata(oldSessionId, newSessionId, namespace, options.deleteOldSession)
+        // Before the first await: a peer the survivor spawns during the merge joins the same group.
+        const followedLeader = options.deleteOldSession
+            ? this.joinSourceGroup(oldSessionId, newSessionId, namespace)
+            : undefined
 
         const movedMessages = this.store.messages.mergeSessionMessages(oldSessionId, newSessionId)
         this.syncReadState(newSessionId)
@@ -3367,7 +3371,8 @@ export class SessionCache {
 
         if (options.deleteOldSession) {
             // After the last await: a group change on the old id during the merge is carried over.
-            for (const sessionId of this.transferGroupMembership(oldSessionId, newSessionId, namespace)) {
+            const members = this.transferGroupMembership(oldSessionId, newSessionId, namespace, followedLeader)
+            for (const sessionId of [newSessionId, ...members]) {
                 this.refreshSession(sessionId)
             }
             // Deleting the row cascades to its turns; they're the new row's history now.
@@ -4301,34 +4306,51 @@ export class SessionCache {
      * (resume, dedup), the group follows the surviving row: a replaced member
      * stays in its group, and a replaced leader keeps its members.
      */
-    private transferGroupMembership(oldSessionId: string, newSessionId: string, namespace: string): string[] {
-        const refreshedSessionIds: string[] = []
+    private transferGroupMembership(
+        oldSessionId: string,
+        newSessionId: string,
+        namespace: string,
+        followed: string | null | undefined
+    ): string[] {
         const sessions = this.store.sessions.getSessionsByNamespace(namespace)
-        const stored = (sessionId: string) => sessions.find((session) => session.id === sessionId)
-        const oldLeader = this.storedGroupLeader(stored(oldSessionId)?.metadata)
-        let newLeader = this.storedGroupLeader(stored(newSessionId)?.metadata)
+        const source = sessions.find((session) => session.id === oldSessionId)
+        const sourceLeader = this.storedGroupLeader(source?.metadata)
+        let leader = this.storedGroupLeader(sessions.find((session) => session.id === newSessionId)?.metadata)
+        if (leader === oldSessionId) {
+            // A member takes over from its leader and leads the group itself.
+            this.setGroupLeader(newSessionId, null, namespace)
+            leader = undefined
+        } else if (source && (leader ?? null) === followed && (sourceLeader ?? null) !== followed) {
+            // Only the source changed group since the survivor joined it. A source that
+            // is gone was deleted or merged by another call, so nothing is left to follow.
+            if (leader) this.setGroupLeader(newSessionId, null, namespace)
+            leader = this.joinSourceGroup(oldSessionId, newSessionId, namespace) ?? undefined
+        }
+        // Groups are two levels, so a member cannot take members along.
+        if (leader) return []
+        const members = sessions.filter((session) =>
+            session.id !== newSessionId && this.storedGroupLeader(session.metadata) === oldSessionId
+        )
+        for (const member of members) this.setGroupLeader(member.id, newSessionId, namespace)
+        return members.map((member) => member.id)
+    }
+
+    /**
+     * Puts the surviving row in the source's group and returns the leader it
+     * follows from now on, `null` while the source has none. A survivor with a
+     * group of its own keeps it and follows nothing (`undefined`).
+     */
+    private joinSourceGroup(oldSessionId: string, newSessionId: string, namespace: string): string | null | undefined {
+        const sessions = this.store.sessions.getSessionsByNamespace(namespace)
+        const leaderOf = (sessionId: string) =>
+            this.storedGroupLeader(sessions.find((session) => session.id === sessionId)?.metadata)
         const survivorLeads = sessions.some((session) =>
             session.id !== oldSessionId && session.id !== newSessionId && this.storedGroupLeader(session.metadata) === newSessionId
         )
-        if (newLeader === oldSessionId) {
-            // A member takes over from its leader and leads the group itself.
-            this.setGroupLeader(newSessionId, null, namespace)
-            refreshedSessionIds.push(newSessionId)
-            newLeader = undefined
-        } else if (!newLeader && oldLeader && oldLeader !== newSessionId && !survivorLeads) {
-            this.setGroupLeader(newSessionId, oldLeader, namespace)
-            refreshedSessionIds.push(newSessionId)
-            newLeader = oldLeader
-        }
-        // Groups are two levels, so a member cannot take members along.
-        if (newLeader) return refreshedSessionIds
-        for (const session of sessions) {
-            if (session.id !== newSessionId && this.storedGroupLeader(session.metadata) === oldSessionId) {
-                this.setGroupLeader(session.id, newSessionId, namespace)
-                refreshedSessionIds.push(session.id)
-            }
-        }
-        return refreshedSessionIds
+        if (survivorLeads || leaderOf(newSessionId)) return undefined
+        const leader = leaderOf(oldSessionId)
+        if (!leader || leader === newSessionId) return null
+        return this.setGroupLeader(newSessionId, leader, namespace) ? leader : undefined
     }
 
     private setGroupLeader(sessionId: string, groupLeaderId: string | null, namespace: string): boolean {
