@@ -189,6 +189,26 @@ describe('usePwaUpdate', () => {
         expect(result.current.needRefresh).toBe(true)
     })
 
+    it('checks for updates again only after a pause', () => {
+        const registration = { update: vi.fn().mockResolvedValue(undefined) } as unknown as ServiceWorkerRegistration
+        const { result, unmount } = renderHook(() => usePwaUpdate())
+        act(() => { capturedOptions.onRegistered?.(registration) })
+        const returnToTab = () => document.dispatchEvent(new Event('visibilitychange'))
+        returnToTab()
+        expect(registration.update).toHaveBeenCalledTimes(1)
+
+        const resume = result.current.pauseUpdateChecks()
+        returnToTab()
+        returnToTab()
+        expect(registration.update).toHaveBeenCalledTimes(1)
+
+        resume()
+        expect(registration.update).toHaveBeenCalledTimes(2)
+        returnToTab()
+        expect(registration.update).toHaveBeenCalledTimes(3)
+        unmount()
+    })
+
     it('reloads through updateSW when reload is called', async () => {
         const updateSW = vi.fn().mockImplementation(async () => {
             for (const listener of serviceWorkerListeners.get('controllerchange') ?? []) {

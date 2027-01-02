@@ -14,8 +14,10 @@ let origin: string
 let providerOrigin: string
 let signedIn = true
 let redirects: string[] = []
+let workerChecks = 0
 let tokenLifetime = 14_400
 let refreshFails = false
+let signInPageIsReadable = false
 // The page's clock runs ahead of this process.
 let clockOffset = 0
 const streams = new Set<ServerResponse>()
@@ -84,7 +86,7 @@ function hub(req: IncomingMessage, res: ServerResponse, path: string) {
 
 test.beforeAll(async () => {
     provider = createServer((_req, res) => {
-        res.writeHead(200, { 'Content-Type': 'text/html' })
+        res.writeHead(200, { 'Content-Type': 'text/html', ...(signInPageIsReadable ? { 'Access-Control-Allow-Origin': '*' } : {}) })
         res.end(`<a href="${origin}/oauth2/callback">Sign in at the provider</a>`)
     })
     await new Promise<void>(resolve => provider.listen(0, '127.0.0.1', resolve))
@@ -98,8 +100,10 @@ test.beforeAll(async () => {
             res.writeHead(302, { Location: '/' }); res.end(); return
         }
         const isHub = path === '/health' || path.startsWith('/api/')
-        // The app shell comes from the service worker's cache in production.
-        const isShell = !isHub && !(path === '/' && req.url?.includes('hapi_reauth'))
+        const isWorkerScript = path.endsWith('sw.js')
+        if (isWorkerScript) workerChecks += 1
+        // The rest of the app shell comes from the service worker's cache in production.
+        const isShell = !isHub && !isWorkerScript && !(path === '/' && req.url?.includes('hapi_reauth'))
         if (!signedIn && !isShell) {
             redirects.push(`${req.method} ${path}`)
             res.writeHead(302, { Location: `${providerOrigin}/authorize` }); res.end(); return
@@ -127,8 +131,10 @@ test.afterAll(async () => {
 test.beforeEach(async ({ page }) => {
     signedIn = true
     redirects = []
+    workerChecks = 0
     tokenLifetime = 14_400
     refreshFails = false
+    signInPageIsReadable = false
     clockOffset = 0
     await page.addInitScript(server => {
         localStorage.setItem('hapi_access_token::' + server, 'fixture-credential')
@@ -145,7 +151,10 @@ async function openChat(page: Page) {
 for (const scenario of ['with the stream open', 'with the stream lost', 'while the user keeps switching windows']) {
     test(`an expired gateway sign-in stays recoverable ${scenario}`, async ({ page }) => {
         await openChat(page)
+        // The app asks for updates of its service worker, which the gateway redirects as well.
+        await page.evaluate(() => navigator.serviceWorker.ready.then(() => undefined))
         await advance(page, 60)
+        expect(workerChecks).toBeGreaterThan(0)
         signedIn = false
         if (scenario === 'with the stream lost') for (const open of streams) open.end()
 
@@ -233,4 +242,18 @@ test('a page without requests of its own notices that the sign-in is back', asyn
     signedIn = true
     await advance(page, 35)
     await expect(banner(page)).toBeHidden()
+})
+
+test('a sign-in page that the browser can read does not end the pause', async ({ page }) => {
+    await openChat(page)
+    signInPageIsReadable = true
+    signedIn = false
+    await advance(page, 60)
+    await expect(banner(page)).toBeVisible()
+
+    redirects = []
+    await advance(page, 120)
+    await expect(banner(page)).toBeVisible()
+    expect(new Set(redirects)).toEqual(new Set(['GET /api/features']))
+    expect(redirects.length).toBeLessThanOrEqual(4)
 })

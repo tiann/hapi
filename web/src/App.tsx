@@ -90,7 +90,9 @@ function AppInner() {
     const matchRoute = useMatchRoute()
     const router = useRouter()
     const addToast = useAddToast()
-    const { checkForUpdates } = usePwaUpdateContext()
+    const { checkForUpdates, pauseUpdateChecks } = usePwaUpdateContext()
+    // The service worker's script comes through the same gateway.
+    useEffect(() => isRedirected ? pauseUpdateChecks() : undefined, [isRedirected, pauseUpdateChecks])
     const healthRequestSeqRef = useRef(0)
 
     const refreshHubHealth = useCallback((options?: { resetOnError?: boolean }) => {

@@ -113,8 +113,9 @@ export class AuthProxyGate {
                 cache: 'no-store',
                 signal: AbortSignal.timeout(PROBE_TIMEOUT_MS)
             })
-            // The gateway may have failed before it looked at the sign-in.
-            if (response.status >= 500) return
+            // The hub answers 401, because the probe has no token. Anything else comes from the gateway or
+            // from a sign-in page that the browser was allowed to read.
+            if (response.status !== 401) return
         } catch {
             return
         }

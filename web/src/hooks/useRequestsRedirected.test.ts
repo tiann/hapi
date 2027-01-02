@@ -81,7 +81,7 @@ it('loads what failed while requests were redirected, and nothing else', async (
     await act(async () => { await vi.advanceTimersByTimeAsync(1_000) })
     expect(result.current.isError).toBe(true)
 
-    vi.stubGlobal('fetch', vi.fn(async () => new Response('{}', { status: 200 })))
+    vi.stubGlobal('fetch', vi.fn(async (url: string) => new Response('{}', { status: url.endsWith('/api/features') ? 401 : 200 })))
     await act(async () => {
         await redirectGate.probe()
         await vi.advanceTimersByTimeAsync(1_000)
