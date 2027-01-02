@@ -917,6 +917,13 @@ func reduceTimeline(_ messages: [NormalizedMessage], context: ReducerContext) ->
                         }
                     }
 
+                    let text = reasoningContent.text
+                    if text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                        || text.wholeMatch(of: /\s*(?:\*\*[^*\n]+\*\*\s*)+/) != nil
+                    {
+                        continue
+                    }
+
                     let box = BlockBox(.agentReasoning(AgentReasoningBlock(
                         // Stream-stable id (mirrors web/src/chat/reducerTimeline.ts):
                         // keeps the reasoning block identity stable across its

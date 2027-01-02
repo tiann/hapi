@@ -65,6 +65,7 @@ final class ChatModel {
     private(set) var streamingBlockIds: Set<String> = []
     /// Epoch ms when the current active turn started (drives the live elapsed timer).
     private(set) var activeTurnStartedAtMs: Int?
+    private(set) var thinkingTitle: String?
     /// Context window token metrics derived from the reducer's latest usage.
     private(set) var contextMetrics: ContextWindowMetrics?
     /// Current session todo checklist (`Session.todos`).
@@ -761,7 +762,9 @@ final class ChatModel {
                     messages: window.messages,
                     agentState: detail?.agentState,
                     hasMoreMessages: window.hasMore,
-                    directSendLocalIds: interactor.directSendLocalIds
+                    directSendLocalIds: interactor.directSendLocalIds,
+                    codexTurnStartedAt: detail?.thinking == true && detail?.metadata?.flavor == "codex"
+                        ? detail?.activeTurnStartedAt : nil
                 )
                 let visible = output.blocks
                 let isThinking = detail?.thinking ?? summary?.thinking ?? false
@@ -810,6 +813,7 @@ final class ChatModel {
                     footers = cachedFooters
                 }
                 guard !Task.isCancelled else { return }
+                thinkingTitle = output.thinkingTitle
                 apply(
                     visible,
                     footers: footers,

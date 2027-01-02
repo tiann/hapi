@@ -33,10 +33,12 @@ import HapiProtocol
 public struct ChatPipelineOutput: Equatable, Sendable {
     public let blocks: [VisibleChatBlock]
     public let latestUsage: LatestUsage?
+    public let thinkingTitle: String?
 
-    public init(blocks: [VisibleChatBlock], latestUsage: LatestUsage?) {
+    public init(blocks: [VisibleChatBlock], latestUsage: LatestUsage?, thinkingTitle: String? = nil) {
         self.blocks = blocks
         self.latestUsage = latestUsage
+        self.thinkingTitle = thinkingTitle
     }
 }
 
@@ -75,7 +77,8 @@ public actor ChatPipeline {
         messages: [WindowMessage],
         agentState: AgentState?,
         hasMoreMessages: Bool,
-        directSendLocalIds: Set<String> = []
+        directSendLocalIds: Set<String> = [],
+        codexTurnStartedAt: Int? = nil
     ) -> ChatPipelineOutput {
         let signpost = HapiSignpost.begin("ChatPipelineRun")
         defer { HapiSignpost.end(signpost) }
@@ -130,7 +133,23 @@ public actor ChatPipeline {
             if case .toolGroup(let group) = block { return group }
             return nil
         }
-        return ChatPipelineOutput(blocks: visible, latestUsage: reduced.latestUsage)
+        return ChatPipelineOutput(
+            blocks: visible, latestUsage: reduced.latestUsage,
+            thinkingTitle: codexTurnStartedAt.flatMap { Self.thinkingTitle(in: normalized, since: $0) }
+        )
+    }
+
+    private static func thinkingTitle(in messages: [NormalizedMessage], since start: Int) -> String? {
+        for message in messages.reversed() {
+            guard message.createdAt >= start else { break }
+            guard !message.isSidechain, case .agent(let parts) = message.content else { continue }
+            for case .reasoning(let part) in parts.reversed() {
+                if let title = part.text.matches(of: /(?m)^\*\*([^*\n]+)\*\*\s*$/).last {
+                    return String(title.1)
+                }
+            }
+        }
+        return nil
     }
 
     private static func filterEmptyReasoning(_ blocks: [ChatBlock]) -> [ChatBlock] {

@@ -11,6 +11,22 @@ import Testing
 /// `HapiProtocolTests/ChatFixtureTests`.
 @Suite("Chat pipeline runner (M2f)")
 struct ChatPipelineTests {
+    @Test("Codex titles survive tools, not turn boundaries")
+    func codexThinkingTitle() async throws {
+        let rows = Self.windowRows(try Self.loadFixture("codex-reasoning-titles-only.json"))
+        let pipeline = ChatPipeline()
+        let start = rows[1].createdAt
+        let current = await pipeline.runWithUsage(
+            messages: rows, agentState: nil, hasMoreMessages: false, codexTurnStartedAt: start
+        )
+        #expect(current.thinkingTitle == "Checking edge cases")
+        #expect(current.blocks.count == 1)
+        let next = await pipeline.runWithUsage(
+            messages: rows, agentState: nil, hasMoreMessages: false, codexTurnStartedAt: start + 1
+        )
+        #expect(next.thinkingTitle == nil)
+    }
+
     // MARK: - Fixture plumbing (same #filePath scheme as PaginationFixtureTests)
 
     private struct FixtureDocument: Decodable {

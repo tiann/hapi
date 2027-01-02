@@ -9,6 +9,8 @@ import kotlinx.serialization.json.put
 
 /** Port of `web/src/chat/reducerTimeline.ts` — tool pairing, stream coalescing, agent-run cards. */
 
+private val titlesOnly = Regex("""[\s\p{Z}]*(?:\*\*[^*\n]+\*\*[\s\p{Z}]*)+""")
+
 private data class AgentRunTiming(val turnId: String, val status: String, val nativeStart: Boolean, val nativeFinish: Boolean, val startedAt: Double?, val completedAt: Double?)
 
 private fun applyAgentRunTiming(block: ToolCallBlock, timing: AgentRunTiming) {
@@ -1025,6 +1027,8 @@ fun reduceTimeline(
                                 continue
                             }
                         }
+
+                        if (c.text.isBlank() || titlesOnly.matches(c.text)) continue
 
                         val block = AgentReasoningBlock(
                             // Stream-stable id (mirrors web/src/chat/reducerTimeline.ts):

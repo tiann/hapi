@@ -135,6 +135,8 @@ export function sharedLaunchConfig(options: SharedLaunchOptions, cwd: string): {
     tuiArgs = stripCodexCliOverrides(tuiArgs);
     // Launch-wide flags also apply to later native /new roots, not just the
     // initial HAPI-created root. Explicit config layers keep their order.
+    // Queued turns bypass turn/start, so request summaries on the shared app-server.
+    if (!serverArgs.some(arg => /^\s*["']?model_reasoning_summary["']?\s*=/.test(arg))) config.model_reasoning_summary ??= 'detailed';
     for (const [key, value] of Object.entries(config)) serverArgs.push('-c', `${key}=${JSON.stringify(value)}`);
     serverArgs.push(...resolveModelCatalogArgs(serverArgs));
     return {

@@ -298,10 +298,9 @@ export function buildTurnStartParams(args: {
 
     if (modelReasoningEffort) {
         params.effort = modelReasoningEffort;
-    }
-    // Codex titles these summaries with what it is doing, and sends none unless asked.
-    if (supportsReasoningSummary(model)) {
-        params.summary = 'detailed';
+        if (!collaborationMode && supportsReasoningSummary(model)) {
+            params.summary = 'detailed';
+        }
     }
 
     if (collaborationMode) {

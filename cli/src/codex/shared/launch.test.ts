@@ -5,11 +5,10 @@ import { parseCodexCliOverrides } from '../utils/codexCliOverrides';
 import { resolveCodexPermissionModeConfig } from '../utils/permissionModeConfig';
 
 describe('shared launch configuration', () => {
-    it('requests summaries for queued turns unless overridden or unsupported', () => {
-        const summary = 'model_reasoning_summary="detailed"';
-        expect(sharedLaunchConfig({ collaborationMode: 'default' }, '/tmp').serverArgs).toContain(summary);
-        expect(sharedLaunchConfig({ model: 'gpt-5.3-codex-spark' }, '/tmp').serverArgs).not.toContain(summary);
-        expect(sharedLaunchConfig({ codexArgs: ['-c', 'model_reasoning_summary="none"'] }, '/tmp').serverArgs).not.toContain(summary);
+    it('defaults queued turns to detailed summaries without overriding explicit flags', () => {
+        expect(sharedLaunchConfig({}, '/tmp').serverArgs).toContain('model_reasoning_summary="detailed"');
+        const codexArgs = ['-c', 'model_reasoning_summary="none"'];
+        expect(sharedLaunchConfig({ codexArgs }, '/tmp').serverArgs).toEqual(codexArgs);
     });
     it.each(['default', 'read-only', 'yolo'] as const)('keeps explicit %s authoritative over native permission flags', permissionMode => {
         for (const flags of [
@@ -26,9 +25,10 @@ describe('shared launch configuration', () => {
             expect(result.tuiArgs.slice(-2)).toEqual(['--', '--yolo']);
             expect(result.tuiArgs).toContain('--no-alt-screen');
             expect(result.tuiArgs.slice(0, -2)).not.toContain('--yolo');
-            expect(result.serverArgs.slice(-6)).toEqual([
+            expect(result.serverArgs.slice(-8)).toEqual([
                 '-c', `approval_policy=${JSON.stringify(approvalPolicy)}`,
-                '-c', `sandbox_mode=${JSON.stringify(sandbox)}`, '-c', 'approvals_reviewer="user"'
+                '-c', `sandbox_mode=${JSON.stringify(sandbox)}`, '-c', 'approvals_reviewer="user"',
+                '-c', 'model_reasoning_summary="detailed"'
             ]);
         }
     });
@@ -58,7 +58,7 @@ describe('shared launch configuration', () => {
     it('maps HAPI autoReview to native auto-review in the workspace-write sandbox', () => {
         const result = sharedLaunchConfig({ permissionMode: 'autoReview', codexArgs: ['--yolo'] }, '/tmp');
         expect(result.threadParams).toMatchObject({ approvalPolicy: 'on-request', approvalsReviewer: 'auto_review', sandbox: 'workspace-write' });
-        expect(result.serverArgs).toEqual(['-c', 'approval_policy="on-request"', '-c', 'sandbox_mode="workspace-write"', '-c', 'approvals_reviewer="auto_review"']);
+        expect(result.serverArgs).toEqual(['-c', 'approval_policy="on-request"', '-c', 'sandbox_mode="workspace-write"', '-c', 'approvals_reviewer="auto_review"', '-c', 'model_reasoning_summary="detailed"']);
     });
     it('preserves launch-time provider and automatic-review policy', () => {
         const result = sharedLaunchConfig({ codexArgs: ['--oss', '--local-provider', 'ollama', '--approve-for-me'] }, '/tmp');
