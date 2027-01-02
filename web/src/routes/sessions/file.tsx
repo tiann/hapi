@@ -12,7 +12,9 @@ import { queryKeys } from '@/lib/query-keys'
 import { langAlias, useShikiHighlighter } from '@/lib/shiki'
 import { useTranslation } from '@/lib/use-translation'
 import { decodeBase64 } from '@/lib/utils'
+import { getPlayableMedia } from '@hapi/protocol'
 import { ImagePreview } from '@/components/ImagePreview'
+import { SessionMedia } from '@/components/SessionMedia'
 import { MarkdownRenderer } from '@/components/MarkdownRenderer'
 import { HtmlFilePreview } from '@/components/HtmlFilePreview'
 import { isHtmlFile } from '@/lib/file-html-preview'
@@ -234,6 +236,11 @@ export default function FilePage() {
     const filePath = useMemo(() => decodePath(encodedPath), [encodedPath])
     const fileName = filePath.split('/').pop() || filePath || t('file.page.fallbackName')
     const imageMimeType = useMemo(() => resolveImageMimeType(filePath), [filePath])
+    // Videos can be large, so they are streamed instead of read whole like other files.
+    const streamedMedia = useMemo(() => {
+        const kind = getPlayableMedia(filePath)?.kind
+        return kind === 'video' || kind === 'audio'
+    }, [filePath])
     const markdownFile = useMemo(() => isMarkdownFile(filePath), [filePath])
     const htmlFile = useMemo(() => isHtmlFile(filePath), [filePath])
     const previewableFile = markdownFile || htmlFile
@@ -257,7 +264,7 @@ export default function FilePage() {
             }
             return await api.readSessionFile(sessionId, filePath)
         },
-        enabled: Boolean(api && sessionId && filePath)
+        enabled: Boolean(api && sessionId && filePath && !streamedMedia)
     })
 
     const diffContent = diffQuery.data?.success ? (diffQuery.data.stdout ?? '') : ''
@@ -377,7 +384,7 @@ export default function FilePage() {
     }
 
     useEffect(() => {
-        if (imageMimeType) {
+        if (imageMimeType || streamedMedia) {
             setDisplayMode('file')
             return
         }
@@ -388,7 +395,7 @@ export default function FilePage() {
         if (diffFailed) {
             setDisplayMode('file')
         }
-    }, [diffSuccess, diffFailed, diffContent, imageMimeType])
+    }, [diffSuccess, diffFailed, diffContent, imageMimeType, streamedMedia])
 
     const loading = diffQuery.isLoading || fileQuery.isLoading
     const fileError = fileContentResult && !fileContentResult.success
@@ -511,7 +518,9 @@ export default function FilePage() {
                         <DiffDisplay diffContent={diffContent} />
                     ) : displayMode === 'diff' && diffError ? null
                     : displayMode === 'file' ? (
-                        imagePreviewUrl ? (
+                        streamedMedia && api ? (
+                            <SessionMedia key={filePath} api={api} sessionId={sessionId} path={filePath} fileName={fileName} />
+                        ) : imagePreviewUrl ? (
                             <ImagePreview
                                 src={imagePreviewUrl}
                                 fileName={fileName}

@@ -1,9 +1,10 @@
 import { basename, extname } from 'node:path'
 import { constants } from 'node:fs'
 import { fileURLToPath } from 'node:url'
-import { open } from 'node:fs/promises'
+import { open, type FileHandle } from 'node:fs/promises'
 import { randomUUID } from 'node:crypto'
 import { asString, isObject } from '@hapi/protocol'
+import { FILE_RANGE_MAX_BYTES, type FileReadResponse } from '@hapi/protocol/apiTypes'
 
 export type BoundedFileReadFailureReason = 'too-large' | 'not-regular-file' | 'file-changed'
 
@@ -19,6 +20,47 @@ export class BoundedFileReadError extends Error {
 }
 
 /**
+ * O_NONBLOCK prevents opening a POSIX FIFO without a writer from hanging the
+ * file RPC before the regular-file check can run. Windows does not expose the
+ * same FIFO open semantics, so retain its normal read flag.
+ */
+async function openWithoutBlocking(path: string): Promise<FileHandle> {
+    const flags = process.platform === 'win32'
+        ? 'r'
+        : constants.O_RDONLY | (constants.O_NONBLOCK ?? 0)
+    return await open(path, flags)
+}
+
+/** Read one piece of a regular file, for media that is streamed instead of loaded whole. */
+export async function readFileRange(
+    path: string,
+    offset: number,
+    length: number,
+    authorizeOpenedFile?: (identity: { dev: number; ino: number }) => boolean,
+): Promise<FileReadResponse> {
+    if (!Number.isSafeInteger(offset) || offset < 0 || !Number.isSafeInteger(length) || length < 0) {
+        throw new Error('Invalid file range')
+    }
+    const handle = await openWithoutBlocking(path)
+    try {
+        const info = await handle.stat()
+        if (!info.isFile() || (authorizeOpenedFile && !authorizeOpenedFile(info))) {
+            throw new BoundedFileReadError('not-regular-file', 'Path is not a regular file')
+        }
+        const bytes = Buffer.alloc(Math.min(length, FILE_RANGE_MAX_BYTES, Math.max(0, info.size - offset)))
+        const { bytesRead } = await handle.read(bytes, 0, bytes.length, offset)
+        return {
+            success: true,
+            content: bytes.toString('base64', 0, bytesRead),
+            size: info.size,
+            modified: info.mtime.getTime(),
+        }
+    } finally {
+        await handle.close()
+    }
+}
+
+/**
  * Read a regular file through one open descriptor: size is taken from the fd
  * (not a separate pathname `lstat`), then the buffer is allocated to that size
  * only. Rejects if the file grows/shrinks while reading so a TOCTOU swap cannot
@@ -26,13 +68,7 @@ export class BoundedFileReadError extends Error {
  * or other special file from hanging the caller before its type can be checked.
  */
 export async function readBoundedRegularFile(path: string, maxBytes: number): Promise<Buffer> {
-    // O_NONBLOCK prevents opening a POSIX FIFO without a writer from hanging
-    // the session file RPC before the regular-file check can run. Windows does
-    // not expose the same FIFO open semantics, so retain its normal read flag.
-    const flags = process.platform === 'win32'
-        ? 'r'
-        : constants.O_RDONLY | (constants.O_NONBLOCK ?? 0)
-    const handle = await open(path, flags)
+    const handle = await openWithoutBlocking(path)
     try {
         const info = await handle.stat()
         if (!info.isFile()) {

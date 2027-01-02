@@ -27,6 +27,7 @@
       "<uuid:1>:listSlashCommands",
       "<uuid:1>:permission",
       "<uuid:1>:readFile",
+      "<uuid:1>:readFileRange",
       "<uuid:1>:readGeneratedImage",
       "<uuid:1>:rewind-conversation",
       "<uuid:1>:ripgrep",
