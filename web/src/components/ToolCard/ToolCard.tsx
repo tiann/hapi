@@ -487,7 +487,7 @@ function ToolCardInner(props: ToolCardProps & { closedByReceipt: boolean }) {
 
     const toolName = props.block.tool.name
     const toolTitle = presentation.title
-    const subtitle = presentation.subtitle ?? props.block.tool.description
+    const subtitle = presentation.subtitle ?? (presentation.terminal ? null : props.block.tool.description)
     const taskSummary = renderTaskSummary(props.block, props.metadata, t)
     const subagentModel = isSubagentToolName(toolName)
         ? getSubagentModel(props.block.children, getInputStringAny(props.block.tool.input, ['model']))
@@ -542,12 +542,15 @@ function ToolCardInner(props: ToolCardProps & { closedByReceipt: boolean }) {
                     </div>
                     <CardTitle className={cn(
                         'min-w-0 text-sm font-medium leading-tight text-[var(--app-fg)]',
-                        isCodexAgentCard ? 'truncate whitespace-nowrap' : 'break-words'
+                        presentation.terminal?.commandTitle ? 'line-clamp-2 [overflow-wrap:anywhere]' : isCodexAgentCard ? 'truncate whitespace-nowrap' : 'break-words'
                     )}>
                         {toolTitle}
                     </CardTitle>
                 </div>
 
+                {presentation.terminal?.directory ? (
+                    <span className="truncate text-xs text-[var(--app-hint)]">{presentation.terminal.directory}</span>
+                ) : null}
                 {subtitle ? (
                     <CardDescription className={cn(
                         'font-mono text-xs text-[var(--app-tool-card-subtitle)]',

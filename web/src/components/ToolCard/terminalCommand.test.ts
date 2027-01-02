@@ -1,0 +1,34 @@
+import { describe, expect, it } from 'vitest'
+import { formatTerminalCommandTitle as format } from './terminalCommand'
+
+describe('terminal command titles', () => {
+    const setup = 'echo ' + 'starting '.repeat(20)
+
+    it('keeps short commands, quoting and connectors intact', () => {
+        expect(format('echo "a;b" &&\nls | head & wait')).toBe('echo "a;b" && ls | head & wait')
+    })
+
+    it('prefers important steps, keeping gaps, source order and the non-setup count', () => {
+        expect(format('ls; bun test; rm /tmp/cache; git push; ' + setup, true)).toBe('bun test · git push +1')
+    })
+
+    it('ranks a whole loop by its body and shortens a long list', () => {
+        const command = 'for x in ' + 'red blue '.repeat(20) + '; do\nrm "$x"; done && ls; pwd; bun test'
+        expect(format(command, true)).toMatch(/^for x in .*…; do rm "\$x"; done · bun test \+1$/)
+    })
+
+    it('keeps function declarations together', () => {
+        expect(format('f(){\nls; pwd; }; f')).toBe('f(){ ls; pwd; }; f')
+    })
+
+    it('hints at a lone heredoc but never splits its body into commands', () => {
+        const script = "python <<'END'\nimport sys\nprint('a;b')\nEND"
+        expect(format(script)).toBe("python <<'END' print('a;b') …")
+        expect(format(script + '\nls')).toBe("python <<'END' …; ls")
+    })
+
+    it('falls back to the original prefix for broken quotes', () => {
+        const script = 'ls && "unterminated; ' + setup
+        expect(format(script)).toBe(script.slice(0, 144))
+    })
+})

@@ -1,3 +1,4 @@
+import { singleCodexAction } from '@/chat/codexCommandPresentation'
 import type { ToolViewComponent, ToolViewProps } from '@/components/ToolCard/views/_all'
 import type { ToolCallBlock } from '@/chat/types'
 import type { ReactNode } from 'react'
@@ -389,29 +390,12 @@ function isReadFileToolCall(toolName: string, input: unknown): boolean {
     const normalizedName = toolName.toLowerCase()
     if (normalizedName.includes('read_file') || normalizedName.includes('readfile')) return true
 
-    if (!isObject(input)) return false
-    if (Array.isArray(input.parsed_cmd)) {
-        return input.parsed_cmd.some((cmd) => isObject(cmd) && cmd.type === 'read')
-    }
-
-    return false
+    return toolName === 'CodexBash' && singleCodexAction(input)?.type === 'read'
 }
 
 function extractReadPathFromInput(input: unknown): string | null {
-    if (!isObject(input)) return null
-
-    const directPath = getInputStringAny(input, ['file_path', 'filePath', 'path', 'name'])
-    if (directPath) return directPath
-
-    if (Array.isArray(input.parsed_cmd)) {
-        for (const cmd of input.parsed_cmd) {
-            if (!isObject(cmd) || cmd.type !== 'read') continue
-            const parsedPath = getInputStringAny(cmd, ['name', 'path', 'file_path'])
-            if (parsedPath) return parsedPath
-        }
-    }
-
-    return null
+    const action = singleCodexAction(input)
+    return action?.type === 'read' ? action.path : getInputStringAny(input, ['file_path', 'filePath', 'path', 'name'])
 }
 
 /**

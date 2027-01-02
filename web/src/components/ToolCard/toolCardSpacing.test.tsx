@@ -5,7 +5,7 @@ import type { ToolCallBlock } from '@/chat/types'
 import { ToolCard } from '@/components/ToolCard/ToolCard'
 import { I18nProvider } from '@/lib/i18n-context'
 
-function renderDetailedBash(command: string, state: 'pending' | 'completed' = 'completed') {
+function renderDetailedBash(command: string, state: 'pending' | 'completed' = 'completed', description: string | null = null) {
     const completed = state === 'completed'
     const block: ToolCallBlock = {
         kind: 'tool-call',
@@ -22,7 +22,7 @@ function renderDetailedBash(command: string, state: 'pending' | 'completed' = 'c
             completedAt: completed ? 1_500 : null,
             execStartedAt: null,
             execCompletedAt: null,
-            description: null,
+            description,
             result: completed ? 'ok' : undefined,
         },
         children: [],
@@ -51,7 +51,7 @@ describe('ToolCard spacing', () => {
         expect(document.querySelector('[data-hapi-source-message-id="tool-call:tool-1"]')).not.toBeNull()
     })
     it('matches the dialog gap when the timing header has a subtitle', () => {
-        const inlineBody = renderDetailedBash('echo hello && pwd')
+        const inlineBody = renderDetailedBash('echo hello && pwd', 'completed', 'Print working directory')
 
         expect(inlineBody).toHaveClass('mt-1')
         expect(inlineBody).toHaveClass('gap-4')

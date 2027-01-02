@@ -40,10 +40,17 @@ function parseAction(value: unknown, fallbackCommand: string | null): CodexComma
 }
 
 export function getCodexCommandActions(block: ToolCallBlock): CodexCommandAction[] {
-    if (block.tool.name !== 'CodexBash' || !block.tool.input || typeof block.tool.input !== 'object') {
-        return []
-    }
-    const input = block.tool.input as Record<string, unknown>
+    return block.tool.name === 'CodexBash' ? parseActions(block.tool.input) : []
+}
+
+export function singleCodexAction(input: unknown): CodexCommandAction | null {
+    const actions = parseActions(input)
+    return actions.length === 1 ? actions[0] : null
+}
+
+function parseActions(value: unknown): CodexCommandAction[] {
+    if (!value || typeof value !== 'object') return []
+    const input = value as Record<string, unknown>
     const raw = input.command_actions ?? input.commandActions
     if (!Array.isArray(raw)) return []
     const fallbackCommand = asString(input.command)

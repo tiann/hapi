@@ -1,3 +1,5 @@
+import { singleCodexAction } from '@/chat/codexCommandPresentation'
+import { formatTerminalCommandTitle } from './terminalCommand'
 import type { ReactNode } from 'react'
 import type { SessionMetadataSummary } from '@/types/api'
 import { isObject } from '@hapi/protocol'
@@ -23,43 +25,6 @@ import {
 const DEFAULT_ICON_CLASS = 'h-3.5 w-3.5'
 // Tool presentation registry for `hapi/web` (aligned with `hapi-app`).
 
-const COMMANDS_WITH_SUBCOMMAND = new Set(['git', 'bun', 'npm', 'pnpm', 'yarn', 'docker', 'systemctl', 'cargo', 'go'])
-const COMMAND_ASSIGNMENT_RE = /^[A-Za-z_][A-Za-z0-9_]*=/
-const AMBIGUOUS_SHELL_RE = /[;&|<>$`(){}\n\r]/
-
-export function formatTerminalCommandTitle(command: string | null): string | null {
-    if (!command || AMBIGUOUS_SHELL_RE.test(command)) return null
-
-    const parts = command.trim().split(/\s+/).filter(Boolean)
-    let index = 0
-    while (COMMAND_ASSIGNMENT_RE.test(parts[index] ?? '')) index += 1
-
-    if (parts[index] === 'env') {
-        index += 1
-        while (parts[index] === '-i' || parts[index] === '--ignore-environment' || COMMAND_ASSIGNMENT_RE.test(parts[index] ?? '')) index += 1
-    }
-    if (parts[index] === 'sudo') {
-        index += 1
-        while (parts[index] === '-n' || parts[index] === '--non-interactive' || parts[index] === '-E' || parts[index] === '--preserve-env') index += 1
-    }
-    if (parts[index]?.startsWith('-')) return null
-
-    const executable = parts[index] ? basename(parts[index]) : null
-    if (!executable) return null
-
-    const subcommand = parts[index + 1]?.startsWith('-') ? null : parts[index + 1]
-    if (!subcommand || !COMMANDS_WITH_SUBCOMMAND.has(executable)) return executable
-    if ((executable === 'bun' || executable === 'npm' || executable === 'pnpm' || executable === 'yarn') && subcommand === 'run') {
-        const script = parts[index + 2]
-        return script && !script.startsWith('-') ? `${executable} run ${script}` : `${executable} run`
-    }
-    if (executable === 'docker' && subcommand === 'compose') {
-        const action = parts[index + 2]
-        return action && !action.startsWith('-') ? `docker compose ${action}` : 'docker compose'
-    }
-    return `${executable} ${subcommand}`
-}
-
 type Translator = (key: string, params?: Record<string, string | number>) => string
 
 function getTerminalCommand(input: unknown): string | null {
@@ -67,28 +32,48 @@ function getTerminalCommand(input: unknown): string | null {
     if (command) return command
     if (!isObject(input) || !Array.isArray(input.command)) return null
     const parts = input.command.filter((part): part is string => typeof part === 'string')
+    if (parts.length === 3 && /^(?:\/[\w./-]+\/)?(?:bash|sh|zsh)$/.test(parts[0]) && parts[1] === '-lc') return parts[2]
     return parts.length > 0 ? parts.join(' ') : null
 }
 
-function getTerminalTitle(opts: ToolOpts): string {
-    const command = getTerminalCommand(opts.input)
-    // A description that merely repeats the tool name carries no information:
-    // ACP titles can be the bare tool id ("bash") or the raw command.
-    const description = getInputStringAny(opts.input, ['description'])
-        ?? (opts.description && opts.description !== opts.toolName ? opts.description : null)
-    if (description && description !== command) return description
-    const formatted = formatTerminalCommandTitle(command)
-    if (formatted) return formatted
-    if (command) return opts.t?.('tool.semanticTitle.runShell') ?? 'Run shell'
-    return 'Terminal'
+function unwrapShell(command: string): string {
+    const match = /^(?:\/[\w./-]+\/)?(?:bash|sh|zsh)\s+-lc\s+(?:'([^']*)'|"((?:\\.|[^"\\])*)")$/s.exec(command)
+    return match?.[1] ?? match?.[2]?.replace(/\\(["\\$`])/g, '$1') ?? command
 }
 
-function getTerminalSubtitle(opts: ToolOpts): string | null {
-    const command = getTerminalCommand(opts.input)
-    return command === getTerminalTitle(opts) ? null : command
+function getTerminalTitle(opts: ToolOpts, command: string): string | null {
+    // ACP can repeat either the tool id or the entire command as its title.
+    const descriptions = [getInputStringAny(opts.input, ['description']), opts.description]
+    return descriptions.find(value => value?.trim() && value !== opts.toolName && value !== command) ?? null
+}
+
+function terminalPresentation(opts: ToolOpts): ToolPresentation {
+    const codex = opts.toolName === 'CodexBash'
+    const action = codex ? singleCodexAction(opts.input) : null
+    const raw = getTerminalCommand(opts.input) ?? ''
+    const read = action?.type === 'read' ? action.name : null
+    const title = getTerminalTitle(opts, raw) ?? read
+    let command = action?.type === 'unknown' && action.command !== raw ? action.command : unwrapShell(raw)
+    let directory = getInputStringAny(opts.input, ['workdir'])
+    // Only peel a simple, literal leading cd. Keep conditional fallbacks and expansions intact.
+    const cd = /^cd\s+(?:'([^']+)'|"([^"$`\\]+)"|([\w./~-]+))[ \t]*(?:&&|;|\n)\s*(?=\S)/.exec(command)
+    if (cd) {
+        directory = cd[1] ?? cd[2] ?? cd[3]
+        command = command.slice(cd[0].length)
+    }
+    const summary = formatTerminalCommandTitle(command, !!title)
+    const result = codex && isObject(opts.result) ? opts.result : null
+    return {
+        icon: read ? <EyeIcon className={DEFAULT_ICON_CLASS} /> : <TerminalIcon className={DEFAULT_ICON_CLASS} />,
+        title: title || summary || 'Terminal',
+        subtitle: title && summary && summary !== title ? summary : null,
+        terminal: { commandTitle: !title, directory: directory === opts.metadata?.path ? null : directory },
+        minimal: ![result?.stdout, result?.stderr].some(value => typeof value === 'string' && value.trim())
+    }
 }
 
 export type ToolPresentation = {
+    terminal?: { commandTitle: boolean; directory: string | null }
     icon: ReactNode
     title: string
     subtitle: string | null
@@ -200,7 +185,7 @@ const cursorAskQuestionPresentation = questionToolPresentation(
     (input) => parseCursorAskQuestionInput(input).questions
 )
 
-export const knownTools: Record<string, {
+export const knownTools: Record<string, ((opts: ToolOpts) => ToolPresentation) | {
     icon: (opts: ToolOpts) => ReactNode
     title: (opts: ToolOpts) => string
     subtitle?: (opts: ToolOpts) => string | null
@@ -297,12 +282,7 @@ export const knownTools: Record<string, {
         },
         minimal: true
     },
-    Bash: {
-        icon: () => <TerminalIcon className={DEFAULT_ICON_CLASS} />,
-        title: getTerminalTitle,
-        subtitle: getTerminalSubtitle,
-        minimal: true
-    },
+    Bash: terminalPresentation,
     Glob: {
         icon: () => <SearchIcon className={DEFAULT_ICON_CLASS} />,
         title: (opts) => getInputStringAny(opts.input, ['pattern']) ?? 'Search files',
@@ -324,33 +304,7 @@ export const knownTools: Record<string, {
         },
         minimal: true
     },
-    CodexBash: {
-        icon: (opts) => {
-            if (isObject(opts.input) && Array.isArray(opts.input.parsed_cmd) && opts.input.parsed_cmd.length > 0) {
-                const first = opts.input.parsed_cmd[0]
-                const type = isObject(first) ? first.type : null
-                if (type === 'read') return <EyeIcon className={DEFAULT_ICON_CLASS} />
-                if (type === 'write') return <FileDiffIcon className={DEFAULT_ICON_CLASS} />
-            }
-            return <TerminalIcon className={DEFAULT_ICON_CLASS} />
-        },
-        title: (opts) => {
-            if (isObject(opts.input) && Array.isArray(opts.input.parsed_cmd) && opts.input.parsed_cmd.length === 1) {
-                const parsed = opts.input.parsed_cmd[0]
-                if (isObject(parsed) && parsed.type === 'read' && typeof parsed.name === 'string') {
-                    return resolveDisplayPath(parsed.name, opts.metadata)
-                }
-            }
-            return getTerminalTitle(opts)
-        },
-        subtitle: getTerminalSubtitle,
-        minimal: (opts) => {
-            const result = isObject(opts.result) ? opts.result : null
-            const stdout = result && typeof result.stdout === 'string' ? result.stdout.trim() : ''
-            const stderr = result && typeof result.stderr === 'string' ? result.stderr.trim() : ''
-            return stdout.length === 0 && stderr.length === 0
-        }
-    },
+    CodexBash: terminalPresentation,
     CodexPermission: {
         icon: () => <QuestionIcon className={DEFAULT_ICON_CLASS} />,
         title: (opts) => {
@@ -378,18 +332,8 @@ export const knownTools: Record<string, {
         },
         minimal: true
     },
-    shell_command: {
-        icon: () => <TerminalIcon className={DEFAULT_ICON_CLASS} />,
-        title: getTerminalTitle,
-        subtitle: getTerminalSubtitle,
-        minimal: true
-    },
-    run_shell_command: {
-        icon: () => <TerminalIcon className={DEFAULT_ICON_CLASS} />,
-        title: getTerminalTitle,
-        subtitle: getTerminalSubtitle,
-        minimal: true
-    },
+    shell_command: terminalPresentation,
+    run_shell_command: terminalPresentation,
     Read: {
         icon: () => <EyeIcon className={DEFAULT_ICON_CLASS} />,
         title: (opts) => {
@@ -740,7 +684,9 @@ export function getToolPresentation(
     // Exact names resolve to themselves, so other flavors' cards are untouched.
     const canonicalName = resolveToolNameAlias(opts.toolName)
     const goalName = getGoalToolName(canonicalName)
-    const known = knownTools[goalName ?? canonicalName]
+    const key = goalName ?? canonicalName
+    const known = Object.hasOwn(knownTools, key) ? knownTools[key] : undefined
+    if (typeof known === 'function') return known(opts)
     if (known) {
         const minimal = typeof known.minimal === 'function' ? known.minimal(opts) : (known.minimal ?? false)
         return {
@@ -753,14 +699,7 @@ export function getToolPresentation(
 
     // OpenCode v2 names running cards after the raw command ("ls"), so they
     // never match the alias table; the input shape is the only shell signal.
-    if (getTerminalCommand(opts.input)) {
-        return {
-            icon: <TerminalIcon className={DEFAULT_ICON_CLASS} />,
-            title: getTerminalTitle({ ...opts, t }),
-            subtitle: getTerminalSubtitle({ ...opts, t }),
-            minimal: true
-        }
-    }
+    if (getTerminalCommand(opts.input)) return terminalPresentation(opts)
 
     const filePath = getInputStringAny(opts.input, ['file_path', 'path', 'filePath', 'file'])
     const command = getInputStringAny(opts.input, ['command', 'cmd'])

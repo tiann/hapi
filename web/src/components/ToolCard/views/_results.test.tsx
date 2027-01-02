@@ -523,7 +523,7 @@ describe('read file result formatting', () => {
         const { container } = renderToolResult(
             'CodexBash',
             'Exit code: 0\nWall time: 0.1s\nOutput:\nhello from file',
-            { parsed_cmd: [{ type: 'read', name: 'debug.txt' }] }
+            { command_actions: [{ type: 'read', command: 'cat debug.txt', path: 'debug.txt', name: 'debug.txt' }] }
         )
         const pre = container.querySelector('pre')
         expect(pre).not.toBeNull()
@@ -534,7 +534,7 @@ describe('read file result formatting', () => {
         const { container } = renderToolResult(
             'CodexBash',
             'Exit code: 0\nWall time: 0.1s\nOutput:\nconst value = 1',
-            { parsed_cmd: [{ type: 'read', name: 'debug.ts' }] }
+            { command_actions: [{ type: 'read', command: 'cat debug.ts', path: 'debug.ts', name: 'debug.ts' }] }
         )
 
         expect(container.querySelector('[class*="border-l-"]')).toBeNull()
