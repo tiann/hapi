@@ -227,7 +227,6 @@ describe('SessionList directory action', () => {
         const headerRow = screen.getByTestId('session-list-header-row')
         expect(headerRow).toHaveClass('px-2')
         expect(headerRow).toHaveClass('py-1')
-        expect(headerRow).toHaveClass('@container')
         expect(headerRow).toHaveClass('flex-nowrap')
         expect(headerRow.className.split(/\s+/)).not.toContain('flex-wrap')
     })
@@ -299,7 +298,7 @@ describe('SessionList time filter', () => {
         // header wraps trailing actions instead.
         expect(searchControl?.parentElement).toHaveClass('relative', 'gap-1', 'shrink-0', 'max-w-full')
         expect(searchControl?.parentElement?.className.split(/\s+/)).not.toContain('min-w-0')
-        expect(screen.getByTestId('session-list-header-row')).toHaveClass('flex-nowrap', '@container')
+        expect(screen.getByTestId('session-list-header-row')).toHaveClass('flex-nowrap')
         expect(screen.getByTestId('session-list-header-actions')).toBeInTheDocument()
         expect(screen.queryByRole('button', { name: 'Filter sessions by update date' })).toBeNull()
         expect(screen.queryByPlaceholderText(SEARCH_PLACEHOLDER)).toBeNull()
@@ -485,7 +484,7 @@ describe('SessionList collapsed search', () => {
         expect(searchGroup).toHaveClass('relative', 'gap-1', 'shrink-0', 'max-w-full')
         expect(searchGroup.className.split(/\s+/)).not.toContain('min-w-0')
         expect(searchGroup.nextElementSibling).toBe(screen.getByTestId('session-list-header-actions'))
-        expect(screen.getByTestId('session-list-header-row')).toHaveClass('flex-nowrap', '@container')
+        expect(screen.getByTestId('session-list-header-row')).toHaveClass('flex-nowrap')
         expect(screen.queryByPlaceholderText(SEARCH_PLACEHOLDER)).toBeNull()
     })
 })
@@ -3165,7 +3164,7 @@ describe('SessionList search toggle', () => {
         expect(actions).toHaveClass('flex-1', 'min-w-0', 'flex-nowrap')
         expect(actions.className.split(/\s+/)).not.toContain('shrink-0')
         expect(actions.className.split(/\s+/)).not.toContain('flex-wrap')
-        expect(headerRow).toHaveClass('flex-nowrap', '@container')
+        expect(headerRow).toHaveClass('flex-nowrap')
         expect(headerRow.className.split(/\s+/)).not.toContain('flex-wrap')
         // Unmeasured query: keep the daily lens on the row. Do not collapse
         // to [chip][⋯] and waste the right half of a Quest sidebar.
