@@ -131,7 +131,7 @@ private fun ActivityToolCard(block: ToolCallBlock, basePath: String?, modifier: 
             )
 
             if (approvalCommand != null && (!commandFits || presentation.line?.text != approvalCommand)) {
-                ToolTextContent(code = approvalCommand, language = "bash")
+                ToolTextContent(code = approvalCommand, language = "bash", forceWrap = true)
             }
             if (planProposal && expanded) {
                 ToolCallBody(
