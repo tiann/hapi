@@ -1,8 +1,10 @@
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react'
 import type { AgentQuotaBucket, AgentQuotasResponse } from '@hapi/protocol/apiTypes'
+import { useQuery } from '@tanstack/react-query'
+import { useAppContext } from '@/lib/app-context'
 import { formatShortScheduledTime } from '@/lib/scheduledTime'
 import { useTranslation } from '@/lib/use-translation'
-import { selectComposerQuotaBuckets, useMachineAgentQuotas } from './AgentQuotaStatus'
+import { selectComposerQuotaBuckets } from './AgentQuotaStatus'
 
 /** The send time the user chose, as epoch-ms. It is fixed when picked. */
 export type PendingSchedule = { type: 'absolute'; ms: number }
@@ -131,49 +133,55 @@ export function computeSchedulePickerPlacement(params: {
 // Component
 // ---------------------------------------------------------------------------
 
+// The agents whose quota the CLI reads (getAgentQuotasResponse).
+const AGENTS_WITH_QUOTA = ['claude', 'codex', 'agy', 'cursor']
+
 export type ScheduleQuotaSource = {
     machineId: string
     agentFlavor: string | null | undefined
     model?: string | null
 }
 
-const CLAUDE_MODEL_LIMIT_PREFIX = 'claude-seven_day_'
-
-/** The windows on the quota chip, plus the weekly limit of the session's own Claude model. */
-function selectResetBuckets(response: AgentQuotasResponse | undefined, source: ScheduleQuotaSource): AgentQuotaBucket[] {
-    const buckets = selectComposerQuotaBuckets(response, source.agentFlavor, source.model)
-    if (source.agentFlavor !== 'claude') return buckets
-    const account = response?.accounts.find((entry) => entry.agent === 'claude')
-    const ownModel = account?.buckets.filter((bucket) => bucket.id.startsWith(CLAUDE_MODEL_LIMIT_PREFIX)
-        && source.model?.includes(bucket.id.slice(CLAUDE_MODEL_LIMIT_PREFIX.length)))
-    return [...buckets, ...ownModel ?? []]
+/** The limits that can stop this session. Claude's model-specific weekly limits count only for that model. */
+function selectResetBuckets(response: AgentQuotasResponse, { agentFlavor, model }: ScheduleQuotaSource): AgentQuotaBucket[] {
+    if (agentFlavor !== 'claude') return selectComposerQuotaBuckets(response, agentFlavor, model)
+    const account = response.accounts.find((entry) => entry.agent === 'claude' && entry.status === 'ok')
+    return account?.buckets.filter((bucket) => {
+        if (bucket.window !== '5h' && bucket.window !== 'weekly') return false
+        const limitModel = bucket.id.split('claude-seven_day_')[1]
+        return !limitModel || model?.includes(limitModel)
+    }) ?? []
 }
 
 function LimitResetOption(props: { source: ScheduleQuotaSource; onPick: (ms: number) => void }) {
+    const { api } = useAppContext()
     const { t } = useTranslation()
-    const query = useMachineAgentQuotas(props.source.machineId)
-    // The last reading, or one still loading, may be from just before a limit was hit.
-    const { refetch } = query
-    useEffect(() => { void refetch() }, [refetch])
+    const { machineId } = props.source
+    // Read on every opening, apart from the quota chip's query: its reading, even one
+    // still loading, may be from before a limit was hit.
+    const query = useQuery({
+        queryKey: ['schedule-limit-reset', machineId],
+        queryFn: async () => await api.getMachineAgentQuotas(machineId),
+        gcTime: 0,
+        retry: false
+    })
     // Drawn once per opening, so the time on the button is the time that gets scheduled.
     const [delay] = useState(randomResetDelay)
-    if (query.isError) return null
 
     const now = Date.now()
-    const resetAt = nextLimitResetAt(selectResetBuckets(query.data, props.source), now)
-    if (resetAt === null) return null
-    const sendAt = Math.round(resetAt + delay)
-    if (validateSpecificDatetime(sendAt, now) !== null) return null
+    const resetAt = query.data ? nextLimitResetAt(selectResetBuckets(query.data, props.source), now) : null
+    const sendAt = resetAt === null ? null : Math.round(resetAt + delay)
+    if (!query.isPending && (sendAt === null || validateSpecificDatetime(sendAt, now) !== null)) return null
 
     return (
         <button
             type="button"
-            disabled={query.isFetching}
-            onClick={() => props.onPick(sendAt)}
+            disabled={sendAt === null}
+            onClick={() => { if (sendAt !== null) props.onPick(sendAt) }}
             className="flex w-full items-center justify-between gap-3 rounded-lg border border-[var(--app-border)] px-3 py-2 text-sm font-medium text-[var(--app-fg)] transition-colors hover:border-[var(--app-link)] hover:bg-[var(--app-secondary-bg)] disabled:pointer-events-none disabled:opacity-50"
         >
             <span>{t('composer.scheduleAfterReset')}</span>
-            <span className="whitespace-nowrap text-[var(--app-hint)]">{query.isFetching ? '…' : formatShortScheduledTime(sendAt)}</span>
+            <span className="whitespace-nowrap text-[var(--app-hint)]">{sendAt === null ? '…' : formatShortScheduledTime(sendAt)}</span>
         </button>
     )
 }
@@ -326,7 +334,9 @@ export function ScheduleTimePicker({ onSchedule, onClose, anchorRef, quotaSource
             onPointerDown={(e) => e.stopPropagation()}
         >
             <div className="flex flex-col gap-2 p-3">
-                {quotaSource ? <LimitResetOption source={quotaSource} onPick={pick} /> : null}
+                {quotaSource && AGENTS_WITH_QUOTA.includes(quotaSource.agentFlavor ?? '')
+                    ? <LimitResetOption source={quotaSource} onPick={pick} />
+                    : null}
                 <div className="flex gap-2">
                     <input
                         type="datetime-local"

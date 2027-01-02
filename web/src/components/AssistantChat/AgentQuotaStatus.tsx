@@ -250,27 +250,22 @@ export function resolveQuotaModel(model: string | null | undefined, contextModel
     return trimmed && trimmed.toLowerCase() !== 'default' ? trimmed : contextModel
 }
 
-/** Plan quotas of one machine; the status chip and the schedule picker share this query. */
-export function useMachineAgentQuotas(machineId: string) {
-    const { api } = useAppContext()
-    return useQuery({
-        queryKey: queryKeys.machineAgentQuotas(machineId),
-        queryFn: async () => await api.getMachineAgentQuotas(machineId),
-        staleTime: 60_000,
-        refetchInterval: QUOTA_REFRESH_INTERVAL_MS,
-        retry: false
-    })
-}
-
 /** Compact plan-quota readout (5h / 7d used + reset countdown) shown next to the context meter. */
 export function AgentQuotaStatus(props: {
     machineId: string
     agentFlavor: string | null | undefined
     model?: string | null
 }) {
+    const { api } = useAppContext()
     const { t, locale } = useTranslation()
     const now = useNow(COUNTDOWN_TICK_MS)
-    const query = useMachineAgentQuotas(props.machineId)
+    const query = useQuery({
+        queryKey: queryKeys.machineAgentQuotas(props.machineId),
+        queryFn: async () => await api.getMachineAgentQuotas(props.machineId),
+        staleTime: 60_000,
+        refetchInterval: QUOTA_REFRESH_INTERVAL_MS,
+        retry: false
+    })
     // A failed refetch keeps the previous data; hide it rather than show stale numbers.
     const selection = query.isError
         ? null
