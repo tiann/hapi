@@ -111,7 +111,7 @@ describe('storage usage and clean-up', () => {
         hub.db.prepare(`
             WITH RECURSIVE n(i) AS (SELECT 2 UNION ALL SELECT i + 1 FROM n WHERE i < 2501)
             INSERT INTO messages (id, session_id, content, created_at, seq)
-            SELECT 'big-' || i, ?, '"xxxxxxxxxxxxxxxxxxxx"', 0, i FROM n
+            SELECT 'big-' || i, ?, '"一二三四五六七八九十"', 0, i FROM n
         `).run(big)
         hub.addSession('kept', 100, { archived: false })
         hub.addSession('recent', 1, { flavor: 'claude' })
@@ -124,7 +124,7 @@ describe('storage usage and clean-up', () => {
         const byTitle = new Map(sessions!.map((session) => [session.title, session]))
         expect(byTitle.size).toBe(3)
         expect(byTitle.get('big')).toMatchObject({ id: big, agent: 'codex', deletable: true })
-        expect(byTitle.get('big')!.bytes).toBeGreaterThan(2_500 * 20)
+        expect(byTitle.get('big')!.bytes).toBeGreaterThan(2_500 * 30)
         expect(byTitle.get('kept')).toMatchObject({ deletable: false })
         expect(byTitle.get('recent')).toMatchObject({ agent: 'claude', deletable: true })
     })

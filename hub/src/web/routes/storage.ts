@@ -1,4 +1,4 @@
-import { stat, statfs } from 'node:fs/promises'
+import { realpath, stat, statfs } from 'node:fs/promises'
 import { dirname } from 'node:path'
 import type { SqliteStorageUsageResponse, StorageUsageResponse } from '@hapi/protocol/apiTypes'
 import { Hono } from 'hono'
@@ -34,7 +34,7 @@ async function sqliteSizes(dbPath: string): Promise<SqliteStorageUsageResponse> 
 
 async function freeDiskBytes(dbPath: string): Promise<number | null> {
     try {
-        const { bavail, bsize } = await statfs(dirname(dbPath))
+        const { bavail, bsize } = await statfs(dirname(await realpath(dbPath)))
         return bavail * bsize
     } catch {
         return null
