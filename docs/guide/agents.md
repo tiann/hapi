@@ -222,11 +222,11 @@ Cursor ACP questions accept the options offered by the agent. Skip leaves the qu
 
 ### Cursor-native worktree & multi-root
 
-- New Session **Worktree** for Cursor creates HAPI's sibling worktree, the same as other agents.
+- New Session **Worktree** for Cursor creates HAPI's sibling worktree (`<repo>-worktrees/`), the same as other agents. If the runner has workspace roots, they must include that directory.
 - From a terminal, `--cursor-worktree` uses Cursor's own `--worktree` (`~/.cursor/worktrees/<repo>/<name>`). A name that is not safe (letters, digits, `.`, `_`, `-`) is rejected. Branching a conversation from a Cursor worktree session HAPI has no record of (started before branching existed) starts in the main checkout shown in the dialog.
 - Mid-session: send `/worktree`, `/apply-worktree`, `/delete-worktree`, or `/add-dir <path>` (isolated pass-through).
 - CLI: `hapi cursor --cursor-worktree feature-x --cursor-add-dir ../shared` (Cursor's own `--worktree` is treated as `--cursor-worktree`)
-- ACP ignores Cursor's plain-text `Using worktree: …` stdout banner so remote sessions with `--cursor-worktree` can initialize (fixed in [#1085](https://github.com/tiann/hapi/issues/1085)). Other non-JSON ACP stdout remains a fatal protocol error.
+- ACP ignores Cursor's plain-text `Using worktree: …` stdout banner so remote sessions with `--cursor-worktree` can initialize (fixed in [#1085](https://github.com/tiann/hapi/issues/1085)). Other non-JSON ACP stdout remains a fatal protocol error. Grok Build 2.x rejects `--worktree` in ACP mode, so `--cursor-worktree` works there only in local mode; for a remote session, use New Session **Worktree**.
 
 ### Slash pass-through (remote)
 
