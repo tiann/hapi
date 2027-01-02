@@ -27,7 +27,9 @@ export function resolveCodexPermissionModeConfig(mode: PermissionModeOf<typeof F
             };
         case 'yolo':
             return {
-                approvalPolicy: 'never',
+                // `never` makes Codex refuse forced deletes such as `rm -rf`.
+                // `on-request` makes it ask, and HAPI approves automatically.
+                approvalPolicy: 'on-request',
                 sandbox: 'danger-full-access',
                 sandboxPolicy: { type: 'dangerFullAccess' }
             };

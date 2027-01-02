@@ -119,6 +119,8 @@ async function fixture(opts?: { hubArchived?: boolean; end?: RootHost['end']; co
     cleanups.push(async () => { await root.close(false); await rm(directory, { recursive: true, force: true }); });
     await root.prepare();
     if (opts?.turns) (root.client as unknown as { thread: { turns: NativeTurn[] } }).thread.turns = opts.turns;
+    // An attached root reads its settings from Codex's own resume response.
+    if (opts?.attached) Object.assign((root.client as unknown as { settings: object }).settings, opts.resumeSettings);
     await root.bind('thread', { model: 'mock', thread: { turns: [] }, ...opts?.resumeSettings }, opts?.attached ?? false);
     const native = root.client as unknown as {
         initialized: boolean;
@@ -996,6 +998,90 @@ it('keeps the active round measurable when only the hub reconnects', async () =>
         expect(f.root.client).toMatchObject({ settings: { approvalPolicy: 'on-request', approvalsReviewer: 'auto_review', sandboxPolicy: { type: 'workspaceWrite' } } });
         expect((await f.root.applySettings({ permissionMode: 'default' })).applied.permissionMode).toBe('default');
         expect(f.root.client).toMatchObject({ settings: { approvalsReviewer: 'user' } });
+    });
+
+    it('answers for an attached thread only after HAPI itself selects YOLO', async () => {
+        // The owning app already runs full access, so Codex would send no confirmation.
+        const f = await fixture({ attached: true, resumeSettings: { approvalPolicy: 'on-request', approvalsReviewer: 'user', sandbox: { type: 'dangerFullAccess' } } });
+        await f.root.activate();
+        const command = (id: number) => f.native.serverRequest({ id, method: 'item/commandExecution/requestApproval',
+            params: { threadId: 'thread', turnId: 'turn', itemId: `command-${id}`, command: 'rm -rf build' } });
+        command(1);
+        await vi.waitFor(() => expect(Object.values(f.state().requests ?? {})).toHaveLength(1));
+        const request = vi.spyOn(f.root.client, 'request');
+        expect((await f.root.applySettings({ permissionMode: 'yolo' })).applied.permissionMode).toBe('yolo');
+        expect(request).not.toHaveBeenCalledWith('thread/settings/update', expect.anything());
+        command(2);
+        await vi.waitFor(() => expect(f.native.responses).toEqual([{ id: 2, result: { decision: 'accept' } }]));
+
+        // The owning app leaves full access and returns: that is its choice, not HAPI's.
+        for (const type of ['readOnly', 'dangerFullAccess']) {
+            f.native.notify('thread/settings/updated', { threadId: 'thread', threadSettings: { model: 'mock', approvalPolicy: 'on-request', sandboxPolicy: { type } } });
+        }
+        await f.drain();
+        command(3);
+        await vi.waitFor(() => expect(Object.values(f.state().requests ?? {})).toHaveLength(2));
+        expect(f.native.responses).toHaveLength(1);
+
+        // A choice Codex confirms counts even while an earlier one is still pending.
+        await Promise.all([f.root.applySettings({ permissionMode: 'default' }), f.root.applySettings({ permissionMode: 'yolo' })]);
+        command(4);
+        await vi.waitFor(() => expect(f.native.responses).toHaveLength(2));
+    });
+
+    it('does not count a YOLO selection that the owning app replaced before it completed', async () => {
+        const f = await fixture({ attached: true });
+        await f.root.activate();
+        vi.spyOn(f.root.client, 'request').mockImplementationOnce(async () => {
+            for (const type of ['dangerFullAccess', 'readOnly', 'dangerFullAccess']) {
+                f.native.notify('thread/settings/updated', { threadId: 'thread', threadSettings:
+                    { model: 'mock', approvalPolicy: 'on-request', approvalsReviewer: 'user', sandboxPolicy: { type } } });
+            }
+            await f.drain();
+            return {};
+        });
+        await f.root.applySettings({ permissionMode: 'yolo' });
+        f.native.serverRequest({ id: 1, method: 'item/commandExecution/requestApproval',
+            params: { threadId: 'thread', turnId: 'turn', itemId: 'command-1', command: 'rm -rf build' } });
+        await vi.waitFor(() => expect(Object.values(f.state().requests ?? {})).toHaveLength(1));
+        expect(f.native.responses).toHaveLength(0);
+    });
+
+    it('does not count a YOLO selection once HAPI has selected another mode', async () => {
+        const f = await fixture({ attached: true });
+        await f.root.activate();
+        let finishYolo!: () => void;
+        vi.spyOn(f.root.client, 'request').mockImplementationOnce(async () => {
+            f.native.notify('thread/settings/updated', { threadId: 'thread', threadSettings:
+                { model: 'mock', approvalPolicy: 'on-request', approvalsReviewer: 'user', sandboxPolicy: { type: 'dangerFullAccess' } } });
+            await new Promise<void>(resolve => { finishYolo = resolve; });
+            return {};
+        }).mockImplementationOnce(() => new Promise(() => {}));
+        const yolo = f.root.applySettings({ permissionMode: 'yolo' });
+        await f.drain();
+        void f.root.applySettings({ permissionMode: 'default' }).catch(() => {});
+        finishYolo();
+        await yolo;
+        f.native.serverRequest({ id: 1, method: 'item/commandExecution/requestApproval',
+            params: { threadId: 'thread', turnId: 'turn', itemId: 'command-1', command: 'rm -rf build' } });
+        await vi.waitFor(() => expect(Object.values(f.state().requests ?? {})).toHaveLength(1));
+        expect(f.native.responses).toHaveLength(0);
+    });
+
+    it('does not count a YOLO selection that was reported as failed', async () => {
+        const f = await fixture({ attached: true });
+        await f.root.activate();
+        const threadSettings = { model: 'mock', approvalPolicy: 'on-request', approvalsReviewer: 'user', sandboxPolicy: { type: 'dangerFullAccess' } };
+        vi.spyOn(f.root.client, 'request').mockImplementationOnce(async () => {
+            f.native.notify('thread/settings/updated', { threadId: 'thread', threadSettings });
+            await f.drain();
+            throw new Error('connection lost');
+        });
+        await expect(f.root.applySettings({ permissionMode: 'yolo' })).rejects.toThrow('connection lost');
+        f.native.serverRequest({ id: 1, method: 'item/commandExecution/requestApproval',
+            params: { threadId: 'thread', turnId: 'turn', itemId: 'command-1', command: 'rm -rf build' } });
+        await vi.waitFor(() => expect(Object.values(f.state().requests ?? {})).toHaveLength(1));
+        expect(f.native.responses).toHaveLength(0);
     });
 });
 

@@ -222,6 +222,14 @@ export class SharedCodexRoot {
         this.projection.seedFreshUsage();
     }
 
+    private yoloChosenHere = false;
+    private permissionSelection = 0;
+    /** An attached thread belongs to another app: answer for its user only after HAPI itself chose YOLO. */
+    private readonly autoApprove = (): boolean => this.hasYoloSettings() && (!this.host.attached || this.yoloChosenHere);
+    private hasYoloSettings(): boolean {
+        return this.settings.permissionMode === 'yolo' && this.settingsNative.approvalPolicy === 'on-request';
+    }
+
     async prepare(): Promise<void> {
         // Descendants share this bridge. The projection applies successful
         // root title calls so a child cannot rename the parent session.
@@ -230,7 +238,7 @@ export class SharedCodexRoot {
         await initializeSharedClient(this.client);
         this.asyncQuestions = new SharedCodexAsyncQuestions(this.session, (threadId, text, id) => this.submitQuestionAnswer(threadId, text, id),
             this.bootstrap.sessionInfo.agentState?.completedRequests);
-        this.permissions = new SharedCodexPermissions(this.session, this.client, this.host.generation, reply => this.asyncQuestions.answer(reply), this.userWaitFor);
+        this.permissions = new SharedCodexPermissions(this.session, this.client, this.host.generation, reply => this.asyncQuestions.answer(reply), this.userWaitFor, this.autoApprove);
         this.client.setServerRequestHandler(request => { void this.receiveRequest(request); });
     }
     private async submitQuestionAnswer(threadId: string, text: string, clientUserMessageId: string): Promise<void> {
@@ -398,6 +406,7 @@ export class SharedCodexRoot {
     acceptSettings(value: Record<string, unknown>): void {
         if (typeof value.model !== 'string') return;
         this.settingsRevision++;
+        const hadYoloSettings = this.hasYoloSettings();
         if ('collaborationMode' in value && 'sandboxPolicy' in value) this.settingsNotification = value;
         this.settingsNative = { ...this.settingsNative, ...value };
         const sandbox = record(value.sandboxPolicy ?? value.sandbox).type;
@@ -408,6 +417,7 @@ export class SharedCodexRoot {
             ...('serviceTier' in value ? { serviceTier: value.serviceTier === 'priority' ? 'fast' : 'standard' } : {}),
             ...('collaborationMode' in value ? { collaborationMode: record(value.collaborationMode).mode === 'plan' ? 'plan' as const : 'default' as const } : {})
         };
+        if (hadYoloSettings && !this.hasYoloSettings()) this.yoloChosenHere = false;
         for (const listener of this.settingsListeners) listener();
         this.publishPlan();
     }
@@ -618,7 +628,7 @@ export class SharedCodexRoot {
                 try {
                     await initializeSharedClient(this.client);
                     if (this.stopping) return;
-                    this.permissions = new SharedCodexPermissions(this.session, this.client, `${this.host.generation}:${randomUUID()}`, reply => this.asyncQuestions.answer(reply), this.userWaitFor);
+                    this.permissions = new SharedCodexPermissions(this.session, this.client, `${this.host.generation}:${randomUUID()}`, reply => this.asyncQuestions.answer(reply), this.userWaitFor, this.autoApprove);
                     this.client.setServerRequestHandler(request => { void this.receiveRequest(request); });
                     const settingsRevision = this.settingsRevision;
                     const response = record(await this.client.request('thread/resume', { threadId: this.threadId, excludeTurns: true }));
@@ -637,6 +647,14 @@ export class SharedCodexRoot {
     async applySettings(raw: unknown): Promise<{ applied: RuntimeSettings }> {
         const config = SettingsSchema.parse(raw);
         if (Object.keys(config).length === 0) return { applied: this.settings };
+        if (config.permissionMode && config.permissionMode !== 'yolo') this.yoloChosenHere = false;
+        const selection = config.permissionMode ? ++this.permissionSelection : this.permissionSelection;
+        // Already YOLO and no other change pending: Codex would never confirm a change that changes nothing.
+        if (this.settingsListeners.size === 0 && config.permissionMode === 'yolo' && Object.keys(config).length === 1 && this.hasYoloSettings()
+            && this.settingsNative.approvalsReviewer !== 'auto_review') {
+            this.yoloChosenHere = true;
+            return { applied: this.settings };
+        }
         if (typeof config.modelReasoningEffort === 'string') config.modelReasoningEffort = parseReasoningEffortValue(config.modelReasoningEffort);
         if (config.modelReasoningEffort === null) {
             // Native public null means "leave effort alone", not reset. Resolve
@@ -665,9 +683,14 @@ export class SharedCodexRoot {
             } } } : {})
         };
         let changed!: () => void;
+        let confirmed = false, replaced = false;
         let timer: ReturnType<typeof setTimeout> | undefined;
         const accepted = new Promise<void>((resolve, reject) => {
-            changed = () => { if (this.settingsRevision > revision && settingsMatch(this.settingsNative, params)) resolve(); };
+            changed = () => {
+                if (this.settingsRevision <= revision) return;
+                if (settingsMatch(this.settingsNative, params)) { confirmed = true; resolve(); }
+                else if (confirmed) replaced = true;
+            };
             this.settingsListeners.add(changed);
             timer = setTimeout(() => reject(new Error('Native settings update is not confirmed; reconnect before retrying')), 15_000);
         });
@@ -676,7 +699,9 @@ export class SharedCodexRoot {
             await this.client.request('thread/settings/update', params);
             // The RPC only acknowledges queueing the settings operation. The
             // native notification, not our submitted candidate, establishes state.
-            await accepted; this.alive(); return { applied: this.settings };
+            await accepted; this.alive();
+            if (config.permissionMode === 'yolo' && !replaced && selection === this.permissionSelection) this.yoloChosenHere = true;
+            return { applied: this.settings };
         } finally { clearTimeout(timer); this.settingsListeners.delete(changed); }
     }
     async initialSettings(options: SharedLaunchOptions): Promise<void> {

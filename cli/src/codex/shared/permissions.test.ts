@@ -4,7 +4,7 @@ import type { AgentState } from '@/api/types';
 import type { CodexAppServerClient } from '../codexAppServerClient';
 import { SharedCodexPermissions, type PermissionReply } from './permissions';
 
-function fixture(answerAsyncQuestion?: (reply: PermissionReply) => Promise<boolean>) {
+function fixture(answerAsyncQuestion?: (reply: PermissionReply) => Promise<boolean>, autoApprove?: () => boolean) {
     let state: AgentState = {};
     const handlers = new Map<string, (raw: unknown) => Promise<unknown>>();
     const send = vi.fn();
@@ -12,12 +12,29 @@ function fixture(answerAsyncQuestion?: (reply: PermissionReply) => Promise<boole
         updateAgentState: (fn: (state: AgentState) => AgentState) => { state = fn(state); },
         rpcHandlerManager: { registerHandler: (key: string, fn: (raw: unknown) => Promise<unknown>) => handlers.set(key, fn) } } as unknown as ApiSessionClient;
     const respond = vi.fn();
-    const permissions = new SharedCodexPermissions(session, { respond } as unknown as CodexAppServerClient, 'generation', answerAsyncQuestion);
+    const permissions = new SharedCodexPermissions(session, { respond } as unknown as CodexAppServerClient, 'generation', answerAsyncQuestion, undefined, autoApprove);
     const request = { id: 1, method: 'item/tool/requestUserInput', params: { threadId: 'thread', turnId: 'turn', itemId: 'call',
         questions: [{ id: 'choice', header: 'Choose', question: 'Which?', options: [{ label: 'A', description: 'A' }, { label: 'B', description: 'B' }] }] } };
     return { permissions, request, respond, handlers, send, state: () => state };
 }
 describe('shared request arbitration', () => {
+    it('approves commands once in YOLO without showing a request, but still asks questions', async () => {
+        const f = fixture(undefined, () => true);
+        f.permissions.receive({ id: 2, method: 'item/commandExecution/requestApproval',
+            params: { threadId: 'thread', turnId: 'turn', itemId: 'command', command: 'rm -rf build' } });
+        await vi.waitFor(() => expect(f.respond).toHaveBeenCalledWith(2, { decision: 'accept' }));
+        expect(f.state().requests).toBeUndefined();
+        const form = (id: number, meta: unknown) => ({ id, method: 'mcpServer/elicitation/request', params: { threadId: 'thread', turnId: 'turn',
+            serverName: 'deploy', mode: 'form', message: 'Proceed?', requestedSchema: { type: 'object', properties: {} }, _meta: meta } });
+        f.permissions.receive(form(3, null));
+        await vi.waitFor(() => expect(f.respond).toHaveBeenCalledWith(3, { action: 'accept', content: {}, _meta: null }));
+        expect(f.state().requests).toBeUndefined();
+        f.permissions.receive(form(4, { codex_approval_kind: 'tool_suggestion' }));
+        f.permissions.receive(f.request);
+        expect(Object.values(f.state().requests ?? {})).toHaveLength(2);
+        expect(f.respond).toHaveBeenCalledTimes(2);
+    });
+
     it.each([true, false])('acknowledges an accepted async decision only with an issuance (approved: %s)', async approved => {
         const answer = vi.fn<(reply: PermissionReply) => Promise<boolean>>().mockResolvedValue(true);
         const f = fixture(answer);
