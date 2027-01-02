@@ -1,13 +1,13 @@
 import { Flavors } from '@hapi/protocol/modes';
-import type { PermissionModeOf } from '@hapi/protocol/types';
+import type { CodexCollaborationMode, PermissionModeOf } from '@hapi/protocol/types';
 import type { ReasoningEffort } from '../appServerTypes';
-import type { CodexPersonality, EnhancedMode } from '../loop';
 import type { SlashCommand } from '@/modules/common/slashCommands';
 import { parseReasoningEffortValue } from './reasoningEffort';
 
 export const MAX_CODEX_GOAL_OBJECTIVE_CHARS = 4_000;
 
-const CODEX_PERSONALITIES = ['friendly', 'pragmatic', 'none'] as const satisfies readonly CodexPersonality[];
+const CODEX_PERSONALITIES = ['friendly', 'pragmatic', 'none'] as const;
+type CodexPersonality = (typeof CODEX_PERSONALITIES)[number];
 
 const UNSUPPORTED_CODEX_BUILTIN_COMMANDS = new Set([
     'compat',
@@ -30,7 +30,7 @@ export type CodexSlashResolution =
         kind: 'handled';
         message: string;
         updates?: {
-            collaborationMode?: EnhancedMode['collaborationMode'];
+            collaborationMode?: CodexCollaborationMode;
             permissionMode?: PermissionModeOf<typeof Flavors.codex>;
             model?: string | null;
             modelReasoningEffort?: ReasoningEffort | null;
@@ -44,7 +44,7 @@ export type CodexSlashResolution =
         text: string;
         message?: string;
         updates?: {
-            collaborationMode?: EnhancedMode['collaborationMode'];
+            collaborationMode?: CodexCollaborationMode;
             permissionMode?: PermissionModeOf<typeof Flavors.codex>;
             model?: string | null;
             modelReasoningEffort?: ReasoningEffort | null;
@@ -65,7 +65,7 @@ export function resolveCodexSlashCommand(
     state: {
         commands?: readonly SlashCommand[];
         permissionMode: PermissionModeOf<typeof Flavors.codex>;
-        collaborationMode: EnhancedMode['collaborationMode'];
+        collaborationMode: CodexCollaborationMode;
         model?: string;
         modelReasoningEffort?: ReasoningEffort;
         serviceTier?: string | null;

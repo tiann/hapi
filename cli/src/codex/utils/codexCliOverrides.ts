@@ -101,10 +101,6 @@ export function parseCodexCliOverrides(args?: string[]): CodexCliOverrides {
     return overrides;
 }
 
-export function hasCodexCliOverrides(overrides?: CodexCliOverrides): boolean {
-    return Boolean(overrides?.sandbox || overrides?.approvalPolicy);
-}
-
 export function stripCodexCliOverrides(args?: string[]): string[] {
     if (!args || args.length === 0) {
         return [];

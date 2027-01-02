@@ -36,8 +36,3 @@ export function resolveCodexPermissionModeConfig(mode: PermissionModeOf<typeof F
     const unexpectedMode: never = mode;
     throw new Error(`Unknown permission mode: ${unexpectedMode}`);
 }
-
-export function buildCodexPermissionModeCliArgs(mode: Exclude<PermissionModeOf<typeof Flavors.codex>, 'default'>): string[] {
-    const config = resolveCodexPermissionModeConfig(mode);
-    return ['--ask-for-approval', config.approvalPolicy, '--sandbox', config.sandbox];
-}
