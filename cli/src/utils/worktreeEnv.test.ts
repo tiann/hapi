@@ -4,7 +4,7 @@ import { basename, join, resolve } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { logger } from '@/ui/logger';
-import { discoverGitCommonDir, minimalGitEnv } from './worktreeEnv';
+import { discoverGitCommonDir, minimalGitEnv, readWorktreeEnv } from './worktreeEnv';
 
 // Only `statSync` needs to be mockable (for the mount-boundary test below,
 // which fakes device IDs rather than depending on a real separate mount).
@@ -1377,5 +1377,35 @@ describe('discoverGitCommonDir', () => {
         } finally {
             vi.mocked(mockableStatSync).mockImplementation(realStatSync);
         }
+    });
+});
+
+describe('readWorktreeEnv', () => {
+    const root = mkdtempSync(join(tmpdir(), 'hapi-worktree-env-'));
+
+    afterEach(() => {
+        vi.unstubAllEnvs();
+        rmSync(root, { recursive: true, force: true });
+    });
+
+    it('uses the inherited record only inside that worktree', () => {
+        const base = join(root, 'repo');
+        const worktree = join(root, 'repo-worktrees', 'feat');
+        const subdirectory = join(worktree, 'packages', 'app');
+        mkdirSync(base, { recursive: true });
+        mkdirSync(subdirectory, { recursive: true });
+        vi.stubEnv('HAPI_WORKTREE_BASE_PATH', base);
+        vi.stubEnv('HAPI_WORKTREE_BRANCH', 'feat');
+        vi.stubEnv('HAPI_WORKTREE_NAME', 'feat');
+        vi.stubEnv('HAPI_WORKTREE_PATH', worktree);
+        vi.stubEnv('HAPI_WORKTREE_CREATED_AT', '123');
+
+        vi.stubEnv('HAPI_INVOKED_CWD', worktree);
+        expect(readWorktreeEnv()?.worktreePath).toBe(worktree);
+        vi.stubEnv('HAPI_INVOKED_CWD', subdirectory);
+        expect(readWorktreeEnv()?.worktreePath).toBe(worktree);
+        // A web terminal of the worktree session, after `cd` to the main checkout.
+        vi.stubEnv('HAPI_INVOKED_CWD', base);
+        expect(readWorktreeEnv()).toBeNull();
     });
 });

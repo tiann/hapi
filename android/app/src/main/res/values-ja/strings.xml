@@ -432,6 +432,7 @@
 
     <!-- Conversation history: fork / rewind message actions (web message.fork.*) -->
     <string name="chat_history_fork">フォーク</string>
+    <string name="chat_history_fork_before">このメッセージの前でフォーク</string>
     <string name="chat_history_fork_confirm_title">会話をフォーク</string>
     <string name="chat_history_fork_confirm_description">この時点から新しいセッションを作成しますか？\n現在のセッションは変更されません。</string>
     <string name="chat_history_fork_pending">フォーク中…</string>

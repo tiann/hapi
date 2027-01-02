@@ -78,7 +78,7 @@ A session that spawns other sessions with [`spawn_peer`](./peer-sessions.md#sess
 
 ### Dissolving a group
 
-When a group's work is done, open the leader's action menu (right-click, or long-press on touch screens) and choose **Dissolve group**. The action stays available even when every member is pinned or filtered out. This archives every running member and then the leader. If a member cannot be archived, the leader is left running so it can still collect that member's reply; dissolve again once the member has stopped. The same applies when the leader spawned another member, or a member was reopened, while the group was being dissolved. A session whose archive was not confirmed keeps **Dissolve group** available, even after it shows as archived and after a reload, until a retry succeeds. Nothing is deleted: the archived sessions stay grouped and searchable, and they appear under **Sort and filter → Show → Archived**.
+When a group's work is done, open the leader's action menu (right-click, or long-press on touch screens) and choose **Dissolve group**. The action stays available even when every member is pinned or filtered out. This archives every running member and then the leader. If a member cannot be archived, the leader is left running so it can still collect that member's reply; dissolve again once the member has stopped. The same applies when the leader spawned another member, or a member was reopened, while the group was being dissolved. A session that was moved out of the group, or a leader that was moved into another group, in the meantime is not archived. A session whose archive was not confirmed keeps **Dissolve group** available, even after it shows as archived and after a reload, until a retry succeeds. Nothing is deleted: the archived sessions stay grouped and searchable, and they appear under **Sort and filter → Show → Archived**.
 
 The confirmation lists what dissolving interrupts:
 
@@ -91,6 +91,18 @@ Known limitation: a member the leader spawned more than two minutes earlier whos
 Before dissolving, ask the leader for a closing summary. A leader's context is not carried into a later group, and its last message is what you will find when you search for this work again.
 
 The iOS app also groups members under their leader with waiting/working/unread counts, search/filter expansion, and **Dissolve group** (from the leader's context menu). The Android app lists members as ordinary rows.
+
+### Moving and ungrouping
+
+A session row's action menu also offers:
+
+- **Move to group…** on a session without members, whether it stands alone or already belongs to another group. A leader with members, archived ones included, must be ungrouped before it can move.
+- **Leave group** on a member of a group.
+- **Ungroup** on a leader with members. Ungrouping releases every member without archiving or stopping anything, while **Dissolve group** archives the running members and then the leader. A released archived session becomes an ordinary archived row.
+
+These actions are hidden while this browser still has an unconfirmed archive retry for the session; **Ungroup** is also hidden while the leader or any member has one.
+
+On a phone, use the Web app for these actions; the iOS app shows the result.
 
 ## Text search
 
