@@ -661,6 +661,13 @@ export class SessionCache {
         for (const session of sessions) {
             this.refreshSession(session.id)
         }
+        // Deleting a leader used to leave its id on the members.
+        for (const { id, namespace, metadata } of [...this.sessions.values()]) {
+            const leaderId = metadata?.groupLeaderId
+            if (leaderId && this.sessions.get(leaderId)?.namespace !== namespace) {
+                this.applyGroupLeaders([[id, null]], namespace)
+            }
+        }
     }
 
     setSessionPinned(sessionId: string, pinned: boolean): void {
@@ -2826,6 +2833,7 @@ export class SessionCache {
         this.activeMaintenanceTurnSessionIds.delete(sessionId)
         this.agentProgressAtBySessionId.delete(sessionId)
         this.attachedJobEmitVersion.delete(sessionId)
+        this.changeGroup(sessionId, { action: 'ungroup' }, session.namespace)
 
         void import('../scratchlistAttachments/storage').then(async ({
             deleteScratchlistAttachmentFiles,
@@ -3371,8 +3379,7 @@ export class SessionCache {
 
         if (options.deleteOldSession) {
             // After the last await: a group change on the old id during the merge is carried over.
-            const members = this.transferGroupMembership(oldSessionId, newSessionId, namespace, followedLeader)
-            for (const sessionId of [newSessionId, ...members]) {
+            for (const sessionId of this.transferGroupMembership(oldSessionId, newSessionId, namespace, followedLeader)) {
                 this.refreshSession(sessionId)
             }
             // Deleting the row cascades to its turns; they're the new row's history now.
@@ -4211,18 +4218,12 @@ export class SessionCache {
         return typeof leader === 'string' && leader ? leader : undefined
     }
 
-    /** `leaderId` is set only while that session still exists; a deleted leader leaves `hasStaleLeader`. */
-    private groupState(sessionId: string, namespace: string): {
-        leaderId?: string
-        hasStaleLeader: boolean
-        memberIds: string[]
-    } {
-        const stored = this.storedGroupLeader(this.sessions.get(sessionId)?.metadata)
-        const leaderId = stored && this.sessions.get(stored)?.namespace === namespace ? stored : undefined
+    private groupState(sessionId: string, namespace: string): { leaderId?: string; memberIds: string[] } {
+        const leaderId = this.storedGroupLeader(this.sessions.get(sessionId)?.metadata)
         const memberIds = [...this.sessions.values()]
             .filter(session => session.namespace === namespace && this.storedGroupLeader(session.metadata) === sessionId)
             .map(session => session.id)
-        return { leaderId, hasStaleLeader: Boolean(stored) && !leaderId, memberIds }
+        return { leaderId, memberIds }
     }
 
     /** Writes every change or none of them. */
@@ -4258,14 +4259,11 @@ export class SessionCache {
             const leaderId = leader.sessionId
             if (leaderId === sessionId) return { ok: false, code: 'group_leader_invalid' }
             if (state.memberIds.length > 0) return { ok: false, code: 'group_has_members' }
-            const leaderState = this.groupState(leaderId, namespace)
-            if (leaderState.leaderId) return { ok: false, code: 'group_leader_invalid' }
+            if (this.groupState(leaderId, namespace).leaderId) return { ok: false, code: 'group_leader_invalid' }
             changes = state.leaderId === leaderId ? [] : [[sessionId, leaderId]]
-            // Clients do not nest sessions under one that still names a leader.
-            if (leaderState.hasStaleLeader) changes.push([leaderId, null])
             response = { ok: true, groupLeaderId: leaderId }
         } else if (request.action === 'leave') {
-            changes = state.leaderId || state.hasStaleLeader ? [[sessionId, null]] : []
+            changes = state.leaderId ? [[sessionId, null]] : []
             response = { ok: true, groupLeaderId: null }
         } else {
             changes = state.memberIds.map(memberId => [memberId, null])
@@ -4294,17 +4292,11 @@ export class SessionCache {
         return running ? 'group_members_running' : null
     }
 
-    /** The leader for a session spawned by `parentSessionId`. A parent whose own leader is gone leads it itself. */
-    resolveSpawnGroupLeader(parentSessionId: string, namespace: string): string {
-        const { leaderId, hasStaleLeader } = this.groupState(parentSessionId, namespace)
-        if (hasStaleLeader) this.applyGroupLeaders([[parentSessionId, null]], namespace)
-        return leaderId ?? parentSessionId
-    }
-
     /**
      * Session groups name their leader by row id. When a merge replaces a row
      * (resume, dedup), the group follows the surviving row: a replaced member
-     * stays in its group, and a replaced leader keeps its members.
+     * stays in its group, and a replaced leader keeps its members unless the
+     * surviving row is a member itself: groups are two levels, so they are released.
      */
     private transferGroupMembership(
         oldSessionId: string,
@@ -4326,12 +4318,10 @@ export class SessionCache {
             if (leader) this.setGroupLeader(newSessionId, null, namespace)
             leader = this.joinSourceGroup(oldSessionId, newSessionId, namespace) ?? undefined
         }
-        // Groups are two levels, so a member cannot take members along.
-        if (leader) return []
         const members = sessions.filter((session) =>
             session.id !== newSessionId && this.storedGroupLeader(session.metadata) === oldSessionId
         )
-        for (const member of members) this.setGroupLeader(member.id, newSessionId, namespace)
+        for (const member of members) this.setGroupLeader(member.id, leader ? null : newSessionId, namespace)
         return members.map((member) => member.id)
     }
 

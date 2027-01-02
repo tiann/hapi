@@ -139,7 +139,6 @@ describe('listGroupTargets', () => {
                 metadata: { path: '/repo', lifecycleState: 'archived' },
             }),
             makeSession('solo-new', { createdAt: 300 }),
-            makeSession('orphan', { createdAt: 400, groupLeaderId: 'gone' }),
             makeSession('solo-old', { createdAt: 200 }),
         ]
 
@@ -148,17 +147,8 @@ describe('listGroupTargets', () => {
         expect(targets.map(target => [target.session.id, target.memberCount])).toEqual([
             ['new-leader', 1],
             ['old-leader', 2],
-            ['orphan', 0],
             ['solo-new', 0],
             ['solo-old', 0],
         ])
-    })
-
-    it('treats a session whose leader is gone as having no leader', () => {
-        const orphan = makeSession('orphan', { groupLeaderId: 'gone' })
-        const target = makeSession('target', { createdAt: 100 })
-        const sessions = [orphan, target]
-
-        expect(listGroupTargets(sessions, orphan).map(entry => entry.session.id)).toEqual(['target'])
     })
 })

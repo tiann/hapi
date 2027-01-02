@@ -5580,10 +5580,6 @@ export class SyncEngine {
         return this.sessionCache.checkArchiveGroup(sessionId, groupLeaderId, namespace)
     }
 
-    resolveSpawnGroupLeader(parentSessionId: string, namespace: string): string {
-        return this.sessionCache.resolveSpawnGroupLeader(parentSessionId, namespace)
-    }
-
     async setSessionExternalRefs(sessionId: string, externalRefs: ExternalRef[]): Promise<void> {
         await this.sessionCache.setSessionExternalRefs(sessionId, externalRefs)
     }

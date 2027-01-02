@@ -144,41 +144,56 @@ describe('session group changes', () => {
         expect(cache.getSession(member.id)?.metadata?.groupLeaderId).toBeUndefined()
     })
 
-    it('joining a session whose own leader was deleted clears that id, so clients nest the new member', () => {
-        const { store, cache, make, leaderOf } = setup()
-        const gone = make('gone')
-        const target = make('target', { groupLeaderId: gone.id })
-        const joining = make('joining')
-        store.sessions.deleteSession(gone.id, 'default')
-        cache.refreshSession(gone.id)
+    it('deleting a leader releases its members', async () => {
+        const { cache, make, leaderOf } = setup()
+        const leader = make('leader')
+        const running = make('running', { groupLeaderId: leader.id })
+        const archived = make('archived', { groupLeaderId: leader.id, active: false, archived: true })
+        const other = make('other')
+        const otherMember = make('otherMember', { groupLeaderId: other.id })
 
-        expect(cache.changeGroup(joining.id, { action: 'join', leaderId: target.id }, 'default')).toEqual({ ok: true, groupLeaderId: target.id })
-        expect(leaderOf(joining.id)).toBe(target.id)
-        expect(leaderOf(target.id)).toBeUndefined()
-        expect(cache.getSession(target.id)?.metadata?.groupLeaderId).toBeUndefined()
+        await cache.deleteSession(leader.id)
+
+        expect(leaderOf(running.id)).toBeUndefined()
+        expect(leaderOf(archived.id)).toBeUndefined()
+        expect(cache.getSession(running.id)?.metadata?.groupLeaderId).toBeUndefined()
+        expect(leaderOf(otherMember.id)).toBe(other.id)
     })
 
-    it('leaving after the leader was deleted clears the id', () => {
-        const { store, cache, make, leaderOf } = setup()
+    it('loading the sessions releases members of a leader that was deleted before', () => {
+        const { store, make, leaderOf } = setup()
         const gone = make('gone')
-        const member = make('member', { groupLeaderId: gone.id })
+        const orphan = make('orphan', { groupLeaderId: gone.id })
+        const leader = make('leader')
+        const member = make('member', { groupLeaderId: leader.id })
         store.sessions.deleteSession(gone.id, 'default')
-        cache.refreshSession(gone.id)
 
-        expect(cache.changeGroup(member.id, { action: 'leave' }, 'default')).toEqual({ ok: true, groupLeaderId: null })
-        expect(leaderOf(member.id)).toBeUndefined()
+        const cache = new SessionCache(store, { emit() {} } as unknown as EventPublisher)
+        cache.reloadAll()
+
+        expect(leaderOf(orphan.id)).toBeUndefined()
+        expect(cache.getSession(orphan.id)?.metadata?.groupLeaderId).toBeUndefined()
+        expect(leaderOf(member.id)).toBe(leader.id)
     })
 
-    it('a spawning session joins its child to its own leader, or leads once that leader was deleted', () => {
+    it('a group change keeps the time of the last activity and lets a starting agent still claim its row', () => {
         const { store, cache, make, leaderOf } = setup()
         const leader = make('leader')
-        const parent = make('parent', { groupLeaderId: leader.id })
-        expect(cache.resolveSpawnGroupLeader(parent.id, 'default')).toBe(leader.id)
-        store.sessions.deleteSession(leader.id, 'default')
-        cache.refreshSession(leader.id)
+        const row = store.sessions.getOrCreateSession('machine-spawn:starting', { path: '/tmp/project', host: 'localhost' }, null, 'default', undefined, undefined, undefined, 'starting')
+        cache.refreshSession(row.id)
 
-        expect(cache.resolveSpawnGroupLeader(parent.id, 'default')).toBe(parent.id)
-        expect(leaderOf(parent.id)).toBeUndefined()
+        const dateNow = Date.now
+        Date.now = () => dateNow() + 60_000
+        try {
+            expect(cache.changeGroup(row.id, { action: 'join', leaderId: leader.id }, 'default').ok).toBe(true)
+        } finally {
+            Date.now = dateNow
+        }
+
+        const stored = store.sessions.getSession(row.id)!
+        expect(leaderOf(row.id)).toBe(leader.id)
+        expect(stored.updatedAt).toBe(row.updatedAt)
+        expect(stored.tag).toBe(row.tag)
     })
 
     it('ungroup releases running and archived members, leaves other groups alone, then the leader can join another group', () => {
@@ -270,16 +285,6 @@ describe('session group changes', () => {
         expect(cache.checkArchiveGroup(m.id, a.id, 'default')).toBe('group_changed')
     })
 
-    it('archive check: the members of a deleted leader are in no group', async () => {
-        const { cache, make, leaderOf } = setup()
-        const a = make('a', { active: false, archived: true })
-        const m = make('m', { groupLeaderId: a.id })
-        await cache.deleteSession(a.id)
-        expect(leaderOf(m.id)).toBe(a.id)
-        expect(cache.checkArchiveGroup(m.id, a.id, 'default')).toBe('group_changed')
-        expect(cache.checkArchiveGroup(m.id, null, 'default')).toBeNull()
-    })
-
     it('archive check: a leader with a running or starting member is not archived', () => {
         const { store, cache, make } = setup()
         const a = make('a')
@@ -291,6 +296,15 @@ describe('session group changes', () => {
         expect(m.active).toBe(false)
         expect(cache.checkArchiveGroup(a.id, null, 'default')).toBe('group_members_running')
 
+        // It never connected.
+        const dateNow = Date.now
+        Date.now = () => dateNow() + 3 * 60_000
+        try {
+            expect(cache.checkArchiveGroup(a.id, null, 'default')).toBeNull()
+        } finally {
+            Date.now = dateNow
+        }
+
         store.sessions.updateSessionMetadata(m.id, { ...m.metadata!, lifecycleState: 'running' }, m.metadataVersion, 'default')
         cache.refreshSession(m.id)
         expect(cache.checkArchiveGroup(a.id, null, 'default')).toBe('group_members_running')
@@ -300,7 +314,7 @@ describe('session group changes', () => {
     })
 
     it('random sequence keeps group invariants', async () => {
-        const { store, cache, make, leaderOf } = setup()
+        const { cache, make, leaderOf } = setup()
         const ids: string[] = []
         for (let i = 0; i < 6; i++) ids.push(make(`s${i}`).id)
 
@@ -311,11 +325,7 @@ describe('session group changes', () => {
         let state = 123456789
 
         const exists = (id: string) => cache.getSession(id) !== undefined
-        const liveLeaderId = (id: string) => {
-            const lid = leaderOf(id)
-            return lid && exists(lid) ? lid : undefined
-        }
-        const hasMembers = (id: string) => ids.some((other) => other !== id && exists(other) && liveLeaderId(other) === id)
+        const hasMembers = (id: string) => ids.some((other) => other !== id && exists(other) && leaderOf(other) === id)
 
         for (let step = 0; step < 200; step++) {
             const a = ids[rand(ids.length)]
@@ -327,17 +337,7 @@ describe('session group changes', () => {
             } else if (op === 1) {
                 // spawn rule
                 if (exists(a)) {
-                    const stateA = {
-                        liveLeaderId: liveLeaderId(a),
-                        hasStaleLeaderId: Boolean(leaderOf(a)) && !liveLeaderId(a)
-                    }
-                    const resolved = cache.resolveSpawnGroupLeader(a, 'default')
-                    if (stateA.liveLeaderId) {
-                        expect(resolved).toBe(stateA.liveLeaderId)
-                    } else {
-                        expect(resolved).toBe(a)
-                    }
-                    ids.push(make(`child-${step}`, { groupLeaderId: resolved }).id)
+                    ids.push(make(`child-${step}`, { groupLeaderId: leaderOf(a) ?? a }).id)
                 }
             } else if (op === 2) {
                 // join
@@ -350,10 +350,7 @@ describe('session group changes', () => {
                 if (exists(a)) cache.changeGroup(a, { action: 'ungroup' }, 'default')
             } else if (op === 5) {
                 // delete
-                if (exists(a)) {
-                    store.sessions.deleteSession(a, 'default')
-                    cache.refreshSession(a)
-                }
+                if (exists(a)) await cache.deleteSession(a)
             } else {
                 // merge
                 if (exists(a) && exists(b) && a !== b) {
@@ -363,8 +360,9 @@ describe('session group changes', () => {
 
             for (const id of ids) {
                 if (!exists(id)) continue
-                // Not even the id of a deleted leader may stay on a leader.
-                if (hasMembers(id)) expect(leaderOf(id)).toBeUndefined()
+                const leader = leaderOf(id)
+                if (leader) expect(exists(leader)).toBe(true)
+                if (hasMembers(id)) expect(leader).toBeUndefined()
             }
         }
     })

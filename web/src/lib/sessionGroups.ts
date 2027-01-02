@@ -130,19 +130,18 @@ export type GroupTarget = {
 
 /**
  * Where a session can move: sessions that already lead a group first, newest
- * first within each part. A leader id that is not in the list counts as none.
+ * first within each part.
  */
 export function listGroupTargets(
     sessions: readonly SessionSummary[],
     session: SessionSummary
 ): GroupTarget[] {
-    const knownIds = new Set(sessions.map(entry => entry.id))
     const membersByLeader = collectGroupMembers(sessions)
     return sessions
         .filter(entry => entry.id !== session.id
             && entry.id !== session.metadata?.groupLeaderId
             && entry.metadata?.lifecycleState !== 'archived'
-            && !knownIds.has(entry.metadata?.groupLeaderId ?? ''))
+            && !entry.metadata?.groupLeaderId)
         .map(entry => ({ session: entry, memberCount: membersByLeader.get(entry.id)?.length ?? 0 }))
         .sort((a, b) => Number(b.memberCount > 0) - Number(a.memberCount > 0)
             || compareSessionsByOrderKeyDesc(a.session, b.session))

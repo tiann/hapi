@@ -74,7 +74,8 @@ describe('mergeSessions keeps session groups together', () => {
         await cache.mergeSessions(leader.id, survivor.id, 'default')
 
         expect(leaderOf(survivor.id)).toBe(otherLeader.id)
-        expect(leaderOf(member.id)).not.toBe(survivor.id)
+        expect(leaderOf(member.id)).toBeUndefined()
+        expect(cache.getSession(member.id)?.metadata?.groupLeaderId).toBeUndefined()
     })
 
     it('leaves the groups alone when the source row is kept', async () => {
@@ -146,7 +147,7 @@ describe('mergeSessions keeps session groups together', () => {
         let peerId = ''
 
         await mergeWith(store, cache, old.id, resumed.id, () => {
-            peerId = make('peer', cache.resolveSpawnGroupLeader(resumed.id, 'default')).id
+            peerId = make('peer', cache.getSession(resumed.id)?.metadata?.groupLeaderId ?? resumed.id).id
         })
 
         expect(leaderOf(resumed.id)).toBe(leader.id)
@@ -200,24 +201,17 @@ describe('mergeSessions keeps session groups together', () => {
         expect(leaderOf(resumed.id)).toBe(leader.id)
     })
 
-    it('keeps the members of a leader that is deleted during the merge', async () => {
+    it('releases the members of a leader that is deleted during the merge, also the one merging with it', async () => {
         const { store, cache, make, leaderOf } = setup()
-        const old = make('old')
-        const member = make('member', old.id)
-        const resumed = make('resumed')
-
-        await expect(mergeWith(store, cache, old.id, resumed.id, () => cache.deleteSession(old.id))).rejects.toThrow()
-
-        expect(leaderOf(member.id)).toBe(resumed.id)
-    })
-
-    it('updates the cached row of a member whose leader is deleted while merging into it', async () => {
-        const { store, cache, make } = setup()
         const leader = make('leader')
+        const member = make('member', leader.id)
         const heir = make('heir', leader.id)
 
         await expect(mergeWith(store, cache, leader.id, heir.id, () => cache.deleteSession(leader.id))).rejects.toThrow()
 
-        expect(cache.getSession(heir.id)?.metadata?.groupLeaderId).toBeUndefined()
+        for (const id of [member.id, heir.id]) {
+            expect(leaderOf(id)).toBeUndefined()
+            expect(cache.getSession(id)?.metadata?.groupLeaderId).toBeUndefined()
+        }
     })
 })

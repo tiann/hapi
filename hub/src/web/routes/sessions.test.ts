@@ -3810,4 +3810,16 @@ describe('archive group guard', () => {
         expect(checked).toEqual([['session-1', groupLeaderId, 'default']])
         expect(archived).toEqual(code ? [] : ['session-1'])
     })
+
+    it.each([{ groupLeaderId: 7 }, { groupLeaderId: '' }, 'leader-1'])('refuses the body %p without archiving', async (body) => {
+        const archived: string[] = []
+        const { app } = createApp(createSession(), { archiveSession: async (id) => { archived.push(id) } })
+        const res = await app.request('/api/sessions/session-1/archive', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify(body)
+        })
+        expect(res.status).toBe(400)
+        expect(archived).toEqual([])
+    })
 })

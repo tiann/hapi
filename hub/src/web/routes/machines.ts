@@ -325,7 +325,7 @@ export function createMachinesRoutes(
             ? engine.getSessionByNamespace(parsed.data.parentSessionId, namespace)
             : undefined
         const groupLeaderId = parentSession
-            ? engine.resolveSpawnGroupLeader(parentSession.id, namespace)
+            ? parentSession.metadata?.groupLeaderId ?? parentSession.id
             : undefined
 
         const result = await engine.spawnSession(
