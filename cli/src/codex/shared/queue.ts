@@ -78,6 +78,7 @@ export class SharedCodexQueue {
     private batches: Record<string, Batch> = {};
     private operations: Promise<unknown> = Promise.resolve();
     private writes = Promise.resolve();
+    private sealed = false;
     constructor(private readonly client: Pick<CodexAppServerClient, 'request'>, readonly threadId: string,
         private readonly file: string, private readonly consumed: (ids: string[], steered?: boolean) => void,
         private readonly uncertain: (ids: string[]) => void,
@@ -110,6 +111,7 @@ export class SharedCodexQueue {
     }
 
     private save(): Promise<void> {
+        if (this.sealed) return this.writes;
         const snapshot = JSON.stringify({ version: 2, entries: this.entries, batches: this.batches });
         this.writes = this.writes.catch(() => {}).then(async () => {
             await mkdir(dirname(this.file), { recursive: true, mode: 0o700 });
@@ -830,5 +832,6 @@ export class SharedCodexQueue {
         catch { if (this.state(id) === 'unknown') this.uncertain([id]); }
     }
 
-    async flush(): Promise<void> { await this.operations.catch(() => {}); await this.writes; }
+    /** Another runtime may own the ledger from here on, so later writes are dropped. */
+    async close(): Promise<void> { await this.operations.catch(() => {}); this.sealed = true; await this.writes; }
 }

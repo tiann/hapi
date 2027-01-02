@@ -482,6 +482,23 @@ describe('cli session handlers', () => {
         expect(store.messages.getAllMessages(session.id)[0]).toMatchObject({ localId: 'pending', invokedAt: null })
         store.close()
     })
+    it.each([
+        ['the process that owns the row', 100, 100, 1],
+        ['a process that was replaced', 99, 100, 0],
+        ['a CLI that does not name its process', undefined, 100, 1],
+        ['a row without a known owner', 99, undefined, 1]
+    ] as const)('applies a session end from %s', (_name, sender, owner, times) => {
+        const store = new Store(':memory:')
+        const session = store.sessions.getOrCreateSession('owned-end', { flavor: 'codex', hostPid: owner }, null, 'default')
+        const socket = new FakeSocket(); const sweep = mock(); const end = mock()
+        registerSessionHandlers(socket as unknown as CliSocketWithData, {
+            store, resolveSessionAccess: () => ({ ok: true, value: session }), emitAccessError() {},
+            onSweepImmediateQueued: sweep, onSessionEnd: end
+        })
+        socket.trigger('session-end', { sid: session.id, time: Date.now(), hostPid: sender })
+        expect(end).toHaveBeenCalledTimes(times); expect(sweep).toHaveBeenCalledTimes(times)
+        store.close()
+    })
     it('mirrors native queued edits/removal without overwriting or deleting a consumed row', () => {
         const store = new Store(':memory:')
         const session = store.sessions.getOrCreateSession('shared-queue', { capabilities: { concurrentClients: true } }, null, 'default')

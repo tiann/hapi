@@ -72,9 +72,9 @@ describe('recoverable Codex startup', () => {
         let calls = 0;
         let startup!: ReturnType<typeof waitForRecoverableStartup<string>>;
         const dedupe = createSpawnDeduplicator(async options => {
-            calls++; dedupe.markChildAlive(options.existingSessionId!);
+            calls++; dedupe.markChildAlive(options.existingSessionId!, 123);
             startup = waitForRecoverableStartup<string>({ timeoutMs: 30_000, timeoutMessage: 'Still starting', sessionId: id => id,
-                onLateReady: id => dedupe.recoverChild(id, { type: 'success', sessionId: id }) });
+                onLateReady: id => dedupe.recoverChild(id, { type: 'success', sessionId: id }, 123) });
             return startup.result;
         });
         const input = { directory: '/tmp', existingSessionId: 'requested' };
@@ -84,7 +84,7 @@ describe('recoverable Codex startup', () => {
         expect((await dedupe(input)).type).toBe('error'); expect(calls).toBe(1);
         startup.confirm('requested');
         await expect(dedupe(input)).resolves.toEqual({ type: 'success', sessionId: 'requested' });
-        dedupe.onChildExited('requested');
+        dedupe.onChildExited('requested', 123);
         const second = dedupe(input); startup.fail('exit'); await second;
         expect(calls).toBe(2);
     });

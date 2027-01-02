@@ -8,6 +8,9 @@ import { configuration } from '@/configuration';
 import { getProcessStartMarker, isProcessAlive } from '@/utils/process';
 import { windowsGenerationMayBeAlive, type WindowsProcessTable } from '@/utils/windowsProcessStop';
 import { withSettingsFileLock } from '@hapi/protocol/settingsFileLock';
+import { delay } from '@/utils/time';
+
+const CLOSING_WAIT_MS = 10_000;
 
 const RuntimeSchema = z.object({
     id: z.string(), pid: z.number().int().positive(), marker: z.string(),
@@ -16,7 +19,11 @@ const RuntimeSchema = z.object({
     endpoint: z.string(), token: z.string().optional(),
     command: z.string(), args: z.array(z.string()), codexHome: z.string(), hub: z.string(), authHash: z.string(),
     pendingCreations: z.array(z.string()).optional(),
-    sessions: z.record(z.string(), z.object({ threadId: z.string(), namespace: z.string(), active: z.boolean() }))
+    sessions: z.record(z.string(), z.object({
+        threadId: z.string(), namespace: z.string(), active: z.boolean(),
+        // Released, but its last writes to the HAPI row and queue ledger are still pending.
+        closing: z.boolean().optional()
+    }))
 }).refine(value => value.kind !== 'attached' || (!value.serverPid && !value.serverMarker && value.command === '' && value.args.length === 0),
     'An attached worker must not record an owned server or executable');
 export type CodexRuntimeRecord = z.infer<typeof RuntimeSchema>;
@@ -83,11 +90,28 @@ export async function saveRuntime(record: CodexRuntimeRecord): Promise<void> {
     }
 }
 
+function isClosing(owner: CodexRuntimeRecord, session: CodexRuntimeRecord['sessions'][string]): boolean {
+    return session.closing === true && generationMayBeAlive(owner.pid, owner.marker);
+}
+
+/** Closing takes a moment, so wait for it instead of failing the resume that follows an archive. */
+async function waitUntilClosed(directory: string, home: string, threadId: string): Promise<void> {
+    const deadline = Date.now() + CLOSING_WAIT_MS;
+    while (Date.now() < deadline) {
+        const closing = (await readRecords(directory)).some(owner => owner.codexHome === home
+            && Object.values(owner.sessions).some(session => session.threadId === threadId && isClosing(owner, session)));
+        if (!closing) return;
+        await delay(50);
+    }
+}
+
 /** The store-wide lock spans cold resume, not merely registry writes. */
 export async function withThreadOwnership<T>(home: string, threadId: string, ownId: string, work: () => Promise<T>,
     onPreflightRejected?: (error: unknown) => Promise<T>, intent: 'owned' | 'attached' | 'fresh' = 'owned'): Promise<T> {
     const directory = join(home, 'hapi-runtime-owners');
     await mkdir(directory, { recursive: true, mode: 0o700 });
+    // Outside the lock: other launches must not queue behind this wait.
+    await waitUntilClosed(directory, home, threadId);
     return withSettingsFileLock(join(directory, 'ownership'), async () => {
         try {
             for (const owner of await readRecords(directory, true)) {
@@ -99,7 +123,7 @@ export async function withThreadOwnership<T>(home: string, threadId: string, own
                     throw new Error(`Codex runtime ${owner.id} has an unconfirmed creation. Inspect/stop that runtime before cold resume; its thread ID may be unknown.`);
                 }
                 const match = Object.entries(owner.sessions).find(([, session]) => session.threadId === threadId
-                    && (session.active || owner.kind === 'attached' || intent === 'attached'));
+                    && (session.active || session.closing || owner.kind === 'attached' || intent === 'attached'));
                 if (!match) continue;
                 if (owner.kind === 'attached' && intent !== 'attached') {
                     throw new Error('Externally attached thread: use hapi attach, never cold-resume it into an owned runtime');
@@ -107,6 +131,7 @@ export async function withThreadOwnership<T>(home: string, threadId: string, own
                 if (owner.kind !== 'attached' && intent === 'attached') {
                     throw new Error('Thread has an owned HAPI binding. Fork it in the external desktop before attaching; no automatic migration.');
                 }
+                if (isClosing(owner, match[1])) throw new Error('Thread is still closing in another Codex runtime. Retry in a moment.');
                 if (!match[1].active) continue;
                 const orphanAlive = owner.serverPid && generationMayBeAlive(owner.serverPid, owner.serverMarker);
                 if (generationMayBeAlive(owner.pid, owner.marker) || orphanAlive) {

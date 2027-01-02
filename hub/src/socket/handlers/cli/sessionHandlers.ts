@@ -46,6 +46,7 @@ type SessionAlivePayload = {
 
 type SessionEndPayload = {
     holdUndelivered?: boolean
+    hostPid?: number
     sid: string
     time: number
     reason?: SessionEndReason
@@ -704,6 +705,11 @@ export function registerSessionHandlers(socket: CliSocketWithData, deps: Session
             return
         }
 
+        // A process that closes one session while it still serves others can be
+        // replaced as that session's owner before its last packet arrives.
+        const metadata = sessionAccess.value.metadata as Metadata | null
+        if (data.hostPid !== undefined && metadata?.hostPid !== undefined && data.hostPid !== metadata.hostPid) return
+
         // Force-invoke only immediate-queued messages (scheduled_at IS NULL) at
         // session end.  *All* scheduled rows — mature or future — are deliberately
         // preserved in DB so the mature-scan path (releaseMatureScheduledMessages)
@@ -719,7 +725,7 @@ export function registerSessionHandlers(socket: CliSocketWithData, deps: Session
         // Shared Codex execution exit is suspension, not consumption. Its native
         // queue ledger proves which messages can be replayed on ordinary resume.
         // Never stamp pending/uncertain input as executed, including on archive.
-        const sharedCodex = (sessionAccess.value.metadata as Metadata | null)?.capabilities?.concurrentClients
+        const sharedCodex = metadata?.capabilities?.concurrentClients
         if (data.reason !== 'cleared' && !sharedCodex) {
             try {
                 onSweepImmediateQueued?.(data.sid, Date.now(), data.holdUndelivered === true)

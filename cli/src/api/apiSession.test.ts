@@ -2590,6 +2590,18 @@ describe('ApiSessionClient after session-end', () => {
         }
     })
 
+    it.each([[undefined, undefined], [{ onlyAsOwner: true }, process.pid]])('names its process only on an owner-only end: %j', (options, hostPid) => {
+        const client = new ApiSessionClient('token', createSession())
+        const socket = socketHarness.sockets[0]!
+        try {
+            client.sendSessionDeath(undefined, options)
+            const payload = socket.emitted.find(e => e.event === 'session-end')?.args[0] as { hostPid?: number }
+            expect(payload.hostPid).toBe(hostPid)
+        } finally {
+            client.close()
+        }
+    })
+
     it('does not announce the session alive when it reconnects after session-end', () => {
         const client = new ApiSessionClient('token', createSession())
         const socket = socketHarness.sockets[0]!

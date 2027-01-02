@@ -1,6 +1,7 @@
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { EventEmitter } from 'node:events'
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { CodexRuntimeRecord } from '@/codex/shared/registry'
 import type { startRunnerControlServer } from './controlServer'
@@ -11,6 +12,8 @@ const mocks = vi.hoisted(() => ({
     findRuntime: vi.fn(),
     reapOrphans: vi.fn<typeof import('./orphanReap')['reapRunnerSpawnedOrphans']>(),
     kill: vi.fn(),
+    spawnHappyCLI: vi.fn(),
+    runtimeControl: vi.fn(),
 }))
 
 vi.mock('./controlServer', () => ({ startRunnerControlServer: mocks.controlServer }))
@@ -35,6 +38,12 @@ vi.mock('@/runner/orphanReap', () => ({
     reapRunnerSpawnedOrphans: mocks.reapOrphans,
     findStopSessionOrphanTargets: vi.fn(),
 }))
+vi.mock('@/agent/agentAvailability', async importOriginal => ({
+    ...await importOriginal<typeof import('@/agent/agentAvailability')>(),
+    getAgentAvailability: (agent: string) => ({ agent, available: true, reason: 'ok' }),
+}))
+vi.mock('@/utils/spawnHappyCLI', () => ({ spawnHappyCLI: mocks.spawnHappyCLI }))
+vi.mock('@/codex/shared/frontend', () => ({ runtimeControl: mocks.runtimeControl }))
 vi.mock('@/utils/process', async importOriginal => ({
     ...await importOriginal<typeof import('@/utils/process')>(),
     isWindows: () => false,
@@ -49,6 +58,7 @@ import { configuration } from '@/configuration'
 import { startRunner } from './run'
 
 describe('runner stop confirmation after shared Codex tracking loss', () => {
+    let spawnSession: Parameters<typeof startRunnerControlServer>[0]['spawnSession']
     let stopSession: Parameters<typeof startRunnerControlServer>[0]['stopSession']
     let reportSession: Parameters<typeof startRunnerControlServer>[0]['onHappySessionWebhook']
     let record: CodexRuntimeRecord
@@ -59,6 +69,7 @@ describe('runner stop confirmation after shared Codex tracking loss', () => {
         const originalStateFile = configuration.runnerStateFile
         const captured = new Error('control handlers captured before runner networking')
         mocks.controlServer.mockImplementation(async handlers => {
+            spawnSession = handlers.spawnSession
             stopSession = handlers.stopSession
             reportSession = handlers.onHappySessionWebhook
             throw captured
@@ -141,5 +152,42 @@ describe('runner stop confirmation after shared Codex tracking loss', () => {
     it('keeps raw PID confirmation fail-closed without a start marker', async () => {
         await expect(stopSession('PID-42')).resolves.toBe('unknown')
         expect(mocks.kill).not.toHaveBeenCalled()
+    })
+
+    it.each([
+        ['already ended by its own runtime', 'ended-row', false],
+        ['ended by the stop request', 'active-row', true]
+    ])('starts a new process to resume a root %s while a fork keeps the wrapper', async (_name, row, active) => {
+        let pid = 100
+        mocks.spawnHappyCLI.mockImplementation(() => Object.assign(new EventEmitter(), {
+            pid: pid++, stdout: new EventEmitter(), stderr: new EventEmitter()
+        }))
+        const report = (id: string, hostPid: number) => reportSession(id, {
+            hostPid, startedBy: 'runner', flavor: 'codex', capabilities: { concurrentClients: true }
+        } as Parameters<typeof reportSession>[1])
+        const open = async (hostPid: number) => {
+            const spawned = spawnSession({ directory: home, agent: 'codex', existingSessionId: row, resumeSessionId: 'thread' })
+            await vi.waitFor(() => expect(mocks.spawnHappyCLI).toHaveBeenCalledTimes(hostPid - 99))
+            report(row, hostPid)
+            await expect(spawned).resolves.toEqual({ type: 'success', sessionId: row })
+        }
+
+        await open(100)
+        report(`fork-${row}`, 100)
+        record.pid = 100
+        record.sessions = {
+            [row]: { threadId: 'thread', namespace: 'test', active },
+            [`fork-${row}`]: { threadId: 'fork', namespace: 'test', active: true }
+        }
+        if (active) mocks.findRuntime.mockResolvedValue(record)
+
+        await expect(stopSession(row)).resolves.toBe('stopped')
+        expect(mocks.runtimeControl).toHaveBeenCalledTimes(active ? 1 : 0)
+        expect(mocks.kill).not.toHaveBeenCalled()
+
+        // KillSession marks the binding inactive before replying.
+        record.sessions[row].active = false
+
+        await open(101)
     })
 })
