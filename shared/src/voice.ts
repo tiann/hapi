@@ -484,7 +484,8 @@ export function buildQwenSessionUpdateMessage(
         type: 'session.update',
         session: {
             modalities: ['text', 'audio'],
-            voice: resolveQwenRealtimeVoice(voiceName),
+            // Ethan exists only in the 3.5 series.
+            voice: resolveQwenRealtimeVoice(model === QWEN_REALTIME_MODEL && voiceName === 'Ethan' ? null : voiceName),
             input_audio_format: 'pcm',
             output_audio_format: 'pcm',
             instructions,
@@ -526,6 +527,14 @@ export function isQwenSafeClientFrame(message: string | ArrayBuffer | Uint8Array
     }
 }
 
+/** HAPI's language codes that Gemini Live names differently; the rest are the same. */
+const GEMINI_SPEECH_LOCALES: Record<string, string> = {
+    zh: 'zh-Hans',
+    pt: 'pt-PT',
+    'pt-br': 'pt-BR',
+    tl: 'fil'
+}
+
 /** Wire-format setup frame for Gemini Live BidiGenerateContent (hub proxy + web client). */
 export function buildGeminiLiveSetupMessage(
     language?: string,
@@ -540,6 +549,8 @@ export function buildGeminiLiveSetupMessage(
             generationConfig: {
                 responseModalities: ['AUDIO'],
                 speechConfig: {
+                    // Without a locale, prebuilt voices speak every language with en-US conditioning.
+                    ...(language ? { languageCode: GEMINI_SPEECH_LOCALES[language] ?? language } : {}),
                     voiceConfig: {
                         prebuiltVoiceConfig: { voiceName: resolvedVoice }
                     }

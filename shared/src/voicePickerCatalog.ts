@@ -20,14 +20,15 @@ export const GEMINI_LIVE_VOICE_OPTIONS: readonly VoicePickerOption[] = [
     { id: 'Aoede', label: 'Aoede', description: 'Default' }
 ] as const
 
-/** Qwen Realtime voices documented for both the 3.5 and 3.8 Omni series. */
+/** Qwen Realtime voices documented for the 3.5 and 3.8 Omni series. */
 export const QWEN_REALTIME_VOICE_OPTIONS: readonly VoicePickerOption[] = [
     { id: 'Tina', label: 'Tina', description: 'Default' },
     { id: 'Mia', label: 'Mia' },
     { id: 'Serena', label: 'Serena' },
     { id: 'Jennifer', label: 'Jennifer' },
     { id: 'Aiden', label: 'Aiden' },
-    { id: 'Ryan', label: 'Ryan' }
+    { id: 'Ryan', label: 'Ryan' },
+    { id: 'Ethan', label: 'Ethan', description: 'Qwen 3.5 only' }
 ] as const
 
 export const VOICE_PICKER_STORAGE_KEYS = {

@@ -425,6 +425,44 @@ describe('POST /api/voice/token', () => {
         else delete process.env.ELEVENLABS_AGENT_ID
     })
 
+    it('moves an agent off the retired TTS model even when the first lookup fails', async () => {
+        const headers = { ...(await authHeaders()), 'content-type': 'application/json' }
+        const prevKey = process.env.ELEVENLABS_API_KEY
+        process.env.ELEVENLABS_API_KEY = 'test-key-tts-retry'
+        const ttsPatches: unknown[] = []
+        let lookups = 0
+        const originalFetch = global.fetch
+        // @ts-expect-error test override
+        global.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+            const url = String(input)
+            if (url.endsWith('/convai/agents')) {
+                return Response.json({ agents: [{ agent_id: 'agent_tts_retry', name: 'Hapi Voice Assistant [voice:tts-retry]' }] })
+            }
+            if (url.endsWith('/convai/agents/agent_tts_retry') && init?.method === 'GET') {
+                return ++lookups === 1
+                    ? new Response('unavailable', { status: 503 })
+                    : Response.json({ conversation_config: { tts: { model_id: 'eleven_flash_v2' } } })
+            }
+            if (init?.method === 'PATCH') {
+                ttsPatches.push(JSON.parse(String(init.body)).conversation_config?.tts)
+                return Response.json({})
+            }
+            return Response.json({ token: 'tok' })
+        }) as typeof fetch
+
+        try {
+            const app = createApp()
+            for (let i = 0; i < 3; i++) {
+                await app.request('/api/voice/token', { method: 'POST', headers, body: JSON.stringify({ voiceId: 'tts-retry' }) })
+            }
+        } finally {
+            global.fetch = originalFetch
+            if (prevKey) process.env.ELEVENLABS_API_KEY = prevKey
+            else delete process.env.ELEVENLABS_API_KEY
+        }
+        expect(ttsPatches).toEqual([undefined, { model_id: 'eleven_v4_turbo' }])
+    })
+
     it('reconciles platform_settings.overrides on existing agents (one PATCH per process)', async () => {
         const app = createApp()
         const headers = {

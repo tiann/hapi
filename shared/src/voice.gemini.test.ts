@@ -33,6 +33,11 @@ describe('buildGeminiLiveSetupMessage', () => {
         expect(zhText.length).toBeGreaterThan(enText.length)
     })
 
+    test.each([[undefined, undefined], ['ja', 'ja'], ['zh', 'zh-Hans'], ['tl', 'fil']])('speaks %p with locale %p', (language, locale) => {
+        const config = buildGeminiLiveSetupMessage(language).setup.generationConfig as { speechConfig: { languageCode?: string } }
+        expect(config.speechConfig.languageCode).toBe(locale)
+    })
+
     test('uses selected prebuilt voice when valid', () => {
         const msg = buildGeminiLiveSetupMessage(undefined, 'Puck')
         const speech = msg.setup.generationConfig as {
@@ -68,6 +73,12 @@ describe('buildQwenSessionUpdateMessage', () => {
         const msg = buildQwenSessionUpdateMessage(undefined, 'Aiden')
         const session = msg.session as { voice: string }
         expect(session.voice).toBe('Aiden')
+    })
+
+    test('keeps Ethan on 3.5 and falls back on 3.8, which does not have it', () => {
+        const voice = (model?: string) => (buildQwenSessionUpdateMessage(undefined, 'Ethan', undefined, model).session as { voice: string }).voice
+        expect(voice(QWEN_SHARED_ENDPOINT_REALTIME_MODEL)).toBe('Ethan')
+        expect(voice()).toBe(QWEN_REALTIME_VOICE)
     })
 
     test('falls back to catalog default for unknown voice names', () => {
