@@ -1740,7 +1740,22 @@ describe('startHappyServer default tool budget', () => {
 
         const tools = await client.listTools()
         const names = tools.tools.map((tool) => tool.name).sort()
-        expect(names).toEqual([
+        // If this fails after a rebase/merge rather than a local change: first
+        // check WHY the extra name showed up — a merge can also expose a tool
+        // that was only ever meant to be conditional as unconditionally
+        // default. link_pr is the concrete example: its visibility is
+        // controlled by the hub's GitHub PR awareness setting
+        // (fetchGithubPrAwarenessEnabled, see startHappyServer.ts), not by
+        // whether a PR link exists — a test whose awareness mock defaults to
+        // true would show link_pr here even with no linked PR. Only once the
+        // addition is confirmed intentional, add the name here (alphabetical)
+        // rather than computing the list — a literal pin is the entire point
+        // of a guard against unintentional additions; blindly adding whatever
+        // showed up would make it accept the regression it exists to catch.
+        expect(
+            names,
+            'a new name here after a merge may mean a tool landed upstream on purpose — but it can also mean a conditional tool leaked into the default set. Confirm it was meant to be default before adding it here; do not compute the list'
+        ).toEqual([
             'change_title',
             'display_image',
             'display_media',
@@ -1759,12 +1774,15 @@ describe('startHappyServer default tool budget', () => {
             (sum, tool) => sum + (tool.description?.length ?? 0),
             0
         )
-        // Measured 7924 at #3029 (11 tools). search_content adds this PR's
-        // 12th default tool — measured 8295 with its description trimmed to
-        // 371 chars. Budget, not a floor: a materially longer description or
-        // a genuine new default tool should raise this number deliberately —
-        // bump the constant in the same commit, with a comment saying why —
+        // Measured 7924 at #3029 (11 tools). search_content adds a 12th
+        // default tool (#3028) — measured 8295 with its description trimmed
+        // to 371 chars. Budget, not a floor: a materially longer description
+        // or a genuine new default tool should raise this number deliberately
+        // — bump the constant in the same commit, with a comment saying why —
         // rather than let it drift unnoticed.
-        expect(totalDescriptionChars).toBeLessThanOrEqual(8600)
+        expect(
+            totalDescriptionChars,
+            'if a genuinely new default tool landed upstream (confirmed intentional, not a conditional tool that leaked into the default set), re-measure this total and bump the budget deliberately — do not pad it'
+        ).toBeLessThanOrEqual(8600)
     })
 })
