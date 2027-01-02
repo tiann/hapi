@@ -99,6 +99,31 @@ describe('LiveTextRelay', () => {
         relay.stop()
     })
 
+    it('ends text from a crash when the next CLI connects, even if that CLI sends no text', () => {
+        const { relay, connect, delta } = setup()
+        const viewer = connect('viewer', { sessionId: 's' })
+        delta(0, 'Hello')
+        relay.handleSessionEvent({ type: 'session-ended', sessionId: 's', reason: 'error' })
+        relay.handleCliConnected('s')
+        expect(viewer.events.map(({ type }) => type)).toEqual(['message-delta', 'message-delta-end'])
+        // The crash is settled: this CLI may now lose its connection and return.
+        relay.handleDelta('s', { streamId: 'b', kind: 'text', offset: 0, text: 'New' }, 'next cli')
+        relay.handleCliConnected('s')
+        expect(viewer.events.at(-1)?.type).toBe('message-delta')
+        relay.stop()
+    })
+
+    it('keeps the text through an ordinary reconnect, also after an error without open text', () => {
+        const { relay, connect, delta } = setup()
+        const viewer = connect('viewer', { sessionId: 's' })
+        relay.handleSessionEvent({ type: 'session-ended', sessionId: 's', reason: 'error' })
+        delta(0, 'Hello')
+        relay.handleCliConnected('s')
+        expect(viewer.events.map(({ type }) => type)).toEqual(['message-delta'])
+        expect(connect('late', { sessionId: 's' }).texts()).toEqual([[0, 'Hello']])
+        relay.stop()
+    })
+
     it('never queues much for a slow viewer, and continues where it stopped', async () => {
         const { tracker, sse, relay, connect, delta } = setup()
         const writes: Array<() => void> = []

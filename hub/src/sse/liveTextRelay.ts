@@ -16,13 +16,16 @@ type Timer = ReturnType<typeof setTimeout>
  * Passes live text from a CLI to the clients looking at its session. Nothing
  * here touches the database. The CLI sends only while the session is watched.
  * Open streams stay in memory for viewers that join or return, until the stream
- * completes, another connection writes the session, or the session ends without
- * an error. After a CLI died this is the only copy: best effort, never stored.
+ * completes, another connection writes the session, or the session ends. After a
+ * crash this is the only copy: best effort, never stored, and kept until the
+ * next CLI connects to the session.
  */
 export class LiveTextRelay {
     private readonly streams = new Map<string, Map<string, { kind: LiveTextKind; text: string }>>()
     /** The connection each session's open streams came from. */
     private readonly producers = new Map<string, string>()
+    /** Sessions whose open streams were left behind by a crash. */
+    private readonly crashed = new Set<string>()
     private readonly watched = new Set<string>()
     private readonly unwatchTimers = new Map<string, Timer>()
 
@@ -61,6 +64,8 @@ export class LiveTextRelay {
         streams = this.streams.get(sessionId)
         if (!streams) this.streams.set(sessionId, streams = new Map())
         streams.set(delta.streamId, { kind: delta.kind, text })
+        // Text from the same connection proves that its CLI is still running.
+        this.crashed.delete(sessionId)
         this.sse.sendLive(sessionId)
     }
 
@@ -76,8 +81,22 @@ export class LiveTextRelay {
     }
 
     handleSessionEvent(event: SyncEvent): void {
-        // A crashed CLI could not store its unfinished answer, so keep showing it.
-        if (event.type === 'session-removed' || (event.type === 'session-ended' && event.reason !== 'error')) this.clear(event.sessionId)
+        if (event.type !== 'session-removed' && event.type !== 'session-ended') return
+        if (event.type === 'session-ended' && event.reason === 'error') {
+            // A crashed CLI could not store its unfinished answer, so keep showing it.
+            if (this.streams.has(event.sessionId)) this.crashed.add(event.sessionId)
+            return
+        }
+        this.clear(event.sessionId)
+    }
+
+    /**
+     * A CLI connected to its session. One that only lost its connection sends
+     * its open streams again, so viewers keep them. Text from a crash, or text
+     * that nobody is reading, has no writer left.
+     */
+    handleCliConnected(sessionId: string): void {
+        if (this.crashed.has(sessionId) || !this.watched.has(sessionId)) this.clear(sessionId)
     }
 
     clear(sessionId: string): void {
@@ -90,6 +109,7 @@ export class LiveTextRelay {
         this.unwatchTimers.clear()
         this.streams.clear()
         this.producers.clear()
+        this.crashed.clear()
         this.watched.clear()
     }
 
@@ -115,7 +135,10 @@ export class LiveTextRelay {
     private drop(sessionId: string, streamId: string): boolean {
         const streams = this.streams.get(sessionId)
         if (!streams?.delete(streamId)) return false
-        if (streams.size === 0) this.streams.delete(sessionId)
+        if (streams.size === 0) {
+            this.streams.delete(sessionId)
+            this.crashed.delete(sessionId)
+        }
         return true
     }
 }

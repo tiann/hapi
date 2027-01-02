@@ -245,6 +245,7 @@ Client rules:
 - If `offset` is past the current length, text is missing. Drop the stream and ignore it until the next `offset: 0`.
 - After every connect the hub sends each open stream from `offset: 0`, long ones in several frames. Clear your live streams on `connection-changed`. Keep them while hidden: ends and completed messages still arrive, and the missing text follows when the connection becomes visible again.
 - A stored message replaces the streams it names: `data.id` for `codex` content of type `message` or `reasoning`, and `data.liveStreamIds` for `output` content. Remove the live text in the same render that shows the message.
+- Do not drop live text on `session-ended`. The hub sends `message-delta-end` when a stream is over. After a crash it keeps the unfinished text until a CLI connects to the session again, because no stored message has it.
 - Live text is never stored. Do not use it for notifications, unread state, cursors or search.
 
 Reference: `shared/src/liveText.ts`, `web/src/lib/live-text-store.ts`.
