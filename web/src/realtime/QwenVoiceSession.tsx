@@ -84,6 +84,8 @@ interface TurnState {
     awaitingTools: boolean
     /** The model has its input (tool outputs, or messages) but still has to be asked to respond. */
     responseDue: boolean
+    /** A refusal was already retried once without a response in between. */
+    retried: boolean
     toolCalls: Promise<void>[]
     queuedMessages: string[]
 }
@@ -94,6 +96,7 @@ const newTurn = (): TurnState => ({
     active: false,
     awaitingTools: false,
     responseDue: false,
+    retried: false,
     toolCalls: [],
     queuedMessages: []
 })
@@ -182,8 +185,8 @@ function requestNextResponse(): void {
 }
 
 /**
- * A refused response.create, e.g. because the user's speech started a response first, stays due.
- * It is retried after the next response or message, not at once, so a refusal cannot loop.
+ * A refused response.create stays due. While another response runs, e.g. because the user spoke
+ * first, it is retried when that one is done; otherwise once at once, then with the next message.
  */
 function handleRecoverableError(eventId: string | undefined): void {
     const { turn } = state
@@ -191,6 +194,9 @@ function handleRecoverableError(eventId: string | undefined): void {
     turn.requested = false
     turn.requestId = null
     turn.responseDue = true
+    if (turn.active || turn.retried) return
+    turn.retried = true
+    requestNextResponse()
 }
 
 class RealtimeProxyVoiceSession implements VoiceSession {
@@ -321,6 +327,9 @@ class RealtimeProxyVoiceSession implements VoiceSession {
                     }
                     if (state.ws !== ws) return
                     state.statusCallback?.('connected')
+                    // Notifications are dropped until the start resolves. Grok queues them, so it
+                    // can take a permission prompt while the chat history is still streaming.
+                    if (provider.oneResponseAtATime) resolve()
 
                     await deliverVoiceSessionContextAfterConnect({
                         streamContextChunks: config.streamContextChunks,
@@ -349,6 +358,7 @@ class RealtimeProxyVoiceSession implements VoiceSession {
                 if (eventType === 'response.created') {
                     state.turn.requested = false
                     state.turn.active = true
+                    state.turn.retried = false
                     return
                 }
 
@@ -488,6 +498,8 @@ class RealtimeProxyVoiceSession implements VoiceSession {
                     reject(new Error(message))
                     return
                 }
+                // The start may still be delivering history; no-op once it has settled.
+                reject(new Error('Voice session closed while starting'))
                 state.statusCallback?.('disconnected')
             }
         })

@@ -105,6 +105,21 @@ it('answers a failed tool, and asks again when Grok refuses to continue because 
     expect(socket.sent.slice(2).map((e) => e.type)).toEqual(['response.create'])
 })
 
+it('speaks a permission prompt that arrives while history is streaming, and retries one refusal', async () => {
+    void startRealtimeSession('session-1', { bootstrap: '', streamChunks: Array(50).fill('old') })
+    await waitFor(() => expect(FakeSocket.all).toHaveLength(1))
+    const socket = FakeSocket.all[0]!
+    socket.deliver({ type: 'session.updated' })
+    await waitFor(() => expect(isVoiceSessionStarted()).toBe(true))
+
+    getVoiceSession()!.sendTextMessage('permission needed')
+    const requests = () => socket.sent.filter((e) => e.type === 'response.create')
+    expect(requests()).toHaveLength(1)
+    for (let i = 0; i < 3; i++) socket.deliver({ type: 'error', error: { event_id: requests().at(-1)!.event_id } })
+    expect(requests()).toHaveLength(2)
+    await stopRealtimeSession()
+})
+
 it('drops a tool result whose voice session was stopped and restarted', async () => {
     let finishTool = (_result: ToolResult) => {}
     vi.spyOn(realtimeClientTools, 'messageCodingAgent')
@@ -130,6 +145,7 @@ it('keeps old history out of a voice session that was restarted', async () => {
 
     await stopRealtimeSession()
     await started
+    expect(isVoiceSessionStarted()).toBe(false)
     const second = await connect()
     await new Promise((resolve) => setTimeout(resolve, 150))
 

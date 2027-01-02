@@ -100,7 +100,9 @@ export default defineConfig({
         proxy: {
             '/api': {
                 target: hubTarget,
-                changeOrigin: true
+                changeOrigin: true,
+                // Gemini, Qwen and Grok voice connect through /api/voice/*-ws.
+                ws: true
             },
             '/socket.io': {
                 target: hubTarget,
