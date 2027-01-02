@@ -4595,7 +4595,7 @@ describe('session model', () => {
         }
     })
 
-    it('resumeSession fresh-spawns when inactive cursor session has no agent id and no user messages', async () => {
+    it.each([false, true])('resumeSession fresh-spawns an inactive session that no prompt has reached (failed first start: %s)', async (failedFirstStart) => {
         const store = new Store(':memory:')
         const engine = new SyncEngine(
             store,
@@ -4611,7 +4611,7 @@ describe('session model', () => {
                     path: '/tmp/project',
                     host: 'localhost',
                     machineId: 'machine-1',
-                    flavor: 'cursor'
+                    flavor: failedFirstStart ? 'agy' : 'cursor'
                 },
                 null,
                 'default'
@@ -4623,6 +4623,11 @@ describe('session model', () => {
                 'default'
             )
             engine.handleMachineAlive({ machineId: 'machine-1', time: Date.now() })
+
+            if (failedFirstStart) {
+                store.messages.addMessage(session.id, { role: 'user', content: { type: 'text', text: 'unsent' } }, 'local-1')
+                store.messages.addMessage(session.id, { role: 'agent', content: { type: 'event', data: { type: 'error', message: 'Failed to start' } } })
+            }
 
             let capturedResumeSessionId: string | undefined = 'unset'
             ;(engine as any).rpcGateway.spawnSession = async (

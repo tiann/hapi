@@ -6768,7 +6768,7 @@ export class SyncEngine {
         }
     }
 
-    /** Inactive session with directory path but no agent thread and no prior user turn. */
+    /** Inactive session with directory path but no agent thread and no prompt that reached the agent. */
     private canFreshSpawnNeverStartedSession(session: Session, sessionId: string, namespace: string): boolean {
         const metadata = session.metadata
         if (metadata?.codexRuntime?.kind === 'attached') return false
@@ -6784,7 +6784,12 @@ export class SyncEngine {
         if (this.hasClaudeContextResetWithoutNativeId(session)) {
             return true
         }
-        return this.store.messages.getFirstMessages(sessionId, 1).length === 0
+        const messages = this.store.messages.getFirstMessages(sessionId, 50)
+        if (messages.length === 0) return true
+        // When agy fails its first start, the error and the unsent prompts stay behind.
+        return metadata.flavor === 'agy' && messages.length < 50
+            && messages.some((message) => message.invokedAt === null)
+            && messages.every((message) => message.invokedAt === null || !hasConversationMessageContent(message.content))
     }
 
     private isOpenCodeClearSource(session: Session): boolean {

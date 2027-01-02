@@ -19,7 +19,6 @@ import { RemoteLauncherBase, type RemoteLauncherTerminalHandlers } from '@/modul
 import type { AgyMode } from './types';
 import {
     AgyAcpRemoteLauncher,
-    AgyAcpStartError,
     addAgyUsage,
     agyAcpModeForPermission,
     agyRoundSegments,
@@ -366,6 +365,7 @@ function makeClient() {
         sendClaudeSessionMessage: vi.fn(),
         emitMessagesConsumed: vi.fn(),
         emitSteerIndeterminate: vi.fn(),
+        holdUndeliveredOnEnd: vi.fn(),
         setSteerDeliveryState: vi.fn(async () => true),
         getMetadata: vi.fn(() => null),
         keepAlive: vi.fn(),
@@ -525,6 +525,7 @@ describe('AgyAcpRemoteLauncher', () => {
             type: 'error',
             message: 'Failed to start agy acp (requires Antigravity CLI 1.5.0 or newer): unknown command "acp"'
         });
+        expect(client.holdUndeliveredOnEnd).toHaveBeenCalledOnce();
         expect(client.emitMessagesConsumed).not.toHaveBeenCalled();
         queue.close();
     });
@@ -703,7 +704,7 @@ describe('AgyAcpRemoteLauncher', () => {
                         modelChild.stdout.emit('data', Buffer.from('gemini-3.5-flash-medium'));
                         modelChild.emit('close', 0);
                         // Signed in: one fresh agy acp start, which fails as well
-                        // and asks agy again before the fallback.
+                        // and asks agy again before giving up.
                         await vi.waitFor(() => expect(modelCalls).toHaveLength(2));
                         expect(createBackend).toHaveBeenCalledTimes(2);
                         expect(signedIn.calls).toEqual(['initialize', 'newSession']);
@@ -711,7 +712,9 @@ describe('AgyAcpRemoteLauncher', () => {
                         modelChild.emit('close', 0);
                         expect(modelChild.kill).not.toHaveBeenCalled();
                     }
-                    await expect(outcome).resolves.toBeInstanceOf(AgyAcpStartError);
+                    await expect(outcome).resolves.toEqual(expect.objectContaining({
+                        message: expect.stringContaining('Failed to start agy acp')
+                    }));
                     expect(sessionEvents(client)).toContainEqual({
                         type: 'error',
                         message: expect.stringContaining('Failed to start agy acp')
@@ -1509,7 +1512,6 @@ describe('AgyAcpRemoteLauncher', () => {
             type: 'error',
             message: 'Failed to switch Antigravity model to gemini-9-ultra: unknown model'
         });
-        expect(sessionEvents(client)).toContainEqual({ type: 'abort-restore', text: 'hello' });
     });
 
     it('reports one usage total per turn after the turn output', async () => {

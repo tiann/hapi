@@ -7,9 +7,7 @@ type ToolResult = Extract<AgentMessage, { type: 'tool_result' }>;
  * agy's `agy acp` titles its tool calls with free text (the command line,
  * `File notes.md`, `Run invoke_subagent`), so no web card matches them. It
  * also sends its own tool name and args, which identify the tool; this maps
- * them to the canonical cards the other flavors use. Names differ from agy's
- * stream-json tools (read_file / edit_file / write_file there are view_file /
- * replace_file_content / write_to_file).
+ * them to the canonical cards the other flavors use.
  */
 
 /** Shown for a command agy moved to the background until its real result arrives. */
