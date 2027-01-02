@@ -1306,15 +1306,16 @@ export function createSessionsRoutes(
             return engine
         }
 
-        const sessionResult = requireSessionFromParam(c, engine)
-        if (sessionResult instanceof Response) {
-            return sessionResult
-        }
-
         const body = await c.req.json().catch(() => null)
         const parsed = SessionGroupRequestSchema.safeParse(body)
         if (!parsed.success) {
             return c.json({ error: 'Invalid body' }, 400)
+        }
+
+        // After the body: the session can be merged into another row while it arrives.
+        const sessionResult = requireSessionFromParam(c, engine)
+        if (sessionResult instanceof Response) {
+            return sessionResult
         }
 
         const result = engine.changeSessionGroup(sessionResult.sessionId, parsed.data, c.get('namespace'))

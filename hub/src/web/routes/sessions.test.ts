@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'bun:test'
 import { Hono } from 'hono'
+import { FOLLOW_SESSION_REDIRECTS_HEADER } from '@hapi/protocol'
 import type { Session, SyncEngine } from '../../sync/syncEngine'
 import type { WebAppEnv } from '../middleware/auth'
 import { createSessionsRoutes } from './sessions'
@@ -3727,6 +3728,30 @@ describe('session group routes', () => {
         expect(res.status).toBe(200)
         expect(await res.json()).toEqual(response)
         expect(calls).toEqual([['session-1', request, 'default']])
+    })
+
+    it('changes the row the session was merged into while the body arrived', async () => {
+        const calls: unknown[] = []
+        const mergedInto: Record<string, string> = {}
+        const { app } = createApp(createSession(), {
+            changeSessionGroup: (...args) => { calls.push(args); return { ok: true, groupLeaderId: null } },
+            mergedInto
+        })
+        const body = new ReadableStream({
+            pull(controller) {
+                mergedInto['session-1'] = 'survivor'
+                controller.enqueue(new TextEncoder().encode(JSON.stringify({ action: 'leave' })))
+                controller.close()
+            }
+        }, { highWaterMark: 0 })
+        const res = await app.request('/api/sessions/session-1/group', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json', [FOLLOW_SESSION_REDIRECTS_HEADER]: '1' },
+            body,
+            duplex: 'half'
+        } as RequestInit)
+        expect(res.status).toBe(200)
+        expect(calls).toEqual([['survivor', { action: 'leave' }, 'default']])
     })
 
     it.each([{ action: 'join' }, { action: 'join', leaderId: '' }, { action: 'lead' }, {}])('refuses the body %j', async (request) => {
