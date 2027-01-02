@@ -27,6 +27,7 @@ const harness = vi.hoisted(() => ({
     promptlessSessionId: null as string | null,
     compactContextTokens: null as number | null,
     compactSummary: null as { summary: string; tokensBefore?: number; tokensAfter?: number } | null,
+    sdkMessage: null as unknown,
     throwResumeUnavailable: false
 }))
 
@@ -80,6 +81,7 @@ vi.mock('./claudeRemote', () => ({
         opts.onInputSubmitted?.(nativePromptUuid)
         harness.inputSubmittedCalls.push(nativePromptUuid)
 
+        if (harness.sdkMessage !== null) opts.onMessage(harness.sdkMessage)
         if (harness.compactSummary !== null) await opts.onReady(undefined, harness.compactSummary)
         if (harness.compactContextTokens !== null) {
             // Mirrors claudeRemote()'s compact-completion onReady: no
@@ -237,6 +239,7 @@ describe('claudeRemoteLauncher resume anchor', () => {
         harness.promptlessSessionId = null
         harness.compactContextTokens = null
         harness.compactSummary = null
+        harness.sdkMessage = null
         harness.throwResumeUnavailable = false
         vi.clearAllMocks()
     })
@@ -834,6 +837,23 @@ describe('claudeRemoteLauncher resume anchor', () => {
             await claudeRemoteLauncher(session as never)
             expect(sendEvent).toHaveBeenCalledWith({ type: 'compact-summary', summary: 'native summary', tokensBefore: 34492, tokensAfter: 2082 })
             expect(sendEvent.mock.calls.some(([event]) => 'estimatedTokensAfter' in (event as object))).toBe(false)
+        } finally { session.stopKeepAlive() }
+    })
+
+    it('sends a usage-limit warning as an event, not as assistant text', async () => {
+        const client = createClientStub()
+        const sendEvent = vi.spyOn(client, 'sendSessionEvent')
+        const { session, queue } = createSession(client, undefined)
+        harness.sdkMessage = {
+            type: 'rate_limit_event',
+            rate_limit_info: { status: 'allowed_warning', resetsAt: 1799168400, utilization: 0.84, rateLimitType: 'seven_day' }
+        }
+        harness.switchAfterCall = 1
+        harness.triggerSwitch = () => { client.rpcHandlers.get(RPC_METHODS.Switch)?.() }
+        queue.push('hello', { permissionMode: 'default' }, 'limit-warning')
+        try {
+            await claudeRemoteLauncher(session as never)
+            expect(sendEvent).toHaveBeenCalledWith({ type: 'limit-warning', utilization: 0.84, endsAt: 1799168400, limitType: 'seven_day' })
         } finally { session.stopKeepAlive() }
     })
 

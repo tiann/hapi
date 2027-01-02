@@ -54,6 +54,21 @@ describe('extractAssistantPlainText', () => {
         expect(extractAssistantPlainText(content)).toBeNull()
     })
 
+    test('does not take a usage-limit warning for prose, but does a limit that was reached', () => {
+        const output = (text: string) => ({ type: 'output', data: { type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text }] } } })
+        const codex = (message: string) => ({ type: 'codex', data: { type: 'message', message } })
+        const warning = 'Claude AI usage limit warning|1799168400|84|seven_day'
+        const reached = 'Claude AI usage limit reached|1799168400|seven_day'
+        for (const row of [output, codex]) {
+            expect(extractAssistantPlainText(row(warning))).toBeNull()
+            expect(extractSearchableMessageText({ role: 'agent', content: row(warning) })).toBeNull()
+            expect(extractAssistantPlainText(row(reached))).toBe(reached)
+            expect(extractAssistantPlainText(row(`It printed ${warning}`))).toBe(`It printed ${warning}`)
+        }
+        // Quoted as code, it is something the agent said.
+        expect(extractSearchableMessageText({ role: 'agent', content: output(`\`${warning}\``) })?.text).toBe(warning)
+    })
+
     test('extracts codex/message text', () => {
         const content = {
             type: 'codex',
