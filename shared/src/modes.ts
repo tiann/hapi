@@ -8,11 +8,16 @@ export {
     Flavors,
     STEERING_SUPPORTED_FLAVORS,
     getLaunchablePermissionModesForFlavor,
+    confirmsSteerAtTurnEnd,
     getPermissionModesForFlavor,
+    getUnsupportedSteeringSessionHint,
     hasActiveSteeringTurn,
     isPermissionModeAllowedForFlavor,
     isSteeringSupportedForFlavor,
-    isSteeringSupportedForSession
+    isSteeringSupportedForSession,
+    ownsSingleWorkerSteerDelivery,
+    requiresAutomaticSteerForFollowUp,
+    steersExplicitRequestToRuntime
 } from './flavors'
 export type { AgentFlavor, LaunchPermissionTraits, PermissionModeOf } from './flavors'
 
@@ -177,4 +182,19 @@ export type SteeringSessionState = {
 export type SteeringCapability = {
     activeTurnState: 'thinking' | 'steeringActive'
     supportsSession?: (metadata: SteeringSessionMetadata) => boolean
+    /**
+     * One CLI worker owns the confirmation of a steer. The hub turns the
+     * flavor's unconfirmed `dispatching` rows indeterminate when that worker
+     * ends or is replaced; a flavor with a separate delivery owner resolves
+     * them through its runtime instead.
+     */
+    singleWorkerSteerDelivery: boolean
+    /** An explicit steer request goes straight to the runtime instead of through the queued row. */
+    explicitSteerToRuntime: boolean
+    /** An automatic follow-up steer needs the runner to advertise `capabilities.automaticSteer`. */
+    followUpNeedsAutomaticSteer: boolean
+    /** Steers are confirmed only at turn end, so the hub must remember the send time to stamp the row above the reply it caused. */
+    steerConfirmedAtTurnEnd: boolean
+    /** Hint shown when a session's transport cannot steer; null when nothing more specific than "not available" can be said. */
+    unsupportedSessionHint: string | null
 }

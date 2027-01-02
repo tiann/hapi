@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import { lstatSync, realpathSync, statSync } from 'node:fs';
-import { basename, delimiter, dirname, isAbsolute, join, resolve } from 'node:path';
+import { basename, delimiter, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 
 import { resolveExecutable } from '@/agent/agentLaunchCommand';
 import type { WorktreeInfo } from '@/runner/worktree';
@@ -966,6 +966,13 @@ function readWorktreeFromEnv(): WorktreeInfo | null {
 
     const createdAt = Number(createdAtRaw);
     if (!Number.isFinite(createdAt)) {
+        return null;
+    }
+
+    // Terminals inherit these variables; after a `cd` out of the worktree they describe another checkout.
+    const cwd = getInvokedCwd();
+    const fromWorktree = relative(normalizePath(worktreePath, cwd), normalizePath(cwd, cwd));
+    if (fromWorktree === '..' || fromWorktree.startsWith(`..${sep}`) || isAbsolute(fromWorktree)) {
         return null;
     }
 
