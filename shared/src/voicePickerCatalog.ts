@@ -20,14 +20,15 @@ export const GEMINI_LIVE_VOICE_OPTIONS: readonly VoicePickerOption[] = [
     { id: 'Aoede', label: 'Aoede', description: 'Default' }
 ] as const
 
-/** English-accessible Qwen Realtime voices (expand after DashScope verification). */
+/** Qwen Realtime voices documented for the 3.5 and 3.8 Omni series. */
 export const QWEN_REALTIME_VOICE_OPTIONS: readonly VoicePickerOption[] = [
     { id: 'Tina', label: 'Tina', description: 'Default' },
-    { id: 'Cherry', label: 'Cherry' },
     { id: 'Mia', label: 'Mia' },
-    { id: 'Chelsie', label: 'Chelsie' },
     { id: 'Serena', label: 'Serena' },
-    { id: 'Ethan', label: 'Ethan' }
+    { id: 'Jennifer', label: 'Jennifer' },
+    { id: 'Aiden', label: 'Aiden' },
+    { id: 'Ryan', label: 'Ryan' },
+    { id: 'Ethan', label: 'Ethan', description: 'Qwen 3.5 only' }
 ] as const
 
 export const VOICE_PICKER_STORAGE_KEYS = {
@@ -59,7 +60,7 @@ export function resolveGeminiLiveVoice(voiceName?: string | null): string {
     return GEMINI_LIVE_VOICE_OPTIONS.find((v) => v.id === 'Aoede')?.id ?? GEMINI_LIVE_VOICE_OPTIONS[0].id
 }
 
-/** Valid Qwen Realtime voice id, or hub default (Tina — matches QWEN_REALTIME_VOICE on qwen3.5-omni-flash-realtime). */
+/** Valid Qwen Realtime voice id, or hub default (Tina — matches QWEN_REALTIME_VOICE). */
 export function resolveQwenRealtimeVoice(voiceName?: string | null): string {
     if (voiceName && qwenVoiceIds.has(voiceName)) {
         return voiceName

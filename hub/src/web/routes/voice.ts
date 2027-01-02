@@ -5,6 +5,7 @@ import type { WebAppEnv } from '../middleware/auth'
 import { readOptionalJsonBody } from './guards'
 import {
     DEEPGRAM_TRANSCRIPTION_MODEL,
+    ELEVENLABS_AGENT_LLM,
     ELEVENLABS_REALTIME_TRANSCRIPTION_MODEL,
     ELEVENLABS_TRANSCRIPTION_MODEL,
     ELEVENLABS_API_BASE,
@@ -256,6 +257,10 @@ const agentIdCache = new Map<string, string>()
 // reconciled with the canonical buildVoiceAgentConfig() shape. Reset on process restart.
 const overridesEnsuredAgents = new Set<string>()
 
+// Hub-created agents that are known not to use a retired LLM or TTS model.
+const modelsCheckedAgents = new Set<string>()
+const AGENT_MODELS_TIMEOUT_MS = 5_000
+
 // Per-agent max_duration_seconds last confirmed applied. Compared against the live
 // setting on every call (even for agentIdCache hits) so a Settings change reaches
 // an already-cached agent on its next token request instead of waiting for a
@@ -270,6 +275,48 @@ function getMaxDurationSeconds(): number {
 interface ElevenLabsAgent {
     agent_id: string
     name: string
+}
+
+/** Agents named in the hub's environment belong to the operator, even if HAPI once created them. */
+function isOperatorAgent(agentId: string): boolean {
+    return agentId === process.env.ELEVENLABS_AGENT_ID || Object.values(parseVoiceAgentMap()).includes(agentId)
+}
+
+/**
+ * Move a hub-created agent off the LLM and TTS model HAPI used to set. Models the user
+ * picked in the ElevenLabs dashboard are kept. Best-effort: a failure is retried on the
+ * next call and never blocks the conversation.
+ */
+async function upgradeRetiredModels(apiKey: string, agentId: string): Promise<void> {
+    if (modelsCheckedAgents.has(agentId) || isOperatorAgent(agentId)) return
+    const request = async (init: RequestInit) => {
+        const response = await fetch(`${ELEVENLABS_API_BASE}/convai/agents/${encodeURIComponent(agentId)}`, {
+            ...init,
+            headers: { 'xi-api-key': apiKey, 'Content-Type': 'application/json', 'Accept': 'application/json' },
+            signal: AbortSignal.timeout(AGENT_MODELS_TIMEOUT_MS)
+        })
+        if (!response.ok) throw new Error(`API error: ${response.status}`)
+        return response
+    }
+    try {
+        const agent = await (await request({ method: 'GET' })).json() as {
+            conversation_config?: { agent?: { prompt?: { llm?: string } }; tts?: { model_id?: string } }
+        }
+        const current = agent.conversation_config
+        const upgrade = {
+            ...(current?.agent?.prompt?.llm === 'gemini-2.5-flash' ? { agent: { prompt: { llm: ELEVENLABS_AGENT_LLM } } } : {}),
+            ...(current?.tts?.model_id === 'eleven_flash_v2' ? { tts: { model_id: 'eleven_v4_turbo' } } : {})
+        }
+        if (Object.keys(upgrade).length > 0) {
+            await request({ method: 'PATCH', body: JSON.stringify({ conversation_config: upgrade }) })
+        }
+        modelsCheckedAgents.add(agentId)
+    } catch (error) {
+        console.warn('[Voice] Could not upgrade retired agent models (non-fatal)', {
+            agentId,
+            error: error instanceof Error ? error.message : String(error)
+        })
+    }
 }
 
 /**
@@ -456,6 +503,7 @@ async function getOrCreateAgentIdForVoice(apiKey: string, voiceId?: string): Pro
         // Settings change must reach it on the next request, not wait for a
         // process restart to clear this cache.
         await ensureAgentOverrides(apiKey, cached, { reconcileMaxDuration: true })
+        await upgradeRetiredModels(apiKey, cached)
         return cached
     }
 
@@ -473,6 +521,7 @@ async function getOrCreateAgentIdForVoice(apiKey: string, voiceId?: string): Pro
         // Existing agents may predate the platform_settings.overrides we declare
         // in buildVoiceAgentConfig() — reconcile so client overrides are accepted.
         await ensureAgentOverrides(apiKey, agentId, { reconcileMaxDuration: true })
+        await upgradeRetiredModels(apiKey, agentId)
     } else {
         // Create new agent
         console.log('[Voice] No existing agent found, creating new one...')
@@ -484,6 +533,7 @@ async function getOrCreateAgentIdForVoice(apiKey: string, voiceId?: string): Pro
             // cap in effect at creation time; record both so a later Settings
             // change is detected as drift instead of assumed current forever.
             overridesEnsuredAgents.add(agentId)
+            modelsCheckedAgents.add(agentId)
             reconciledMaxDurationByAgent.set(agentId, maxDurationAtCreation)
         }
     }

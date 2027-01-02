@@ -197,8 +197,6 @@ export interface VoiceAgentConfig {
         }
         tts: {
             voice_id: string
-            model_id: string
-            speed: number
         }
     }
     platform_settings?: {
@@ -224,6 +222,8 @@ export interface VoiceAgentConfig {
     }
 }
 
+export const ELEVENLABS_AGENT_LLM = 'gemini-helium'
+
 /**
  * Build the agent configuration for Hapi Voice Assistant.
  * Used by both server-side auto-creation and client-side configuration.
@@ -237,7 +237,7 @@ export function buildVoiceAgentConfig(options: { maxDurationSeconds?: number } =
                 language: 'en',
                 prompt: {
                     prompt: VOICE_SYSTEM_PROMPT + VOICE_ELEVENLABS_SESSION_CONTEXT_BLOCK,
-                    llm: 'gemini-2.5-flash',
+                    llm: ELEVENLABS_AGENT_LLM,
                     temperature: 0.7,
                     max_tokens: 1024,
                     tools: VOICE_TOOLS
@@ -252,10 +252,9 @@ export function buildVoiceAgentConfig(options: { maxDurationSeconds?: number } =
             ...(options.maxDurationSeconds !== undefined
                 ? { conversation: { max_duration_seconds: options.maxDurationSeconds } }
                 : {}),
+            // No model_id: ElevenLabs then applies its current default TTS model.
             tts: {
-                voice_id: 'cgSgspJ2msm6clMCkdW9', // Jessica
-                model_id: 'eleven_flash_v2',
-                speed: 1.1
+                voice_id: 'cgSgspJ2msm6clMCkdW9' // Jessica
             }
         },
         // Enable runtime overrides for language selection
@@ -291,8 +290,8 @@ export type TranscriptionProvider = 'openai' | 'elevenlabs' | 'deepgram' | 'groq
 
 export const OPENAI_TRANSCRIPTION_MODEL = 'gpt-transcribe'
 export const OPENAI_REALTIME_TRANSCRIPTION_MODEL = 'gpt-live-transcribe'
-export const ELEVENLABS_TRANSCRIPTION_MODEL = 'scribe_v2'
-export const ELEVENLABS_REALTIME_TRANSCRIPTION_MODEL = 'scribe_v2_realtime'
+export const ELEVENLABS_TRANSCRIPTION_MODEL = 'scribe_v3'
+export const ELEVENLABS_REALTIME_TRANSCRIPTION_MODEL = 'scribe_v3_live'
 export const DEEPGRAM_TRANSCRIPTION_MODEL = 'nova-3'
 export const GROQ_TRANSCRIPTION_MODEL = 'whisper-large-v3'
 
@@ -324,7 +323,9 @@ export function listConfiguredTranscriptionProviders(env: VoiceBackendEnv): Tran
     return providers.map((provider) => TRANSCRIPTION_PROVIDERS[provider])
 }
 
-export const QWEN_REALTIME_MODEL = 'qwen3.5-omni-flash-realtime'
+export const QWEN_REALTIME_MODEL = 'qwen3.8-omni-flash-realtime'
+/** Newest model on the shared DashScope endpoint; 3.8 is only served from workspace endpoints. */
+export const QWEN_SHARED_ENDPOINT_REALTIME_MODEL = 'qwen3.5-omni-flash-realtime'
 export const QWEN_REALTIME_VOICE = 'Tina'
 
 export const DEFAULT_VOICE_BACKEND: VoiceBackendType = 'elevenlabs'
@@ -387,7 +388,7 @@ export function resolveEffectiveVoiceBackend(
     return configured[0] ?? null
 }
 
-export const GEMINI_LIVE_MODEL = 'gemini-2.5-flash-native-audio-latest'
+export const GEMINI_LIVE_MODEL = 'gemini-live-1'
 export const GEMINI_LIVE_VOICE = 'Aoede'
 
 export interface VoiceToolDefinition {
@@ -428,7 +429,7 @@ function cloneVoiceToolDefinition(tool: VoiceToolSource): VoiceToolDefinition {
 
 export const VOICE_TOOL_DEFINITIONS: VoiceToolDefinition[] = VOICE_TOOLS.map(cloneVoiceToolDefinition)
 
-export type GeminiLiveFunctionDeclaration = VoiceToolDefinition
+export type GeminiLiveFunctionDeclaration = VoiceToolDefinition & { behavior: 'BLOCKING' }
 
 export interface GeminiLiveConfig {
     model: string
@@ -440,7 +441,9 @@ export interface GeminiLiveConfig {
 }
 
 export function buildGeminiLiveFunctionDeclarations(): GeminiLiveFunctionDeclaration[] {
-    return VOICE_TOOLS.map(cloneVoiceToolDefinition)
+    // Live 1 runs tools in the background by default. BLOCKING makes it wait for the
+    // result, so it cannot claim a message was sent before the tool has answered.
+    return VOICE_TOOLS.map((tool) => ({ ...cloneVoiceToolDefinition(tool), behavior: 'BLOCKING' }))
 }
 
 export function buildGeminiLiveConfig(
@@ -467,23 +470,22 @@ export function buildGeminiLiveConfig(
 export function buildQwenSessionUpdateMessage(
     language?: string,
     voiceName?: string,
-    systemInstruction?: string
+    systemInstruction?: string,
+    model: string = QWEN_REALTIME_MODEL
 ): Record<string, unknown> {
     const instructions = systemInstruction?.trim()
         ? systemInstruction
         : `${VOICE_SYSTEM_PROMPT}${buildVoiceLanguageBlock(language)}`
-    // Qwen Realtime uses the flat Realtime shape, not the chat-completions nested {function:{...}} shape.
-    const tools = VOICE_TOOL_DEFINITIONS.map((td) => ({
-        type: 'function' as const,
-        name: td.name,
-        description: td.description,
-        parameters: td.parameters
-    }))
+    // 3.8 documents the nested {function:{...}} shape; the 3.5 session takes the flat Realtime shape.
+    const tools = VOICE_TOOL_DEFINITIONS.map((td) => model === QWEN_SHARED_ENDPOINT_REALTIME_MODEL
+        ? { type: 'function' as const, ...td }
+        : { type: 'function' as const, function: td })
     return {
         type: 'session.update',
         session: {
             modalities: ['text', 'audio'],
-            voice: resolveQwenRealtimeVoice(voiceName),
+            // Ethan exists only in the 3.5 series.
+            voice: resolveQwenRealtimeVoice(model === QWEN_REALTIME_MODEL && voiceName === 'Ethan' ? null : voiceName),
             input_audio_format: 'pcm',
             output_audio_format: 'pcm',
             instructions,
@@ -525,12 +527,23 @@ export function isQwenSafeClientFrame(message: string | ArrayBuffer | Uint8Array
     }
 }
 
+/** Voice Language settings whose region matters to Gemini Live; for the rest it takes the bare language. */
+const GEMINI_SPEECH_LOCALES: Record<string, string> = {
+    'en-US': 'en-US',
+    'en-GB': 'en-GB',
+    'en-AU': 'en-AU',
+    'pt-BR': 'pt-BR',
+    'pt-PT': 'pt-PT',
+    'zh-CN': 'zh-Hans',
+    'zh-TW': 'zh-Hant',
+    'tl-PH': 'fil'
+}
+
 /** Wire-format setup frame for Gemini Live BidiGenerateContent (hub proxy + web client). */
 export function buildGeminiLiveSetupMessage(
     language?: string,
     voiceName?: string,
-    systemInstruction?: string,
-    options?: { affectiveDialog?: boolean }
+    systemInstruction?: string
 ): { setup: Record<string, unknown> } {
     const liveConfig = buildGeminiLiveConfig(language, voiceName, systemInstruction)
     const resolvedVoice = resolveGeminiLiveVoice(voiceName)
@@ -539,8 +552,9 @@ export function buildGeminiLiveSetupMessage(
             model: `models/${liveConfig.model}`,
             generationConfig: {
                 responseModalities: ['AUDIO'],
-                ...(options?.affectiveDialog ? { enableAffectiveDialog: true } : {}),
                 speechConfig: {
+                    // Without a locale, prebuilt voices speak every language with en-US conditioning.
+                    ...(language ? { languageCode: GEMINI_SPEECH_LOCALES[language] ?? language.split('-')[0] } : {}),
                     voiceConfig: {
                         prebuiltVoiceConfig: { voiceName: resolvedVoice }
                     }
@@ -553,7 +567,8 @@ export function buildGeminiLiveSetupMessage(
                 functionDeclarations: t.functionDeclarations.map((fd) => ({
                     name: fd.name,
                     description: fd.description,
-                    parameters: fd.parameters
+                    parameters: fd.parameters,
+                    behavior: fd.behavior
                 }))
             }))
         }

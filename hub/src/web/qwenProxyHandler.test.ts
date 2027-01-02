@@ -1,6 +1,6 @@
 import { describe, expect, test, beforeEach, afterEach } from 'bun:test'
 import type { ServerWebSocket } from 'bun'
-import { createQwenProxyWebSocketHandler, type WebSocketLike } from './qwenProxyHandler'
+import { createQwenProxyWebSocketHandler, resolveQwenRealtimeModel, type WebSocketLike } from './qwenProxyHandler'
 
 const WS_OPEN = 1
 
@@ -83,6 +83,13 @@ describe('createQwenProxyWebSocketHandler ack-gate', () => {
         handler.open(client)
 
         expect(lastUpstream?.url).toBe('wss://dashscope-intl.aliyuncs.com/api-ws/v1/realtime?model=qwen3.5-omni-flash-realtime')
+    })
+
+    test('uses Qwen 3.8 only on a workspace endpoint', () => {
+        delete process.env.QWEN_REALTIME_WS_URL
+        expect(resolveQwenRealtimeModel()).toBe('qwen3.5-omni-flash-realtime')
+        process.env.QWEN_REALTIME_WS_URL = 'wss://ws-1.ap-southeast-1.maas.aliyuncs.com/api-ws/v1/realtime'
+        expect(resolveQwenRealtimeModel()).toBe('qwen3.8-omni-flash-realtime')
     })
 
     test('allows overriding the DashScope realtime endpoint with QWEN_REALTIME_WS_URL', () => {

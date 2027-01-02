@@ -8,10 +8,10 @@ import { existsSync, statSync, readdirSync, readFileSync } from 'node:fs'
 import { serveStatic } from 'hono/bun'
 import { getConfiguration } from '../configuration'
 import { APP_VERSION, FOLLOW_SESSION_REDIRECTS_HEADER, PROTOCOL_VERSION } from '@hapi/protocol'
-import { buildGeminiLiveSetupMessage, QWEN_REALTIME_MODEL } from '@hapi/protocol/voice'
+import { buildGeminiLiveSetupMessage } from '@hapi/protocol/voice'
 import { getProviderEnvironment } from '../config/providerCredentials'
 import { readTitleProviderConfig } from '../sync/titleSuggestion'
-import { createQwenProxyWebSocketHandler } from './qwenProxyHandler'
+import { createQwenProxyWebSocketHandler, resolveQwenRealtimeModel } from './qwenProxyHandler'
 import { decodeVoiceSystemPromptParam } from '../voiceSystemPromptParam'
 import type { SyncEngine } from '../sync/syncEngine'
 import { createAuthMiddleware, type WebAppEnv } from './middleware/auth'
@@ -112,7 +112,6 @@ function createGeminiProxyWebSocketHandler() {
                 language?: string
                 voiceName?: string
                 systemInstruction?: string
-                affectiveDialog?: boolean
             }
             const upstreamUrl = `${process.env.GEMINI_LIVE_WS_URL || GEMINI_WS_BASE}?key=${encodeURIComponent(data.apiKey)}`
             const pending: Array<string | ArrayBuffer | Uint8Array> = []
@@ -128,8 +127,7 @@ function createGeminiProxyWebSocketHandler() {
                 upstream.send(JSON.stringify(buildGeminiLiveSetupMessage(
                     data.language,
                     data.voiceName,
-                    data.systemInstruction,
-                    { affectiveDialog: data.affectiveDialog }
+                    data.systemInstruction
                 )))
             }
             upstream.onmessage = (event) => {
@@ -792,9 +790,8 @@ export async function startWebServer(options: {
                 const language = url.searchParams.get('language') ?? undefined
                 const voiceParam = url.searchParams.get('voice')?.trim() || undefined
                 const systemInstruction = decodeVoiceSystemPromptParam(url.searchParams.get('systemPrompt'))
-                const affectiveDialog = url.searchParams.get('affectiveDialog') === '1'
                 const upgraded = (server as unknown as { upgrade: (req: Request, opts: unknown) => boolean }).upgrade(req, {
-                    data: { _geminiProxy: true, apiKey, language, voiceName: voiceParam, systemInstruction, affectiveDialog }
+                    data: { _geminiProxy: true, apiKey, language, voiceName: voiceParam, systemInstruction }
                 })
                 if (!upgraded) {
                     return new Response('WebSocket upgrade failed', { status: 500 })
@@ -805,7 +802,7 @@ export async function startWebServer(options: {
             if (url.pathname === '/api/voice/qwen-ws') {
                 const env = getProviderEnvironment()
                 const apiKey = env.DASHSCOPE_API_KEY || env.QWEN_API_KEY
-                const model = QWEN_REALTIME_MODEL
+                const model = resolveQwenRealtimeModel()
                 const language = url.searchParams.get('language') ?? undefined
                 const voiceParam = url.searchParams.get('voice')?.trim() || undefined
                 const systemInstruction = decodeVoiceSystemPromptParam(url.searchParams.get('systemPrompt'))

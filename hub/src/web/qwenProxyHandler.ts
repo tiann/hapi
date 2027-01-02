@@ -6,7 +6,12 @@
 // a deterministic fake for the upstream connection.
 
 import type { ServerWebSocket } from 'bun'
-import { buildQwenSessionUpdateMessage, isQwenSafeClientFrame } from '@hapi/protocol/voice'
+import {
+    QWEN_REALTIME_MODEL,
+    QWEN_SHARED_ENDPOINT_REALTIME_MODEL,
+    buildQwenSessionUpdateMessage,
+    isQwenSafeClientFrame
+} from '@hapi/protocol/voice'
 
 type WebSocketCtor = new (url: string, opts?: unknown) => WebSocketLike
 
@@ -27,6 +32,12 @@ export interface QwenProxyHandler {
 
 const QWEN_WS_BASE = 'wss://dashscope-intl.aliyuncs.com/api-ws/v1/realtime'
 const WS_OPEN = 1
+
+/** Alibaba serves 3.8 only from workspace endpoints (<workspace>.<region>.maas.aliyuncs.com). */
+export function resolveQwenRealtimeModel(): string {
+    const { hostname } = new URL(process.env.QWEN_REALTIME_WS_URL || QWEN_WS_BASE)
+    return hostname.endsWith('.maas.aliyuncs.com') ? QWEN_REALTIME_MODEL : QWEN_SHARED_ENDPOINT_REALTIME_MODEL
+}
 
 function toClientCloseCode(code: number): number {
     return code >= 1000 && code <= 4999 && code !== 1005 && code !== 1006 && code !== 1015
@@ -62,7 +73,7 @@ export function createQwenProxyWebSocketHandler(
             })
 
             upstreamMap.set(clientWs, upstream)
-            pendingSetupMap.set(clientWs, JSON.stringify(buildQwenSessionUpdateMessage(data.language, data.voiceName, data.systemInstruction)))
+            pendingSetupMap.set(clientWs, JSON.stringify(buildQwenSessionUpdateMessage(data.language, data.voiceName, data.systemInstruction, data.model)))
             setupAckedMap.set(clientWs, false)
             pendingClientBytes.set(clientWs, 0)
 

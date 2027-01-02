@@ -12,7 +12,6 @@ import {
     encodeVoiceSystemPromptForProxy,
     truncatePromptForProxy
 } from '@/lib/voicePersonalitySession'
-import { loadVoicePersonalityFromStorage } from '@/hooks/useVoicePersonality'
 import { deliverVoiceSessionContextAfterConnect, isVoiceProactiveSummaryEnabled } from '@/lib/voiceContextStream'
 import { readStoredVoiceSelection } from '@/lib/voicePickerPreferences'
 import type { VoiceSession, VoiceSessionConfig, StatusCallback } from './types'
@@ -128,7 +127,9 @@ class GeminiLiveVoiceSessionImpl implements VoiceSession {
         const wsBase = state.wsBaseUrl || DEFAULT_GEMINI_LIVE_WS_BASE
         const isProxy = !!state.wsBaseUrl
         const authToken = this.api.getAuthToken() || ''
-        const languageParam = config.language ? `&language=${encodeURIComponent(config.language)}` : ''
+        // The full setting, not config.language: that is ElevenLabs' code, which drops accents and Traditional Chinese.
+        const speechLocale = localStorage.getItem('hapi-voice-lang') ?? undefined
+        const languageParam = speechLocale ? `&language=${encodeURIComponent(speechLocale)}` : ''
         const resolvedVoice = resolveGeminiLiveVoice(config.voiceName ?? readStoredVoiceSelection('gemini-live'))
         const voiceParam = `&voice=${encodeURIComponent(resolvedVoice)}`
         const systemInstruction = buildResolvedVoiceSystemPrompt({
@@ -137,10 +138,8 @@ class GeminiLiveVoiceSessionImpl implements VoiceSession {
         })
         const encodedPrompt = encodeVoiceSystemPromptForProxy(truncatePromptForProxy(systemInstruction))
         const promptParam = `&systemPrompt=${encodeURIComponent(encodedPrompt)}`
-        const prefs = loadVoicePersonalityFromStorage()
-        const affectiveParam = prefs.gemini?.affective_dialog ? '&affectiveDialog=1' : ''
         const wsUrl = isProxy
-            ? `${wsBase}${wsBase.includes('?') ? '&' : '?'}token=${encodeURIComponent(authToken)}${languageParam}${voiceParam}${promptParam}${affectiveParam}`
+            ? `${wsBase}${wsBase.includes('?') ? '&' : '?'}token=${encodeURIComponent(authToken)}${languageParam}${voiceParam}${promptParam}`
             : `${wsBase}?key=${encodeURIComponent(state.apiKey)}`
         console.log('[GeminiLive] Connecting WebSocket to:', wsBase, isProxy ? '(proxied)' : '(direct)')
         const ws = new WebSocket(wsUrl)
@@ -155,7 +154,7 @@ class GeminiLiveVoiceSessionImpl implements VoiceSession {
                 // Proxied sessions: hub sends HAPI-owned setup server-side (see gemini-ws proxy).
                 if (!isProxy) {
                     ws.send(JSON.stringify(buildGeminiLiveSetupMessage(
-                        config.language,
+                        speechLocale,
                         resolvedVoice,
                         systemInstruction
                     )))
@@ -339,10 +338,10 @@ function sendAudioChunk(base64Pcm: string): void {
     if (state.modelSpeaking) return
     state.ws.send(JSON.stringify({
         realtimeInput: {
-            mediaChunks: [{
+            audio: {
                 mimeType: 'audio/pcm;rate=16000',
                 data: base64Pcm
-            }]
+            }
         }
     }))
 }
