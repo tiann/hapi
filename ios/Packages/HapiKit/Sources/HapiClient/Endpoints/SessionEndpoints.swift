@@ -115,6 +115,27 @@ extension APIClient {
         )
     }
 
+    /// Archives the session only while it is a member of `groupLeaderId`, or
+    /// with `nil` only while it is in no group; otherwise 409 `group_changed`.
+    public func archiveSession(id: String, groupLeaderId: String?) async throws {
+        struct Body: Encodable {
+            let groupLeaderId: String?
+
+            enum CodingKeys: String, CodingKey { case groupLeaderId }
+
+            func encode(to encoder: Encoder) throws {
+                var container = encoder.container(keyedBy: CodingKeys.self)
+                // `nil` is sent as an explicit null; leaving the key out means no condition.
+                try container.encode(groupLeaderId, forKey: .groupLeaderId)
+            }
+        }
+        try await requestVoid(
+            .post,
+            "/api/sessions/\(encodePathComponent(id))/archive",
+            body: Body(groupLeaderId: groupLeaderId)
+        )
+    }
+
     /// `DELETE /api/sessions/:id` (409 while active — archive first).
     public func deleteSession(id: String) async throws {
         try await requestVoid(.delete, "/api/sessions/\(encodePathComponent(id))")

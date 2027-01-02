@@ -592,7 +592,7 @@
                 "event": "update-state"
               },
               {
-                "contains": "\"claudeSessionId\":",
+                "count": 3,
                 "event": "update-metadata",
                 "result": "success"
               },
@@ -806,6 +806,7 @@
                 "compact"
               ],
               "startedBy": "runner",
+              "startedCliMtimeMs": "<build>",
               "startedFromRunner": true,
               "startingMode": "remote",
               "tools": [
@@ -857,6 +858,7 @@
                 "compact"
               ],
               "startedBy": "runner",
+              "startedCliMtimeMs": "<build>",
               "startedFromRunner": true,
               "startingMode": "remote",
               "tools": [

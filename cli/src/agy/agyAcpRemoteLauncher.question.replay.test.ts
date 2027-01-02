@@ -37,6 +37,7 @@ class ReplayTransport {
     onNotification(handler: (method: string, params: unknown) => void): void {
         this.notify = handler;
     }
+    onExit(): void {}
     onStderrError(): void {}
     registerRequestHandler(method: string, handler: (params: unknown, id: string | number | null) => Promise<unknown>): void {
         this.requestHandlers.set(method, handler);

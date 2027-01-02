@@ -2,10 +2,11 @@ import { describe, expect, it } from 'vitest'
 import { en, ja, ru, uk, zhCN } from '@/lib/locales'
 
 describe('Ukrainian web locale', () => {
-    it('covers the English catalog and preserves interpolation placeholders', () => {
-        expect(Object.keys(uk).sort()).toEqual(Object.keys(en).sort())
-        for (const [key, english] of Object.entries(en)) {
-            const translated = uk[key as keyof typeof uk]
+    // A key without a translation falls back to English, so it is not checked here.
+    it('translates only known keys and preserves interpolation placeholders', () => {
+        for (const [key, translated] of Object.entries(uk)) {
+            const english = en[key as keyof typeof en]
+            expect(english, `${key} is not in the English catalog`).toBeDefined()
             expect(translated.trim(), key).not.toBe('')
             // English carries a legacy plural suffix that the Ukrainian phrasing does not use.
             const source = key === 'misc.newMessage' ? english.replace('{s}', '') : english

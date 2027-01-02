@@ -1,6 +1,9 @@
 import { describe, expect, it } from 'bun:test'
 import { randomUUID } from 'node:crypto'
+import { Hono } from 'hono'
 import { Store } from '../store'
+import type { WebAppEnv } from '../web/middleware/auth'
+import { createSessionsRoutes } from '../web/routes/sessions'
 import { SyncEngine } from './syncEngine'
 import { ArchiveCleanupError } from './archiveCleanupError'
 import { RpcRegistry } from '../socket/rpcRegistry'
@@ -86,7 +89,7 @@ describe('archived Codex fork coordination', () => {
         } finally { f.engine.stop() }
     })
 
-    it('retains an unconfirmed resume across Hub restart and reconciles only a proven stopped process', async () => {
+    it('never stops an unconfirmed Codex process on retry, even across Hub restart', async () => {
         const f = fixture()
         let restarted: SyncEngine | undefined
         try {
@@ -96,12 +99,15 @@ describe('archived Codex fork coordination', () => {
             restarted = new SyncEngine(f.store, {} as never, new RpcRegistry(), { broadcast() {} } as never)
             expect((await restarted.forkConversation(f.source.id, 'ns')).type).toBe('error')
             const rpc = (restarted as unknown as { rpcGateway: RpcGateway }).rpcGateway
-            rpc.stopRunnerSession = async () => 'unknown'
-            expect((await restarted.resumeSession(f.source.id, 'ns')).type).toBe('error')
+            let stops = 0
+            rpc.stopRunnerSession = async () => { stops++; throw new Error('ack lost') }
+            expect(await restarted.resumeSession(f.source.id, 'ns')).toMatchObject({ type: 'error', rollbackSafe: false })
+            restarted.handleSessionAlive({ sid: f.source.id, time: Date.now(), mode: 'remote' })
+            expect((await restarted.reopenSession(f.source.id, 'ns')).type).toBe('error')
+            expect(stops).toBe(0)
             expect(restarted.getSession(f.source.id)?.metadata?.codexResumePending).toBeDefined()
-            rpc.stopRunnerSession = async () => 'already_gone'
-            rpc.spawnSession = async () => ({ type: 'error', message: 'confirmed refusal', childStarted: false })
-            await restarted.resumeSession(f.source.id, 'ns')
+            restarted.handleSessionReady({ sid: f.source.id, time: Date.now() })
+            expect((await restarted.reopenSession(f.source.id, 'ns')).type).toBe('success')
             expect(restarted.getSession(f.source.id)?.metadata?.codexResumePending).toBeUndefined()
         } finally { restarted?.stop(); f.engine.stop() }
     })
@@ -115,6 +121,44 @@ describe('archived Codex fork coordination', () => {
             expect(f.engine.getSession(f.source.id)?.metadata?.codexResumePending).toBeUndefined()
             f.rpc.spawnSession = spawn
             expect((await f.engine.forkConversation(f.source.id, 'ns')).type).toBe('success')
+        } finally { f.engine.stop() }
+    })
+
+    it('lets the archive endpoint recover a session whose reopen never came online', async () => {
+        const f = fixture()
+        try {
+            const startAgain = f.rpc.spawnSession
+            f.rpc.spawnSession = async () => ({ type: 'error', message: 'ack lost' })
+            expect((await f.engine.reopenSession(f.source.id, 'ns')).type).toBe('error')
+            f.rpc.killSession = async () => ({})
+            f.rpc.stopRunnerSession = async () => 'already_gone'
+            const app = new Hono<WebAppEnv>()
+            app.use('*', async (c, next) => { c.set('namespace', 'ns'); await next() })
+            app.route('/api', createSessionsRoutes(() => f.engine))
+            const response = await app.request(`/api/sessions/${f.source.id}/archive`, { method: 'POST' })
+            expect(response.status).toBe(200)
+            expect(f.engine.getSession(f.source.id)?.metadata?.codexResumePending).toBeUndefined()
+            f.rpc.spawnSession = startAgain
+            expect((await f.engine.reopenSession(f.source.id, 'ns')).type).toBe('success')
+        } finally { f.engine.stop() }
+    })
+
+    it('finishes an interrupted archive of a terminal session with an unconfirmed start', async () => {
+        const f = fixture()
+        try {
+            const row = f.store.sessions.getSession(f.source.id)!
+            f.store.sessions.updateSessionMetadata(f.source.id, { ...row.metadata as object, startedBy: 'terminal',
+                codexResumePending: { machineId: f.machineId, nativeSessionId: 'native-source' } }, row.metadataVersion, 'ns')
+            ;(f.engine as unknown as { sessionCache: { refreshSession(id: string): void } }).sessionCache.refreshSession(f.source.id)
+            expect(f.engine.getSession(f.source.id)?.metadata?.lifecycleState).toBe('archived')
+            f.rpc.killSession = async () => ({})
+            f.rpc.stopRunnerSession = async () => 'already_gone'
+            const app = new Hono<WebAppEnv>()
+            app.use('*', async (c, next) => { c.set('namespace', 'ns'); await next() })
+            app.route('/api', createSessionsRoutes(() => f.engine))
+            const response = await app.request(`/api/sessions/${f.source.id}/archive`, { method: 'POST' })
+            expect(response.status).toBe(200)
+            expect(f.engine.getSession(f.source.id)?.metadata?.codexResumePending).toBeUndefined()
         } finally { f.engine.stop() }
     })
 
