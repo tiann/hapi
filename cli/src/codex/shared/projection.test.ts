@@ -255,7 +255,7 @@ describe('shared history projection', () => {
         expect(send).toHaveBeenCalledOnce();
         const question = asyncQuestionsForItem('thread', item)[0];
         const body = parentThreadId ? send.mock.calls[0][0].message : send.mock.calls[0][0];
-        expect(body).toMatchObject({ type: 'tool-call', name: 'request_user_input', callId: question.id, input: question.input });
+        expect(body).toMatchObject({ type: 'tool-call', name: 'request_user_input', callId: question.callId, input: question.input });
         expect(observe).toHaveBeenCalledWith('thread', item);
         const live = send.mock.calls.slice();
         projection.reset(); send.mockClear();

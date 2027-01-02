@@ -244,7 +244,7 @@ export class SharedCodexProjection {
         if (asyncQuestions.length) {
             if (method === 'item/completed') {
                 for (const question of asyncQuestions) {
-                    send({ type: 'tool-call', name: 'request_user_input', callId: question.id, input: question.input }, question.id);
+                    send({ type: 'tool-call', name: 'request_user_input', callId: question.callId, input: question.input }, question.callId);
                 }
                 this.observeItem?.(this.threadId, item);
             }
