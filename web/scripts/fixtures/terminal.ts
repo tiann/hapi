@@ -20,6 +20,7 @@ const cases: [Record<string, unknown>, string?, string?][] = [
     [{ command: "python <<'END'\nimport math\nprint(math.pi)\nEND" }],
     [{ command: "echo 'unfinished\nls" }],
     [{ command: 'if test -e flag; then git push; fi; pwd; ls; cat notes; npm run build; git diff' }],
+    [{ command: 'for x in 1234567890123456789🍐 orange yellow green blue indigo violet; do make "$x"; done' }],
     [{ command: 'for x in red orange yellow green blue indigo violet; do echo "$x"; done; git status' }],
     [{ command: 'ls; pwd; echo ready; git diff --stat; make test; timeout -k 9 5 git push; rm /tmp/leaf; git log' }],
     [{ command: 'set -e; ' + 'git diff --stat; '.repeat(10) + 'git reset --soft HEAD~1; bun test' }],

@@ -29,7 +29,7 @@ internal fun unwrapShell(raw: String): String {
     }
 }
 
-private val wrapper = Regex("""(?:\w+=\S*|timeout(?: -[ks] \S+| -\S+)*+ \S+|env|time|nohup)\s+(?=\S)""")
+private val wrapper = Regex("""(?:\w+=\S*|timeout(?: -[ks] \S+| -(?![ks] )\S+)*+ [^-\s]\S*|env|time|nohup)\s+(?=\S)""")
 private val redirect = Regex("""\d?>\S+""")
 private val tmp = Regex("""^["']?(?:/tmp/|/var/tmp/|\$\{?\w*(?:TMP|tmp))""")
 private val cleanup = Regex("""^kill(?: -\w+)*+ ["']?[$%]""")
@@ -63,6 +63,7 @@ private val closes = mapOf("for" to "done", "while" to "done", "until" to "done"
 private val token = Regex("""\\[\s\S]|'[^']*'|`(?:\\[\s\S]|[^`\\])*+`|\$?\(\((?:[^()]|\([^()]*\))*+\)\)|\$\(|<<<|<<-?[ \t]*\\?(['"]?)([\w.-]+)\1|;;|&&|\|\||\|&|[^\s;&|()<>"'`\\$]+|[^\S\n]+|[\s\S]""")
 private val quoted = Regex("""\\[\s\S]|\$\(\((?:[^()]|\([^()]*\))*+\)\)|\$\(|[^"\\$]+|[\s\S]""")
 private val definition = Regex("""^[\w-]+\s*\(\)""")
+private val loopHeader = Regex("""^(?:for|select)\s""")
 private val block = Regex("""^(?:for|while|until|select|if|case|\{|\()""")
 private val boilerplate = Regex("""^(?:import|from|#|//|const .*require|set -)""")
 private data class Step(val index: Int, val op: String, val text: String, val hint: String, val rank: Int)
@@ -92,7 +93,8 @@ private fun scan(source: String, emit: (Step) -> Unit): Boolean {
     var best = 3
 
     fun finishInner() {
-        if (inner.isNotBlank()) best = minOf(best, rank(inner.toString().trim().trimStart('(')))
+        val command = inner.toString().trim().trimStart('(')
+        if (command.isNotEmpty() && !loopHeader.containsMatchIn(command)) best = minOf(best, rank(command))
         inner.clear()
     }
     fun flush(next: String) {
@@ -190,7 +192,12 @@ private fun scan(source: String, emit: (Step) -> Unit): Boolean {
                         continued = start
                         if (start) { finishInner(); include = false }
                     }
-                    start && word == stack.lastOrNull() -> { stack.removeLast(); start = false }
+                    start && word == stack.lastOrNull() -> {
+                        stack.removeLast()
+                        start = false
+                        finishInner()
+                        include = false
+                    }
                     start && word in listOf("do", "then", "else", "elif", "!", "time") -> {
                         continued = true
                         finishInner()
@@ -269,7 +276,9 @@ internal fun terminalLine(command: String, limit: Int): TerminalLine {
     val suffix = if (hidden > 0) " +$hidden" else ""
     val labels = visible.associateWith { i ->
         if (fits) label(i) else loop.replace(label(i)) { m ->
-            m.groupValues[1] + m.groupValues[2].take(20).dropLastWhile { it.isHighSurrogate() }.trimEnd() + "…" + m.groupValues[3]
+            val list = m.groupValues[2]
+            val end = list.offsetByCodePoints(0, minOf(20, list.codePointCount(0, list.length)))
+            m.groupValues[1] + list.take(end).trimEnd() + "…" + m.groupValues[3]
         }
     }.toMutableMap()
     var left = limit - 4 * (visible.size - 1) - suffix.length
