@@ -262,6 +262,37 @@ describe('ApiMachineClient hub entry failover', () => {
         }
     })
 
+    it('warns once when a cleartext ws fallback entry is dialled', () => {
+        process.env.HAPI_API_FALLBACK_URLS = 'ws://fallback-ws-warn.invalid:3006'
+        const created = trackSockets()
+        const client = new ApiMachineClient('cli-token', makeMachine('failover-cleartext'))
+        const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+
+        try {
+            client.connect()
+            for (let i = 0; i < 5; i++) {
+                fireConnectError(created[0])
+            }
+            expect(created[1].url).toBe('ws://fallback-ws-warn.invalid:3006/cli')
+
+            const warnings = warn.mock.calls
+                .map(call => String(call[0]))
+                .filter(line => line.includes('fallback-ws-warn.invalid:3006'))
+            expect(warnings).toHaveLength(1)
+            expect(warnings[0]).toContain('wss')
+
+            // Reconnects on the same fallback entry stay quiet.
+            for (let i = 0; i < 5; i++) {
+                fireConnectError(created[1])
+            }
+            expect(warn.mock.calls
+                .map(call => String(call[0]))
+                .filter(line => line.includes('fallback-ws-warn.invalid:3006'))).toHaveLength(1)
+        } finally {
+            client.shutdown()
+        }
+    })
+
     it('rotates around the ring and eventually wraps back to the primary entry', () => {
         process.env.HAPI_API_FALLBACK_URLS = 'https://fallback-a.example,https://fallback-b.example'
         const created = trackSockets()

@@ -1,6 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const {
+    initializeApiUrlMock,
+    hasConfiguredCliTokenMock,
+    warnIfTokenSentCleartextMock,
     checkIfRunnerRunningAndCleanupStaleStateMock,
     listRunnerSessionsMock,
     stopRunnerMock,
@@ -13,6 +16,9 @@ const {
     existsSyncMock,
     statSyncMock
 } = vi.hoisted(() => ({
+    initializeApiUrlMock: vi.fn(async () => 'env'),
+    hasConfiguredCliTokenMock: vi.fn(async () => false),
+    warnIfTokenSentCleartextMock: vi.fn(() => true),
     checkIfRunnerRunningAndCleanupStaleStateMock: vi.fn(),
     listRunnerSessionsMock: vi.fn(async () => []),
     stopRunnerMock: vi.fn(async () => {}),
@@ -62,7 +68,14 @@ vi.mock('@/ui/tokenInit', () => ({
     initializeToken: initializeTokenMock
 }))
 
+vi.mock('@/ui/apiUrlInit', () => ({
+    initializeApiUrl: initializeApiUrlMock,
+    hasConfiguredCliToken: hasConfiguredCliTokenMock,
+    warnIfTokenSentCleartext: warnIfTokenSentCleartextMock
+}))
+
 import { runnerCommand } from './runner'
+import { configuration } from '@/configuration'
 
 function createContext(commandArgs: string[]) {
     return {
@@ -101,6 +114,54 @@ describe('runnerCommand start', () => {
             expect(consoleLogSpy).toHaveBeenCalledWith('Existing runner detected, stopping it before starting a new one...')
             expect(consoleLogSpy).toHaveBeenCalledWith('Runner started successfully')
         } finally {
+            consoleLogSpy.mockRestore()
+            exitSpy.mockRestore()
+        }
+    })
+
+    it('warns before spawning when a token is configured for a cleartext hub', async () => {
+        const consoleLogSpy = vi.spyOn(console, 'log').mockImplementation(() => {})
+        const exitSpy = vi.spyOn(process, 'exit').mockImplementation(((code?: number) => {
+            throw new Error(`process.exit:${code ?? 'undefined'}`)
+        }) as never)
+        const originalUrl = configuration.apiUrl
+        configuration._setApiUrl('http://runner-start-warn.invalid:3006')
+        hasConfiguredCliTokenMock.mockResolvedValue(true)
+        checkIfRunnerRunningAndCleanupStaleStateMock
+            .mockResolvedValueOnce(false)
+            .mockResolvedValueOnce(true)
+
+        try {
+            await expect(runnerCommand.run(createContext(['start']))).rejects.toThrow('process.exit:0')
+            expect(initializeApiUrlMock).toHaveBeenCalled()
+            expect(warnIfTokenSentCleartextMock).toHaveBeenCalledWith('http://runner-start-warn.invalid:3006')
+            expect(warnIfTokenSentCleartextMock.mock.invocationCallOrder[0])
+                .toBeLessThan(spawnHappyCLIMock.mock.invocationCallOrder[0])
+        } finally {
+            configuration._setApiUrl(originalUrl)
+            hasConfiguredCliTokenMock.mockResolvedValue(false)
+            consoleLogSpy.mockRestore()
+            exitSpy.mockRestore()
+        }
+    })
+
+    it('stays quiet at startup when no token is configured anywhere', async () => {
+        const consoleLogSpy = vi.spyOn(console, 'log').mockImplementation(() => {})
+        const exitSpy = vi.spyOn(process, 'exit').mockImplementation(((code?: number) => {
+            throw new Error(`process.exit:${code ?? 'undefined'}`)
+        }) as never)
+        const originalUrl = configuration.apiUrl
+        configuration._setApiUrl('http://runner-start-quiet.invalid:3006')
+        hasConfiguredCliTokenMock.mockResolvedValue(false)
+        checkIfRunnerRunningAndCleanupStaleStateMock
+            .mockResolvedValueOnce(false)
+            .mockResolvedValueOnce(true)
+
+        try {
+            await expect(runnerCommand.run(createContext(['start']))).rejects.toThrow('process.exit:0')
+            expect(warnIfTokenSentCleartextMock).not.toHaveBeenCalled()
+        } finally {
+            configuration._setApiUrl(originalUrl)
             consoleLogSpy.mockRestore()
             exitSpy.mockRestore()
         }

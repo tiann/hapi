@@ -70,3 +70,50 @@ describe('hub extra headers helpers', () => {
         expect(buildSocketIoExtraHeaderOptions()).toEqual({})
     })
 })
+
+describe('cleartext hub warning', () => {
+    beforeEach(() => {
+        configuration._setExtraHeaders({})
+    })
+
+    it('warns when a token is sent to a remote http hub', () => {
+        const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+        configuration._setApiUrl('http://headers-warn.invalid:3006')
+        try {
+            buildHubRequestHeaders({ Authorization: 'Bearer cli-token' })
+            const lines = warn.mock.calls.map(call => String(call[0])).join('\n')
+            expect(lines).toContain('headers-warn.invalid:3006')
+            expect(lines).toContain('https')
+        } finally {
+            warn.mockRestore()
+            configuration._setApiUrl('http://localhost:3006')
+        }
+    })
+
+    it('stays quiet for a loopback hub and for header-less requests', () => {
+        const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+        const savedProxy = {
+            HTTP_PROXY: process.env.HTTP_PROXY,
+            http_proxy: process.env.http_proxy,
+            HTTPS_PROXY: process.env.HTTPS_PROXY,
+            https_proxy: process.env.https_proxy,
+            ALL_PROXY: process.env.ALL_PROXY,
+            all_proxy: process.env.all_proxy
+        }
+        for (const key of Object.keys(savedProxy)) delete process.env[key]
+        configuration._setApiUrl('http://localhost:3006')
+        try {
+            buildHubRequestHeaders({ Authorization: 'Bearer cli-token' })
+            configuration._setApiUrl('http://headers-quiet.invalid:3006')
+            buildHubRequestHeaders({ 'Content-Type': 'application/json' })
+            expect(warn).not.toHaveBeenCalled()
+        } finally {
+            for (const [key, value] of Object.entries(savedProxy)) {
+                if (value === undefined) delete process.env[key]
+                else process.env[key] = value
+            }
+            warn.mockRestore()
+            configuration._setApiUrl('http://localhost:3006')
+        }
+    })
+})

@@ -38,6 +38,7 @@ import { configuration } from '@/configuration'
 import { isPeerToolsDisabled } from '@/modules/common/peerTools'
 import { getAuthToken } from '@/api/auth'
 import { buildHubRequestHeaders } from '@/api/hubExtraHeaders'
+import { cleartextRedirectGuard, warnIfTokenSentCleartext } from '@/ui/apiUrlInit'
 import { readSettings } from '@/persistence'
 import { terminalText } from '@/modules/sessionJob/formatJobLine'
 import {
@@ -203,13 +204,17 @@ async function exchangeJwt(
     http: AxiosInstance
 ): Promise<string> {
     try {
+        // The CLI token travels in this body, so the header builder never sees it.
+        warnIfTokenSentCleartext(apiUrl)
         const response = await http.post(
             `${apiUrl}/api/auth`,
             { accessToken },
             {
                 headers: buildHubRequestHeaders({ 'Content-Type': 'application/json' }),
                 timeout: 10_000,
-                validateStatus: () => true
+                validateStatus: () => true,
+                // A 307/308 replays this body, token included, at the new URL.
+                beforeRedirect: cleartextRedirectGuard()
             }
         )
         const token = typeof response.data?.token === 'string' ? response.data.token : ''

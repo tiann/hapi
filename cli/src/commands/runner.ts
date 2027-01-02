@@ -10,6 +10,8 @@ import {
     stopRunnerSession
 } from '@/runner/controlClient'
 import { getLatestRunnerLog } from '@/ui/logger'
+import { configuration } from '@/configuration'
+import { hasConfiguredCliToken, initializeApiUrl, warnIfTokenSentCleartext } from '@/ui/apiUrlInit'
 import { spawnHappyCLI } from '@/utils/spawnHappyCLI'
 import { runDoctorCommand } from '@/ui/doctor'
 import { initializeToken } from '@/ui/tokenInit'
@@ -143,6 +145,13 @@ export const runnerCommand: CommandDefinition = {
                 for (const workspaceRoot of workspaceRoots) {
                     childArgs.push('--workspace-root', workspaceRoot)
                 }
+            }
+            // The child's stdio is ignored, so warn here where the operator can
+            // see it. Load the saved hub URL first: HAPI_API_URL may be unset.
+            // With no token anywhere the child stops before it sends anything.
+            await initializeApiUrl()
+            if (await hasConfiguredCliToken()) {
+                warnIfTokenSentCleartext(configuration.apiUrl)
             }
             const child = spawnHappyCLI(childArgs, {
                 detached: true,
