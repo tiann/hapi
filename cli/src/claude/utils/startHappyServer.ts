@@ -130,13 +130,19 @@ export type HapiMcpToolName =
     | 'session_waiting'
     | 'skill_lookup';
 
+// Every MCP tool description is resident in the model's context on every
+// request, for every user, so it is priced per-call rather than per-use. Keep
+// it to what a caller cannot work out from the name and schema: the fact that
+// this searches transcript CONTENT rather than titles (the distinction from
+// search_peers), what comes back, and the one query habit that changes hit
+// quality. The auth guarantee this used to carry lives in code instead —
+// searchContent.ts documents it and SearchContentError raises rather than
+// returning [] — which is where a behavioural guarantee belongs.
 const SEARCH_CONTENT_DESCRIPTION =
-    'Search transcript text across HAPI sessions on the same hub/namespace (what sessions actually said). ' +
-    'Uses this session\'s CLI credentials — never hand-mint a JWT (expired JWT previously returned an empty list, ' +
-    'indistinguishable from no matches). Optional sessionId scopes to one session. ' +
-    'Returns session id, name, timestamp, and snippet so you can inspect_peer / ping_peer next. ' +
-    'Query tip: short/common substrings match badly via trigram FTS (e.g. "Ian" hits Austral**ian**; ' +
-    '"home" hits every /home/ path) — prefer distinctive nouns. Auth/backend failures surface as errors, never [].';
+    'Search transcript text across HAPI sessions on the same hub/namespace — what sessions actually said, ' +
+    'not their titles or paths (that is search_peers). Optional sessionId scopes to one session. ' +
+    'Returns session id, name, timestamp and a snippet, for inspect_peer / ping_peer follow-up. ' +
+    'Prefer distinctive nouns: short or common substrings match poorly under trigram search.';
 
 type StartHappyServerOptions = {
     /**
