@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import type { RawJSONLines } from '@/claude/types';
 import { statSync, watch, type BigIntStats, type FSWatcher } from 'node:fs';
 import { RPC_METHODS, splitAgyModelSelection, isPermissionModeAvailableForSession } from '@hapi/protocol';
+import type { ForkConversationRpcResult } from '@hapi/protocol/apiTypes';
 import type { PermissionMode as ProtocolPermissionMode } from '@hapi/protocol/types';
 import { getBuiltinSlashCommands, mergeSlashCommands } from '@hapi/protocol/slashCommands';
 import { logger } from '@/ui/logger';
@@ -73,6 +74,13 @@ import type { AgyMode, PermissionMode } from './types';
 import { AGY_SIGN_IN_REQUIRED_MESSAGE } from './agySignIn';
 import { chooseAgyTokenStorage, probeAgySignIn } from '@/modules/common/agyModels';
 import { createAgyAcpBackend } from './utils/agyAcpBackend';
+import {
+    agyReplacedConversationExtras,
+    agyStepMessageId,
+    emitAgySessionReady,
+    withAgyConversationHistory,
+    withAgyHistoryPoint
+} from './agyConversationHistory';
 import { buildAgyPromptContent } from './utils/agyPromptContent';
 import { AGY_SAFE_HAPI_MCP_TOOLS, agyHapiMcpToolsFor, getAgySystemPromptAppend } from './utils/systemPrompt';
 import { applyAgySessionTitleFallback } from './agySessionTitle';
@@ -518,6 +526,8 @@ type AgyTurn = {
     aborted: boolean;
     stopReason: string | null;
     sentAt: number | null;
+    /** Conversation the prompt went to and the last transcript step known before it. */
+    sentAfter: { acpSessionId: string; stepIndex: number } | null;
     answeredAt: number | null;
     // Generation timing: tool runs and waits for the user become idle windows
     // the shared clock subtracts from the round.
@@ -678,6 +688,9 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
     private readonly activeBgTasks = new Map<string, string>();
     private lastBgSnapshotIds: string[] = [];
     private acpSessionId: string | null = null;
+    // A replacement conversation diverges the history the moment its id is
+    // adopted, while the hub refuses forks only once that metadata lands.
+    private conversationReplaced = false;
     private lastTranscriptStepIndex = -1;
     // User-input rows from completed turns in this session that had not yet
     // appeared in transcript.jsonl when the turn ended, each tagged with its
@@ -767,6 +780,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
             slowToolParkMs: opts.reactiveSlowToolParkMs ?? REACTIVE_SLOW_TOOL_PARK_MS,
             maxIdleMs: opts.reactiveMaxIdleMs ?? REACTIVE_MAX_IDLE_MS
         };
+        this.conversationReplaced = session.client.getMetadata()?.conversationHistoryDiverged === true;
         this.session.setKillHandler(() => this.handleKill());
         this.session.getAdvertisedAgyModes = () => this.advertisedAgyModes;
     }
@@ -800,6 +814,10 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
         session.client.rpcHandlerManager.registerHandler(
             RPC_METHODS.ListSlashCommands,
             async () => await this.handleListSlashCommands()
+        );
+        session.client.rpcHandlerManager.registerHandler(
+            RPC_METHODS.ForkConversation,
+            async (payload: unknown) => await this.handleFork(payload)
         );
         this.titleSync = createAcpSessionTitleSync(session.client);
         // Registered before the start: a session that waits for the agy sign-in
@@ -1673,8 +1691,18 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
             }
             this.publishAvailableModes(acpSessionId);
             this.syncTranscriptCursor();
-            session.onSessionFound(acpSessionId);
-            session.client.emitSessionReady();
+            const supportsFork = backend.supportsSessionFork();
+            const replaced = resumeSessionId !== null && acpSessionId !== resumeSessionId;
+            if (replaced) this.conversationReplaced = true;
+            session.onSessionFound(
+                acpSessionId,
+                replaced ? agyReplacedConversationExtras(session.client.getMetadata()) : undefined
+            );
+            if (!replaced) {
+                session.client.updateMetadata((metadata) =>
+                    withAgyConversationHistory(metadata, { supportsFork, replaced: false }));
+            }
+            emitAgySessionReady(session.client, replaced, () => this.acpSessionId === acpSessionId);
             if (resumeSessionId === acpSessionId) {
                 const existingTitle = await readAgyConversationTitle(acpSessionId);
                 if (this.shouldExit || signal.aborted) {
@@ -1959,6 +1987,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
             aborted: false,
             stopReason: null,
             sentAt: null,
+            sentAfter: null,
             answeredAt: null,
             generation: new GenerationClock(),
             openCommands: new Set(),
@@ -2143,6 +2172,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
                     timing: {
                         onSent: () => {
                             turn.sentAt = Date.now();
+                            turn.sentAfter = { acpSessionId, stepIndex: turnStartStepIndex };
                             // agy 1.5.11 suppresses `user_message_chunk` for
                             // the client's own `session/prompt`, so waiting for
                             // an echo or first output leaves the message stuck
@@ -2227,6 +2257,10 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
             this.stopSteerTranscriptWatch(turn);
             this.reconcileSteerTranscriptSafely(turn);
             this.recordUnseenTurnUserRowsSafely(turn);
+            // The point comes from the prompt's own confirmed row only: the
+            // first USER_INPUT row after dispatch can be a delayed steer row
+            // of the previous turn.
+            if (turn.sentAfter) this.recordHistoryPoint(localIds[0], turn.promptStepIndex);
             for (const hold of turn.cancelledSteers) {
                 hold();
             }
@@ -2277,6 +2311,66 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
                 session.sendSessionEvent({ type: 'ready' });
             }
         }
+    }
+
+    /** Records where a fork before this prompt has to cut. Messages batched behind the first one share its turn. */
+    private recordHistoryPoint(localId: string | undefined, promptStepIndex: number | null): void {
+        if (!localId || promptStepIndex === null || !this.backend?.supportsSessionFork()) return;
+        // The point is the step before the prompt's own row; at step 0 or
+        // lower there is no earlier turn to keep.
+        if (promptStepIndex <= 1) return;
+        this.session.client.updateMetadata((metadata) => withAgyHistoryPoint(metadata, localId, promptStepIndex - 1));
+    }
+
+    private async handleFork(payload: unknown): Promise<ForkConversationRpcResult> {
+        const requested = (payload as { messageLocalId?: unknown } | null | undefined)?.messageLocalId;
+        const messageLocalId = typeof requested === 'string' ? requested : undefined;
+        if (this.conversationReplaced) throw new Error('Conversation history is diverged; refuse further fork/rewind');
+        if (this.turn || this.reactiveWakeupAbort) throw new Error('Session is busy');
+        const backend = this.backend;
+        const acpSessionId = this.acpSessionId;
+        if (acpSessionId && (!backend || this.backendLost || !backend.isTransportAlive())) {
+            // The next prompt starts agy again, and a fork at that prompt
+            // copies the same turns this fork would have.
+            throw new Error('Antigravity is not running. Send a message to start it again, then fork at that message.');
+        }
+        if (!backend || !acpSessionId) {
+            throw new Error('Antigravity session is not ready');
+        }
+        // A latest-turn fork copies the conversation as it stands when agy forks
+        // it, while the hub copies the newer HAPI transcript once this returns;
+        // a wakeup that starts in between would leave the child with messages
+        // its native copy never saw.
+        const stepIndexAtFork = messageLocalId === undefined
+            ? readLatestAgyTranscriptStepIndex(this.brainDir, acpSessionId)
+            : null;
+        const nativeSessionId = await this.forkConversation(backend, acpSessionId, messageLocalId);
+        // The hub starts the child in its own agy process.
+        await backend.closeSession(nativeSessionId).catch((error: unknown) => {
+            logger.debug('[agy-acp] closing the forked session failed', error);
+        });
+        if (stepIndexAtFork !== null && (this.turn || this.reactiveWakeupAbort
+            || readLatestAgyTranscriptStepIndex(this.brainDir, acpSessionId) > stepIndexAtFork)) {
+            throw new Error('Session is busy');
+        }
+        return { nativeSessionId };
+    }
+
+    /** Copies the conversation, ending before `messageLocalId` when given. */
+    private async forkConversation(backend: AcpSdkBackend, acpSessionId: string, messageLocalId?: string): Promise<string> {
+        const stepBeforePrompt = messageLocalId === undefined
+            ? undefined
+            : this.session.client.getMetadata()?.conversationHistoryIndexes?.[messageLocalId];
+        if (messageLocalId !== undefined && stepBeforePrompt === undefined) {
+            throw new Error(`No native history point for message ${messageLocalId}`);
+        }
+        const meta = this.sessionMetaForBackend(backend);
+        return await backend.forkSession({
+            sessionId: acpSessionId,
+            cwd: this.session.path,
+            mcpServers: this.acpMcpServers,
+            ...(meta ? { meta } : {})
+        }, stepBeforePrompt === undefined ? undefined : agyStepMessageId(stepBeforePrompt));
     }
 
     /**
@@ -3174,7 +3268,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
         if (acpSessionId && turn.promptAfterStepIndex !== null) {
             this.reconcilePriorUnseenBeforeTurn(acpSessionId, turn.promptAfterStepIndex);
         }
-        if (turn.sentAt !== null && !turn.promptRefused && turn.promptStepIndex === null && acpSessionId && turn.promptAfterStepIndex !== null) {
+        if (turn.sentAt !== null && turn.promptStepIndex === null && acpSessionId && turn.promptAfterStepIndex !== null) {
             const read = readFreshAgyTranscriptStepsAfter(
                 this.brainDir,
                 acpSessionId,
