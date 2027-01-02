@@ -21,7 +21,7 @@ Control Flow:
    - Version check: `isRunnerRunningCurrentlyInstalledHappyVersion()` compares CLI binary mtime
    - If version mismatch: calls `stopRunner()` to kill old runner before proceeding
    - If same version running: exits with "Runner already running"
-   - Lock acquisition: `acquireRunnerLock()` creates exclusive lock file to prevent multiple runners
+   - Lock acquisition: `acquireRunnerLock()` creates exclusive lock file to prevent multiple runners. A lock or state file left by a crash is replaced once its PID is dead or belongs to another process; if ownership cannot be verified, startup leaves the recorded process and lock alone. If the lock cannot be checked or changed, startup exits with status 1 so a supervisor retries
    - Direct-connect setup: `authAndSetupMachineIfNeeded()` ensures `CLI_API_TOKEN` is set and `machineId` exists
    - HTTP server: starts Fastify on random port for local CLI control (list, stop, spawn)
    - State persistence: writes PID, version, HTTP port, mtime to runner.state.json
@@ -73,7 +73,7 @@ This stops the runner, not its detached agent sessions. Use `stop-session`
 to stop an individual session, or `doctor clean` for broader process cleanup.
 
 Control Flow:
-1. `stopRunner()` in `controlClient.ts` reads runner.state.json and verifies the PID still belongs to a HAPI runner before contacting or signaling it
+1. `stopRunner()` in `controlClient.ts` reads runner.state.json and verifies the PID still belongs to a HAPI runner before contacting or signaling it. If that cannot be verified, the command leaves the process alone and exits with status 1
 2. Attempts graceful shutdown via HTTP POST to `/stop`
 3. Runner receives request, triggers shutdown with source `hapi-cli`
 4. `cleanupAndShutdown()` executes:

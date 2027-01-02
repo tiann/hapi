@@ -8,7 +8,7 @@
 import chalk from 'chalk'
 import { configuration } from '@/configuration'
 import { readSettings } from '@/persistence'
-import { checkIfRunnerRunningAndCleanupStaleState } from '@/runner/controlClient'
+import { classifyRunnerOwnership } from '@/runner/runnerOwnership'
 import { findRunawayHappyProcesses, findAllHappyProcesses } from '@/runner/doctor'
 import { readRunnerState } from '@/persistence'
 import { existsSync, readdirSync, statSync } from 'node:fs'
@@ -207,10 +207,10 @@ export async function runDoctorCommand(filter?: 'all' | 'runner'): Promise<void>
     // Runner status - shown for both 'all' and 'runner' filters
     console.log(chalk.bold('\n🤖 Runner Status'));
     try {
-        const isRunning = await checkIfRunnerRunningAndCleanupStaleState();
         const state = await readRunnerState();
+        const ownership = state && classifyRunnerOwnership(state);
 
-        if (isRunning && state) {
+        if (state && ownership === 'owner') {
             console.log(chalk.green('✓ Runner is running'));
             console.log(`  PID: ${state.pid}`);
             console.log(`  Started: ${new Date(state.startTime).toLocaleString()}`);
@@ -218,7 +218,9 @@ export async function runDoctorCommand(filter?: 'all' | 'runner'): Promise<void>
             if (state.httpPort) {
                 console.log(`  HTTP Port: ${state.httpPort}`);
             }
-        } else if (state && !isRunning) {
+        } else if (ownership === 'unknown') {
+            console.log(chalk.yellow('⚠️  Runner state exists, but its process could not be verified (it may be running)'));
+        } else if (ownership === 'stale') {
             console.log(chalk.yellow('⚠️  Runner state exists but process not running (stale)'));
         } else {
             console.log(chalk.red('❌ Runner is not running'));

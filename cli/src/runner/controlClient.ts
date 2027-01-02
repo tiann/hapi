@@ -10,9 +10,10 @@ import packageJson from '../../package.json';
 import { existsSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { isBunCompiled, projectPath } from '@/projectPath';
-import { isProcessAlive, getHapiRunnerProcessIdentity, killProcess } from '@/utils/process';
+import { isProcessAlive, killProcess } from '@/utils/process';
 import { configuration } from '@/configuration';
 import { hashRunnerCliApiToken, hashRunnerExtraHeaders, isRunnerStateCompatibleWithIdentity } from './runnerIdentity';
+import { canUseRunnerPort, classifyRunnerOwnership } from './runnerOwnership';
 
 export function getInstalledCliMtimeMs(): number | undefined {
   if (isBunCompiled()) {
@@ -48,8 +49,9 @@ async function runnerPost(path: string, body?: any): Promise<{ error?: string } 
     };
   }
 
-  if (!isProcessAlive(state.pid)) {
-    const errorMessage = 'Runner is not running, file is stale';
+  // The saved port may now belong to another HAPI_HOME's runner.
+  if (!canUseRunnerPort(state)) {
+    const errorMessage = 'Runner is not running or could not be verified';
     logger.debug(`[CONTROL CLIENT] ${errorMessage}`);
     return {
       error: errorMessage
@@ -142,29 +144,18 @@ export async function stopRunnerHttp(): Promise<void> {
  * We can destructure the response on the caller for richer output.
  * For instance when running `hapi runner status` we can show more information.
  */
-export async function checkIfRunnerRunningAndCleanupStaleState(): Promise<boolean> {
+export async function checkIfRunnerRunning(): Promise<boolean> {
   const state = await readRunnerState();
   if (!state) {
     return false;
   }
 
-  // Verify PID is alive AND belongs to hapi (not a reused PID from another process)
-  const identity = getHapiRunnerProcessIdentity(state.pid);
-  if (identity === 'runner') {
-    return true;
-  }
-
-  if (identity === 'unknown') {
-    // The pid is alive but unidentifiable. Reporting it as the runner would let
-    // callers signal a process that may not be ours, and clearing the state would
-    // drop the lock that keeps a second runner from starting. Do neither.
-    logger.debug('[RUNNER RUN] Runner PID could not be identified, leaving state untouched');
-    return false;
-  }
-
-  logger.debug('[RUNNER RUN] Runner PID not running or not a hapi process, cleaning up state');
-  await cleanupRunnerState();
-  return false;
+  // The PID may have been reused by an unrelated process or by the runner of
+  // another HAPI_HOME. Leave a stale file in place: the next lock owner
+  // overwrites it, and deleting it here could remove that owner's new state.
+  const ownership = classifyRunnerOwnership(state);
+  logger.debug(`[RUNNER RUN] Ownership of recorded runner PID ${state.pid}: ${ownership}`);
+  return ownership === 'owner';
 }
 
 /**
@@ -176,7 +167,7 @@ export async function checkIfRunnerRunningAndCleanupStaleState(): Promise<boolea
  */
 export async function isRunnerRunningCurrentlyInstalledHappyVersion(): Promise<boolean> {
   logger.debug('[RUNNER CONTROL] Checking if runner is running same version');
-  const runningRunner = await checkIfRunnerRunningAndCleanupStaleState();
+  const runningRunner = await checkIfRunnerRunning();
   if (!runningRunner) {
     logger.debug('[RUNNER CONTROL] No runner running, returning false');
     return false;
@@ -290,7 +281,8 @@ export async function cleanupRunnerState(): Promise<void> {
   }
 }
 
-export async function stopRunner() {
+/** Returns `unverified` if a recorded process was left alone because it may not be this runner. */
+export async function stopRunner(): Promise<'unverified' | void> {
   try {
     const state = await readRunnerState();
     if (!state) {
@@ -299,13 +291,13 @@ export async function stopRunner() {
     }
 
     // Every stop is a signal to the persisted pid and port, so gate the whole
-    // sequence on a confirmed identity. Callers derive their decision from a
-    // boolean, and a pid we cannot identify may belong to an unrelated process
-    // that reused it, whose port may have been reused as well.
-    const identity = getHapiRunnerProcessIdentity(state.pid);
-    if (identity !== 'runner') {
-      logger.debug(`Not stopping PID ${state.pid}: identity is ${identity}`);
-      return;
+    // sequence on confirmed ownership. Callers derive their decision from a
+    // boolean, and the pid may have been reused by an unrelated process or by
+    // another HAPI_HOME's runner, whose port may have been reused as well.
+    const ownership = classifyRunnerOwnership(state);
+    if (ownership !== 'owner') {
+      logger.debug(`Not stopping PID ${state.pid}: ownership is ${ownership}`);
+      return ownership === 'unknown' ? 'unverified' : undefined;
     }
 
     logger.debug(`Stopping runner with PID ${state.pid}`);
