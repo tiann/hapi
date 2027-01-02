@@ -45,7 +45,7 @@ object NumstatParser {
         var deletionsTotal = 0
         var changesTotal = 0
 
-        for (line in numStatOutput.trim().split("\n").filter { it.isNotEmpty() }) {
+        for (line in numStatOutput.split("\n").filter { it.isNotEmpty() }) {
             val match = NUMSTAT_LINE.find(line) ?: continue
             val insertionsStr = match.groupValues[1]
             val deletionsStr = match.groupValues[2]
@@ -80,15 +80,16 @@ object NumstatParser {
     /**
      * Counts keyed by every spelling of each path — the raw column plus the
      * normalized new/old paths of a rename (`createDiffStatsMap`), so lookups
-     * by porcelain-status path always hit.
+     * by porcelain-status path always hit. The raw column wins over a normalized path.
      */
     fun statsMap(summary: DiffSummary): Map<String, DiffLineStats> {
         val stats = mutableMapOf<String, DiffLineStats>()
+        val exact = mutableMapOf<String, DiffLineStats>()
 
         for (file in summary.files) {
             val stat = DiffLineStats(added = file.insertions, removed = file.deletions, binary = file.binary)
             val paths = normalizePath(file.file)
-            stats[file.file] = stat
+            exact[file.file] = stat
             if (paths.newPath.isNotEmpty() && paths.newPath != file.file) {
                 stats[paths.newPath] = stat
             }
@@ -98,7 +99,32 @@ object NumstatParser {
             }
         }
 
-        return stats
+        return stats + exact
+    }
+
+    /** The path column `git diff --numstat` prints for a rename or copy (web `numstatRenamePath`). */
+    internal fun renamePath(from: String, path: String): String {
+        if (from.startsWith("\"") || path.startsWith("\"")) return "$from => $path"
+
+        var prefix = 0
+        var i = 0
+        while (i < from.length && i < path.length && from[i] == path[i]) {
+            if (from[i] == '/') prefix = i + 1
+            i += 1
+        }
+        // The slash that ends the prefix may also start the suffix: `src/{sub => }/x.ts`.
+        val limit = minOf(from.length, path.length) - prefix + (if (prefix > 0) 1 else 0)
+        var suffix = 0
+        i = 1
+        while (i <= limit && from[from.length - i] == path[path.length - i]) {
+            if (from[from.length - i] == '/') suffix = i
+            i += 1
+        }
+        if (prefix == 0 && suffix == 0) return "$from => $path"
+
+        val fromMiddle = from.substring(prefix, maxOf(prefix, from.length - suffix))
+        val pathMiddle = path.substring(prefix, maxOf(prefix, path.length - suffix))
+        return from.take(prefix) + "{$fromMiddle => $pathMiddle}" + from.takeLast(suffix)
     }
 
     internal data class NormalizedPaths(val newPath: String, val oldPath: String? = null)

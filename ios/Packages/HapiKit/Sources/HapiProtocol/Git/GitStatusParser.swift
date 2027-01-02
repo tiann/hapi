@@ -9,9 +9,6 @@ import Foundation
 // quirks, which the port reproduces on purpose so all clients render
 // identical lists:
 //
-// - Rename/copy (`2`) records assign the first tab-separated path to
-//   `GitFileEntryV2.from` and the second to `GitFileEntryV2.path` (the web
-//   parser's reading of the `<path><sep><origPath>` payload).
 // - Unmerged (`u`) records surface in both staged and unstaged lists when
 //   both XY letters are set (e.g. `UU`).
 // - Untracked entries ending in `/` are kept in `GitStatusSummary.notAdded`
@@ -181,7 +178,6 @@ public enum GitStatusParser {
         var branch = GitBranchInfo()
 
         let lines = statusOutput
-            .trimmingCharacters(in: .whitespacesAndNewlines)
             .components(separatedBy: "\n")
             .filter { !$0.isEmpty }
         for line in lines {
@@ -215,10 +211,10 @@ public enum GitStatusParser {
             } else if line.hasPrefix("2 ") {
                 if let groups = GitRegex.groups(renameCopy, in: line) {
                     files.append(GitFileEntryV2(
-                        path: groups[12],
+                        path: groups[11],
                         index: groups[1],
                         workingDir: groups[2],
-                        from: groups[11]
+                        from: groups[12]
                     ))
                 }
             } else if line.hasPrefix("u ") {
@@ -264,7 +260,6 @@ public enum GitStatusParser {
 
         let unstagedStats = NumstatParser.statsMap(NumstatParser.parse(unstagedDiffOutput))
         let stagedStats = NumstatParser.statsMap(NumstatParser.parse(stagedDiffOutput))
-        let noStats = DiffLineStats(added: 0, removed: 0, binary: false)
 
         var stagedFiles: [GitFileStatus] = []
         var unstagedFiles: [GitFileStatus] = []
@@ -276,7 +271,7 @@ public enum GitStatusParser {
             let filePath = parts.dropLast().joined(separator: "/")
 
             if file.index != " " && file.index != "." && file.index != "?" {
-                let stats = stagedStats[file.path] ?? noStats
+                let stats = findStats(stagedStats, file, status: file.index)
                 stagedFiles.append(GitFileStatus(
                     fileName: fileName,
                     filePath: filePath,
@@ -290,7 +285,7 @@ public enum GitStatusParser {
             }
 
             if file.workingDir != " " && file.workingDir != "." {
-                let stats = unstagedStats[file.path] ?? noStats
+                let stats = findStats(unstagedStats, file, status: file.workingDir)
                 unstagedFiles.append(GitFileStatus(
                     fileName: fileName,
                     filePath: filePath,
@@ -326,6 +321,18 @@ public enum GitStatusParser {
             totalStaged: stagedFiles.count,
             totalUnstaged: unstagedFiles.count
         )
+    }
+
+    private static func findStats(
+        _ stats: [String: DiffLineStats],
+        _ file: GitFileEntryV2,
+        status: String
+    ) -> DiffLineStats {
+        if let from = file.from, fileStatus(status) == .renamed,
+           let renamed = stats[NumstatParser.renamePath(from: from, path: file.path)] {
+            return renamed
+        }
+        return stats[file.path] ?? DiffLineStats(added: 0, removed: 0, binary: false)
     }
 
     private static func fileStatus(_ statusLetter: String) -> GitFileChange {

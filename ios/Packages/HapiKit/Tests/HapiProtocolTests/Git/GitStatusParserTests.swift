@@ -20,7 +20,7 @@ struct GitStatusParserTests {
         "1 MM N... 100644 100644 100644 eeeeeeee ffffffff both.txt",
         "1 A. N... 000000 100644 100644 00000000 11111111 new file.txt",
         "1 .D N... 100644 100644 000000 22222222 33333333 gone.txt",
-        "2 R. N... 100644 100644 100644 44444444 55555555 R100 old/name.ts\tnew/name.ts",
+        "2 R. N... 100644 100644 100644 44444444 55555555 R100 new/name.ts\told/name.ts",
         "u UU N... 100644 100644 100644 100644 66666666 77777777 88888888 conflict.txt",
         "? untracked.txt",
         "? build/",
@@ -47,8 +47,7 @@ struct GitStatusParserTests {
         // Paths with spaces survive (the path group is greedy).
         #expect(summary.files[3] == GitFileEntryV2(path: "new file.txt", index: "A", workingDir: "."))
         #expect(summary.files[4] == GitFileEntryV2(path: "gone.txt", index: ".", workingDir: "D"))
-        // Rename record: first tab-separated path -> from, second -> path
-        // (exactly how the web parser reads the payload).
+        // Rename record: `<path><tab><origPath>`.
         #expect(
             summary.files[5]
                 == GitFileEntryV2(path: "new/name.ts", index: "R", workingDir: ".", from: "old/name.ts")
@@ -92,7 +91,7 @@ struct GitStatusParserTests {
 
     private let unstagedNumstat = "3\t1\tsrc/app.ts\n5\t2\tboth.txt\n-\t-\timage.png"
     private let stagedNumstat =
-        "4\t0\tdocs/readme.md\n1\t1\tboth.txt\n10\t0\tnew file.txt\n0\t0\t{old => new}/name.ts"
+        "4\t0\tdocs/readme.md\n1\t1\tboth.txt\n10\t0\tnew file.txt\n6\t2\t{old => new}/name.ts"
 
     @Test func mergesStatusWithNumstatIntoStagedAndUnstagedSections() {
         let built = GitStatusParser.buildGitStatusFiles(
@@ -118,10 +117,10 @@ struct GitStatusParserTests {
                 fileName: "new file.txt", filePath: "", fullPath: "new file.txt",
                 status: .added, isStaged: true, linesAdded: 10, linesRemoved: 0
             ),
-            // Rename counts resolve through the normalized brace path.
+            // Rename counts come from the matching brace record.
             GitFileStatus(
                 fileName: "name.ts", filePath: "new", fullPath: "new/name.ts",
-                status: .renamed, isStaged: true, linesAdded: 0, linesRemoved: 0,
+                status: .renamed, isStaged: true, linesAdded: 6, linesRemoved: 2,
                 oldPath: "old/name.ts"
             ),
             GitFileStatus(
@@ -154,6 +153,62 @@ struct GitStatusParserTests {
                 status: .untracked, isStaged: false, linesAdded: 0, linesRemoved: 0
             ),
         ])
+    }
+
+    // Output of git 2.56 with diff.renames=copies, object names shortened.
+    @Test func matchesStagedRenamesAndCopiesToTheirNumstatRecord() {
+        let status = [
+            "2 R. N... 100644 100644 100644 03d03bcf ccd95644 R99 a => b\told arrow",
+            "2 R. N... 100644 100644 100644 43bd30b7 f8e1ee39 R98 a/arrow => xx/e\ta/old/e",
+            "2 R. N... 100644 100644 100644 59803db8 b33ceddc R96 qx\t\"q\\\"x\"",
+            "1 M. N... 100644 100644 100644 a0c8f757 b60e4497 src/orig.ts",
+            "2 R. N... 100644 100644 100644 4535c713 551fae07 R97 src/up.ts\tsrc/sub/up.ts",
+            "2 C. N... 100644 100644 100644 a0c8f757 f0232141 C95 src/z-copy.ts\tsrc/orig.ts",
+        ].joined(separator: "\n")
+        let numstat = [
+            "1\t0\told arrow => a => b",
+            "2\t0\ta/{old => arrow => xx}/e",
+            "4\t0\t\"q\\\"x\" => qx",
+            "5\t0\tsrc/orig.ts",
+            "3\t0\tsrc/{sub => }/up.ts",
+            "6\t0\tsrc/{orig.ts => z-copy.ts}",
+        ].joined(separator: "\n")
+
+        let built = GitStatusParser.buildGitStatusFiles(
+            statusOutput: status, unstagedDiffOutput: "", stagedDiffOutput: numstat
+        )
+
+        #expect(built.stagedFiles.map(\.fullPath) == [
+            "a => b",
+            "a/arrow => xx/e",
+            "qx",
+            "src/orig.ts",
+            "src/up.ts",
+            "src/z-copy.ts",
+        ])
+        #expect(built.stagedFiles.map(\.linesAdded) == [1, 2, 4, 5, 3, 6])
+    }
+
+    @Test func keepsCountsOfOrdinaryFilesWhoseNamesLookLikeRenamesOrEndInASpace() {
+        let status = [
+            "1 .M N... 100644 100644 100644 573541ac 573541ac a => x.txt",
+            "1 .M N... 100644 100644 100644 573541ac 573541ac x.txt",
+            "1 .M N... 100644 100644 100644 573541ac 573541ac y => x.txt",
+            "1 .M N... 100644 100644 100644 573541ac 573541ac z ",
+        ].joined(separator: "\n") + "\n"
+        let numstat = [
+            "1\t0\ta => x.txt",
+            "2\t0\tx.txt",
+            "3\t0\ty => x.txt",
+            "4\t0\tz ",
+        ].joined(separator: "\n") + "\n"
+
+        let built = GitStatusParser.buildGitStatusFiles(
+            statusOutput: status, unstagedDiffOutput: numstat, stagedDiffOutput: ""
+        )
+
+        #expect(built.unstagedFiles.map(\.fullPath) == ["a => x.txt", "x.txt", "y => x.txt", "z "])
+        #expect(built.unstagedFiles.map(\.linesAdded) == [1, 2, 3, 4])
     }
 
     @Test func emptyOutputsBuildAnEmptyModel() {

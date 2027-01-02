@@ -52,7 +52,7 @@ const IGNORED_REGEX = /^! (.+)$/
 const NUMSTAT_REGEX = /^(\d+|-)\t(\d+|-)\t(.*)$/
 
 export function parseStatusSummaryV2(statusOutput: string): GitStatusSummaryV2 {
-    const lines = statusOutput.trim().split('\n').filter((line) => line.length > 0)
+    const lines = statusOutput.split(/\r?\n/).filter((line) => line.length > 0)
 
     const result: GitStatusSummaryV2 = {
         files: [],
@@ -129,7 +129,7 @@ export function parseStatusSummaryV2(statusOutput: string): GitStatusSummaryV2 {
 }
 
 export function parseNumStat(numStatOutput: string): DiffSummary {
-    const lines = numStatOutput.trim().split('\n').filter((line) => line.length > 0)
+    const lines = numStatOutput.split(/\r?\n/).filter((line) => line.length > 0)
 
     const result: DiffSummary = {
         files: [],
@@ -168,7 +168,8 @@ export function parseNumStat(numStatOutput: string): DiffSummary {
 }
 
 export function createDiffStatsMap(summary: DiffSummary): Record<string, { added: number; removed: number; binary: boolean }> {
-    const stats: Record<string, { added: number; removed: number; binary: boolean }> = {}
+    const stats: Record<string, { added: number; removed: number; binary: boolean }> = Object.create(null)
+    const exact: typeof stats = Object.create(null)
 
     for (const file of summary.files) {
         const paths = normalizeNumstatPath(file.file)
@@ -177,7 +178,7 @@ export function createDiffStatsMap(summary: DiffSummary): Record<string, { added
             removed: file.deletions,
             binary: file.binary
         }
-        stats[file.file] = stat
+        exact[file.file] = stat
         if (paths.newPath && paths.newPath !== file.file) {
             stats[paths.newPath] = stat
         }
@@ -186,7 +187,39 @@ export function createDiffStatsMap(summary: DiffSummary): Record<string, { added
         }
     }
 
-    return stats
+    return { ...stats, ...exact }
+}
+
+/** The path column `git diff --numstat` prints for a rename or copy. */
+function numstatRenamePath(from: string, path: string): string {
+    if (from.startsWith('"') || path.startsWith('"')) return `${from} => ${path}`
+
+    let prefix = 0
+    for (let i = 0; i < from.length && from[i] === path[i]; i += 1) {
+        if (from[i] === '/') prefix = i + 1
+    }
+    // The slash that ends the prefix may also start the suffix: `src/{sub => }/x.ts`.
+    const limit = Math.min(from.length, path.length) - prefix + (prefix > 0 ? 1 : 0)
+    let suffix = 0
+    for (let i = 1; i <= limit && from[from.length - i] === path[path.length - i]; i += 1) {
+        if (from[from.length - i] === '/') suffix = i
+    }
+    if (prefix === 0 && suffix === 0) return `${from} => ${path}`
+
+    const fromMiddle = from.slice(prefix, Math.max(prefix, from.length - suffix))
+    const pathMiddle = path.slice(prefix, Math.max(prefix, path.length - suffix))
+    return `${from.slice(0, prefix)}{${fromMiddle} => ${pathMiddle}}${from.slice(from.length - suffix)}`
+}
+
+function findStats(
+    stats: ReturnType<typeof createDiffStatsMap>,
+    file: GitFileEntryV2,
+    status: GitFileStatus['status']
+) {
+    const renamed = status === 'renamed' && file.from
+        ? stats[numstatRenamePath(file.from, file.path)]
+        : undefined
+    return renamed ?? stats[file.path] ?? { added: 0, removed: 0, binary: false }
 }
 
 export function getCurrentBranchV2(summary: GitStatusSummaryV2): string | null {
@@ -218,7 +251,7 @@ export function buildGitStatusFiles(
 
         if (file.index !== ' ' && file.index !== '.' && file.index !== '?') {
             const status = getFileStatus(file.index)
-            const stats = stagedStats[file.path] ?? { added: 0, removed: 0, binary: false }
+            const stats = findStats(stagedStats, file, status)
             stagedFiles.push({
                 fileName,
                 filePath,
@@ -233,7 +266,7 @@ export function buildGitStatusFiles(
 
         if (file.workingDir !== ' ' && file.workingDir !== '.') {
             const status = getFileStatus(file.workingDir)
-            const stats = unstagedStats[file.path] ?? { added: 0, removed: 0, binary: false }
+            const stats = findStats(unstagedStats, file, status)
             unstagedFiles.push({
                 fileName,
                 filePath,
@@ -291,8 +324,8 @@ function parseRenameCopy(matches: string[]): GitFileEntryV2 | null {
     return {
         index: matches[1],
         workingDir: matches[2],
-        from: matches[11],
-        path: matches[12]
+        path: matches[11],
+        from: matches[12]
     }
 }
 
