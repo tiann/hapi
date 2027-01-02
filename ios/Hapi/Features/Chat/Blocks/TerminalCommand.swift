@@ -43,6 +43,7 @@ func unwrapShell(_ raw: String) -> String {
 }
 
 private struct Step {
+    let index: Int
     let op: String
     let text: String
     let hinted: String
@@ -77,12 +78,12 @@ private func tellingLine(_ body: Substring) -> String {
 
 // Keep one forward cursor. Quoted substitutions get their own nesting stack,
 // so an unmatched opener never makes us rescan the remaining script.
-private func scan(_ source: String) -> [Step]? {
+private func scan(_ source: String, emit: (Step) -> Void) -> Bool {
     let closes = ["for": "done", "while": "done", "until": "done", "select": "done",
                   "if": "fi", "case": "esac", "{": "}"]
     let token = #/\\[\s\S]|'[^']*'|`(?:\\[\s\S]|[^`\\])*`|\$?\(\((?:[^()]|\([^()]*\))*\)\)|\$\(|<<<|<<-?[ \t]*\\?(['"]?)([\w.-]+)\1|;;|&&|\|\||\|&|[^\s;&|()<>"'`\\$]+|[^\S\n]+|[\s\S]/#
     let quoted = #/\\[\s\S]|\$\(\((?:[^()]|\([^()]*\))*\)\)|\$\(|[^"\\$]+|[\s\S]/#
-    var steps: [Step] = []
+    var index = 0
     var stack: [String] = []
     var nesting: [String] = []
     var docs: [(Substring, Bool)] = []
@@ -98,13 +99,14 @@ private func scan(_ source: String) -> [Step]? {
         inner = ""
     }
     func flush(_ next: String) {
-        finishInner()
-        defer { text = ""; hinted = "" }
+        defer { text = ""; hinted = ""; inner = "" }
         let flat = text.flat
         guard !flat.isEmpty else { return }
         let definition = flat.prefixMatch(of: #/[\w-]+\s*\(\)/#) != nil
         let block = flat.prefixMatch(of: #/(?:for|while|until|select|if|case|\{|\()/#) != nil
-        steps.append(Step(op: op, text: flat, hinted: hinted.flat, rank: definition ? 3 : block ? best : rank(flat)))
+        if block { finishInner() }
+        emit(Step(index: index, op: op, text: flat, hinted: hinted.flat, rank: definition ? 3 : block ? best : rank(flat)))
+        index += 1
         best = 3
         op = next
     }
@@ -116,14 +118,14 @@ private func scan(_ source: String) -> [Step]? {
         let before: Character? = offset == source.startIndex ? nil : source[source.index(before: offset)]
         var word: String
         if inQuotes {
-            guard let match = rest.prefixMatch(of: quoted) else { return nil }
+            guard let match = rest.prefixMatch(of: quoted) else { return false }
             word = String(match.0)
             rest = rest[match.range.upperBound...]
         } else {
-            guard let match = rest.prefixMatch(of: token) else { return nil }
+            guard let match = rest.prefixMatch(of: token) else { return false }
             word = String(match.0)
             rest = rest[match.range.upperBound...]
-            if word == "'" || word == "`" { return nil }
+            if word == "'" || word == "`" { return false }
             if word.hasPrefix("#"), before.map({ $0.isWhitespace || ";&|()".contains($0) }) ?? true {
                 rest = rest.drop(while: { $0 != "\n" })
                 continue
@@ -180,7 +182,7 @@ private func scan(_ source: String) -> [Step]? {
                 start = true
                 continued = true
             } else if word == ")" {
-                if parens > 0 { parens -= 1 } else if stack.last != "esac" { return nil }
+                if parens > 0 { parens -= 1 } else if stack.last != "esac" { return false }
                 start = !stack.isEmpty || previous == "("
             } else if start, let close = closes[word] {
                 stack.append(close)
@@ -204,12 +206,13 @@ private func scan(_ source: String) -> [Step]? {
         hinted += word
         if include { inner += word }
     }
-    guard stack.isEmpty, parens == 0, docs.isEmpty, nesting.isEmpty else { return nil }
+    guard stack.isEmpty, parens == 0, docs.isEmpty, nesting.isEmpty else { return false }
     flush("")
-    return steps
+    return true
 }
 
 private func cut(_ text: String, _ limit: Int) -> String {
+    guard limit > 0 else { return "" }
     let chars = text.unicodeScalars
     guard chars.count > limit else { return text }
     let last = text.split(separator: " ").last
@@ -222,16 +225,31 @@ private func cut(_ text: String, _ limit: Int) -> String {
 
 func terminalLine(_ command: String, limit: Int) -> TerminalLine {
     let source = command.trimmed
-    guard let steps = scan(source), !steps.isEmpty else {
+    // Once a full fit is impossible only the first few steps per rank and
+    // the final candidate can win. Count omitted steps without retaining them.
+    let maximum = max(2, limit / 36)
+    var counts = [0, 0, 0, 0]
+    var steps: [Step] = []
+    var last: Step?
+    let valid = scan(source) { step in
+        counts[step.rank] += 1
+        if step.index < limit || counts[step.rank] <= maximum { steps.append(step) }
+        if step.rank != 3 || last == nil || last?.rank == 3 { last = step }
+    }
+    guard valid, !steps.isEmpty else {
         let text = String(source.unicodeScalars.prefix(limit)).replacingOccurrences(of: "\n", with: " ")
         return TerminalLine(head: text, tail: "")
+    }
+    if let last, !steps.contains(where: { $0.index == last.index }) {
+        steps.append(last)
+        steps.sort { $0.index < $1.index }
     }
     let real = steps.indices.filter { steps[$0].rank != 3 }
     let labels = steps.map { real.count < 2 ? $0.hinted : $0.text }
     func render(_ indices: [Int], _ texts: [String], _ suffix: String) -> TerminalLine {
         var head = ""
         for (j, i) in indices.enumerated() {
-            let op = j == 0 || indices[j - 1] == i - 1 ? steps[i].op : "·"
+            let op = j == 0 || steps[indices[j - 1]].index == steps[i].index - 1 ? steps[i].op : "·"
             let connector = j == 0 ? "" : op == ";" ? "; " : " \(op) "
             let segment = connector + texts[j]
             if j == indices.count - 1 { return TerminalLine(head: head, tail: segment + suffix) }
@@ -243,7 +261,6 @@ func terminalLine(_ command: String, limit: Int) -> TerminalLine {
     if full.text.unicodeScalars.count <= limit { return full }
 
     let candidates = real.isEmpty ? Array(steps.indices) : real
-    let maximum = max(2, limit / 36)
     var selected = Set<Int>()
     for priority in 0...3 {
         for i in [candidates[0], candidates[candidates.count - 1]] + candidates {
@@ -252,11 +269,13 @@ func terminalLine(_ command: String, limit: Int) -> TerminalLine {
         }
     }
     let visible = selected.sorted()
-    let hidden = candidates.count - visible.count
+    let hidden = counts.reduce(0, +) - (real.isEmpty ? 0 : counts[3]) - visible.count
     let suffix = hidden > 0 ? " +\(hidden)" : ""
     var texts = visible.map { i in
         labels[i].replacing(#/^(for \w+ in )([^;]{25,}?)(; do)/#) { match in
-            let list = String(decoding: match.2.utf16.prefix(20), as: UTF16.self)
+            var prefix = Array(match.2.utf16.prefix(20))
+            if let end = prefix.last, (0xD800...0xDBFF).contains(end) { prefix.removeLast() }
+            let list = String(decoding: prefix, as: UTF16.self)
             return String(match.1) + list.replacing(#/\s+$/#, with: "") + "…" + String(match.3)
         }
     }

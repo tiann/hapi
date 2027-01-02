@@ -21,6 +21,11 @@ final class TerminalCommandTests: XCTestCase {
         }
     }
 
+    func testManyStepsKeepLastCandidateAndOmissionCount() {
+        let command = String(repeating: "ls; ", count: 2000) + "git push; echo done"
+        XCTAssertEqual(terminalLine(command, limit: TerminalWidth.row.title).text, "ls · git push +1999")
+    }
+
     func testLongPrefixKeepsFinalStepInGroupedRows() {
         let command = "echo " + String(repeating: "a", count: 50_000) + "; make test; git push"
         let tool = ChatToolCall(id: "test", name: "Bash", state: .completed,
