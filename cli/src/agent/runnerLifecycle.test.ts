@@ -51,6 +51,19 @@ describe('createRunnerLifecycle', () => {
         });
     });
 
+    it('suspends without archiving or deleting pending uploads', async () => {
+        const exit = vi.spyOn(process, 'exit').mockImplementation(() => undefined as never)
+        try {
+            const session = createMockApiSessionWithMetadataCapture()
+            const worker = createRunnerLifecycle({ session, logTag: 'test' })
+            worker.suspendAndExit()
+            await worker.cleanup()
+            expect(session.metadataWrites).toEqual([])
+            expect(session.sendSessionDeath).toHaveBeenCalledWith('terminated', { preserveUploads: true })
+            expect(session.close).toHaveBeenCalledOnce()
+        } finally { exit.mockRestore() }
+    })
+
     // --- D-9: hasExplicitSessionEndReason ---
 
     describe('hasExplicitSessionEndReason', () => {

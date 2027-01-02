@@ -94,6 +94,8 @@ import {
 import { resolveConfirmedDshIdentity, SessionCache } from './sessionCache'
 import { ArchiveCleanupError } from './archiveCleanupError'
 import { AutomaticTitleSuggestionService } from './automaticTitleSuggestion'
+import { SessionBuildRestarter } from './sessionBuildRestart'
+import { hasLiveWork } from './sessionIdle'
 import { extractMessageEventType } from '../notifications/eventParsing'
 import { SessionEnumerationCache } from './sessionEnumerationCache'
 import { buildOperatorUnblockEvent, deliveredOperatorReplyAt, extractSessionNotifySignal, messageReceivedAt, notifySignalIdentity, operatorReplyDeliveredAt, ingestNotifySummaryFromMessage, isDeliveredOperatorReply, isOperatorReplyMessage } from './workGraphNotifyIngest'
@@ -382,6 +384,19 @@ export class SyncEngine {
     /** Completed turns whose final chat message may still be in transit. */
     private readonly titleTurnCompletedIds = new Set<string>()
     private readonly rpcGateway: RpcGateway
+    private readonly buildRestarts = new SessionBuildRestarter({
+        getSessions: () => this.sessionCache.getSessions(),
+        getMachine: (machineId) => this.machineCache.getMachine(machineId),
+        canRestart: (session) => this.canRestartOnNewBuild(session),
+        restart: async (session) => {
+            const result = await this.suspendAndReopen(session)
+            if (result.type !== 'success') throw new Error(result.message)
+        }
+    })
+    private readonly restartTails = new Map<string, Promise<ReopenSessionResult>>()
+    private readonly restartExits = new Map<string, { pid: number; marker: string; confirm: () => void }>()
+    private readonly restartExitTimeoutMs = 60_000
+    private countOpenTerminals: (sessionId: string) => number = () => 0
     private inactivityTimer: NodeJS.Timeout | null = null
     /** Sessions that emitted `session-ready` (Cursor ACP or validated Pi get_state). */
     private readonly sessionReadyIds = new Set<string>()
@@ -2308,6 +2323,14 @@ export class SyncEngine {
             const ownerRegisteredAt = session.metadata?.lifecycleStateSince
             if (ownerRegisteredAt === undefined || payload.time < ownerRegisteredAt) return false
         }
+        const restart = this.restartExits.get(session.id)
+        if (restart && restart.pid === payload.pid && restart.marker === payload.processStartMarker) {
+            if (session.active || session.thinking) {
+                this.handleSessionEnd({ sid: session.id, time: payload.time, reason: 'terminated' })
+            }
+            restart.confirm()
+            return true
+        }
         // The CLI may have lost session-end while disconnected from the Hub.
         if (session.metadata.flavor === 'opencode' && session.metadata.opencodeSessionId && session.agentState?.controlledByUser !== true) {
             this.sweepImmediateQueuedOnSessionEnd(session.id, payload.time, true)
@@ -3117,6 +3140,90 @@ export class SyncEngine {
             console.error('[SyncEngine] OpenCode clear reconciliation failed:', error)
         })
         this.reconcileDerivedToolWork()
+        if (process.env.HAPI_AUTO_RESTART_SESSIONS !== '0') this.buildRestarts.tick()
+    }
+
+    setOpenTerminalCounter(count: (sessionId: string) => number): void {
+        this.countOpenTerminals = count
+    }
+
+    /** Restart is a suspension, never an archive. Older clients do not have
+     * this RPC: leave them alone rather than falling back to KillSession. */
+    private suspendAndReopen(session: Session): Promise<ReopenSessionResult> {
+        const { id, namespace, metadata } = session
+        const running = this.restartTails.get(id)
+        if (running) return running
+        const pid = metadata?.hostPid
+        const marker = metadata?.hostStartMarker
+        if (!pid || !marker || this.historyActionsInFlight.has(id) || this.archivedForkPending(id, namespace)
+            || this.openCodeRewindPending(id) || metadata.codexResumePending || metadata.ptyResumeAttempt || metadata.piResumeAttempt) {
+            return Promise.resolve({ type: 'error', code: 'resume_unavailable', message: 'Session is not ready for a safe restart.' })
+        }
+
+        this.historyActionsInFlight.add(id)
+        const restart = this.suspendForRestart(id, pid, marker).then(async (exited): Promise<ReopenSessionResult> => {
+            const current = this.sessionCache.getSessionByNamespace(id, namespace)
+            if (!exited || !current || current.active || current.metadata?.hostPid !== pid
+                || current.metadata.hostStartMarker !== marker || current.metadata.lifecycleState === 'archived') {
+                return { type: 'error', code: 'resume_failed', message: 'Session exit was not confirmed. No replacement was started.' }
+            }
+            return await this.reopenSessionUnlocked(id, namespace)
+        }).finally(() => {
+            this.historyActionsInFlight.delete(id)
+            this.restartTails.delete(id)
+        })
+        this.restartTails.set(id, restart)
+        return restart
+    }
+
+    private async suspendForRestart(id: string, pid: number, marker: string): Promise<boolean> {
+        // An inactive socket or a CLI acknowledgement is not proof of process
+        // exit. Wait for the runner's generation-checked child-exit notice.
+        let timer: ReturnType<typeof setTimeout> | undefined
+        const exited = new Promise<boolean>(resolve => {
+            this.restartExits.set(id, { pid, marker, confirm: () => resolve(true) })
+            timer = setTimeout(() => resolve(false), this.restartExitTimeoutMs)
+        })
+        try {
+            const requested = this.rpcGateway.suspendForRestart(id, pid, marker)
+                // A disconnected CLI may have already accepted the request.
+                // Keep the job admission fence up until the runner confirms.
+                .then(accepted => accepted ? exited : false, error => error instanceof RpcTargetMissingError ? false : exited)
+            return await Promise.race([requested, exited])
+        } finally {
+            clearTimeout(timer)
+            this.restartExits.delete(id)
+        }
+    }
+
+    isSessionRestarting(id: string): boolean {
+        return this.restartTails.has(id)
+    }
+
+    private canBringBack(session: Session): boolean {
+        const { id, metadata, namespace } = session
+        if (!session.active || (metadata?.startedBy !== 'runner' && metadata?.startedFromRunner !== true)) return false
+        if (!metadata.machineId || !metadata.hostPid || !metadata.hostStartMarker
+            || !this.rpcGateway.canSuspendForRestart(id, metadata.machineId)) return false
+        return this.resolveLocalResumeTarget(id, namespace).type === 'success'
+            || this.canFreshSpawnNeverStartedSession(session, id, namespace)
+    }
+
+    /** Whether stopping the session loses nothing, and it can be brought back. */
+    private canRestartOnNewBuild(session: Session): boolean {
+        const { id, metadata, namespace } = session
+        const now = Date.now()
+        // A person at a terminal owns these.
+        if (this.isPtySession(id, namespace) || session.agentState?.controlledByUser === true) return false
+        if (hasLiveWork(session) || session.derivedToolWork || (metadata?.peerReplyWaits ?? 0) > 0) return false
+        if (this.store.sessionJobs.getPrimaryRunning(id) || this.countOpenTerminals(id) > 0) return false
+        // Another session waits for this one's answer, and an archive would cancel that.
+        if (this.store.sessionReceipts.listPendingForChild(id).length > 0) return false
+        if (this.store.messages.getUninvokedLocalMessages(id).some((message) => message.scheduledAt === null || message.scheduledAt <= now)) return false
+        // Its process also runs another session.
+        if (metadata?.hostPid !== undefined && this.sessionCache.getSessions().some((other) => other.id !== id && other.active
+            && other.metadata?.machineId === metadata.machineId && other.metadata?.hostPid === metadata.hostPid)) return false
+        return this.canBringBack(session)
     }
 
     /**
@@ -6823,6 +6930,13 @@ export class SyncEngine {
     }
 
     async resumeSession(sessionId: string, namespace: string, opts?: { permissionMode?: PermissionMode }): Promise<ResumeSessionResult> {
+        // Join failures too: a timed-out suspension is not proof of exit.
+        const restart = this.restartTails.get(sessionId)
+        if (restart && this.sessionCache.getSessionByNamespace(sessionId, namespace)) {
+            const result = await restart
+            return result.type === 'success' ? { type: 'success', sessionId: result.sessionId }
+                : { type: 'error', code: 'resume_failed', message: result.message, rollbackSafe: false }
+        }
         if (this.archivedForkPending(sessionId, namespace)) {
             return { type: 'error', message: 'Archived fork is in progress; retry the fork before reopening', code: 'resume_failed' }
         }
@@ -7420,6 +7534,12 @@ export class SyncEngine {
      * needed to resume is missing.
      */
     async reopenSession(sessionId: string, namespace: string): Promise<ReopenSessionResult> {
+        const restart = this.restartTails.get(sessionId)
+        if (restart && this.sessionCache.getSessionByNamespace(sessionId, namespace)) return await restart
+        return await this.reopenSessionNow(sessionId, namespace)
+    }
+
+    private async reopenSessionNow(sessionId: string, namespace: string): Promise<ReopenSessionResult> {
         if (this.archivedForkPending(sessionId, namespace)) {
             return { type: 'error', message: 'Archived fork is in progress; retry the fork before reopening', code: 'resume_failed' }
         }
