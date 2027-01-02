@@ -1,6 +1,7 @@
 import {
     CREATABLE_AGENT_FLAVORS,
-    getPermissionModesForFlavor,
+    getPermissionModesForSession,
+    isPermissionModeAvailableForSession,
     usesSharedPermissionModeState,
     type AgentFlavor,
     type PermissionMode
@@ -64,9 +65,11 @@ export function seedNewSessionFromPeerSpawnDefaults(
     const agent = VALID_AGENTS.includes(defaults.agent as AgentType)
         ? defaults.agent as AgentType
         : 'claude'
-    const permissionMode = getPermissionModesForFlavor(agent).includes(defaults.permissionMode)
+    const permissionMode = getPermissionModesForSession({ flavor: agent }).includes(defaults.permissionMode)
         ? defaults.permissionMode
-        : (isYoloStylePermissionMode(defaults.permissionMode) ? defaults.permissionMode : 'default')
+        : isYoloStylePermissionMode(defaults.permissionMode)
+            ? defaults.permissionMode
+            : resolvePermissionModeForFlavor('default', agent as AgentFlavor)
     const model = defaults.models[agent]?.trim() || undefined
     return {
         agent,
@@ -205,7 +208,9 @@ export function resolvePreferredLaunchSettings(
         ? resolvePermissionModeForFlavor(hubPermissionMode, agent as AgentFlavor)
         : undefined
     const permissionMode = usesSharedPermissionModeState(agent)
-        ? hubMode && getPermissionModesForFlavor(agent).includes(hubMode) ? hubMode : fallbackPermissionMode
+        ? hubMode && isPermissionModeAvailableForSession(hubMode, { flavor: agent as AgentFlavor })
+            ? hubMode
+            : fallbackPermissionMode
         : undefined
 
     return {

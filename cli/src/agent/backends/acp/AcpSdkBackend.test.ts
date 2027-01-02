@@ -463,6 +463,57 @@ describe('AcpSdkBackend', () => {
         });
     });
 
+    it('captures ACP advertised modes from the spec modes shape of session/new only', async () => {
+        const backend = new AcpSdkBackend({ command: 'agy', args: ['acp'] });
+        const backendInternal = backend as unknown as {
+            transport: { sendRequest: (method: string, params: unknown) => Promise<unknown>; close: () => Promise<void> } | null;
+        };
+        let topLevelShape = false;
+        backendInternal.transport = {
+            sendRequest: async (method) => {
+                if (method === 'session/new') {
+                    if (topLevelShape) {
+                        // Not the spec shape; only `modes.availableModes` is captured.
+                        return {
+                            sessionId: 'agy-session-10',
+                            availableModes: [{ id: 'auto' }],
+                            currentModeId: 'auto'
+                        };
+                    }
+                    return {
+                        sessionId: 'agy-session-9',
+                        modes: {
+                            availableModes: [
+                                { id: 'default', name: 'Default' },
+                                { id: 'accept-edits' },
+                                { id: 'auto', name: 'Auto' },
+                                { id: 'plan' }
+                            ],
+                            currentModeId: 'default'
+                        }
+                    };
+                }
+                return null;
+            },
+            close: async () => {}
+        };
+
+        const sessionId = await backend.newSession({ cwd: '/tmp/x', mcpServers: [] });
+
+        expect(backend.getSessionModesMetadata(sessionId)).toEqual({
+            availableModes: ['default', 'accept-edits', 'auto', 'plan']
+        });
+
+        topLevelShape = true;
+        const otherSession = await backend.newSession({ cwd: '/tmp/x', mcpServers: [] });
+
+        expect(backend.getSessionModesMetadata(otherSession)).toBeUndefined();
+
+        await backend.disconnect();
+
+        expect(backend.getSessionModesMetadata(sessionId)).toBeUndefined();
+    });
+
     it('captures Grok reasoning efforts from x.ai session metadata and switches with set_mode', async () => {
         const backend = new AcpSdkBackend({ command: 'grok' });
         const calls: Array<{ method: string; params: unknown }> = [];
@@ -1223,6 +1274,44 @@ describe('AcpSdkBackend', () => {
         expect(turnCompleteIdx).toBeGreaterThan(lateIdx);
     });
 
+    it('keeps received output and ends the prompt when it is disconnected while late output drains', async () => {
+        backendStatics.PRE_PROMPT_UPDATE_QUIET_PERIOD_MS = 1;
+        backendStatics.UPDATE_QUIET_PERIOD_MS = 200;
+        backendStatics.UPDATE_DRAIN_TIMEOUT_MS = 400;
+        backendStatics.LATE_FLUSH_WINDOW_MS = 1;
+
+        const backend = new AcpSdkBackend({ command: 'agy' });
+        const backendInternal = backend as unknown as {
+            transport: { sendRequest: () => Promise<unknown>; close: () => Promise<void> } | null;
+            handleSessionUpdate: (params: unknown) => void;
+        };
+        const messages: AgentMessage[] = [];
+        let closed = false;
+        backendInternal.transport = {
+            sendRequest: async () => {
+                backendInternal.handleSessionUpdate({
+                    sessionId: 'session-1',
+                    update: {
+                        sessionUpdate: ACP_SESSION_UPDATE_TYPES.agentMessageChunk,
+                        content: { type: 'text', text: 'the answer' }
+                    }
+                });
+                return { stopReason: 'end_turn' };
+            },
+            close: async () => { closed = true; }
+        };
+
+        let disconnected!: Promise<void>;
+        await backend.prompt('session-1', [{ type: 'text', text: 'hi' }], (m) => messages.push(m), {
+            timing: { onAnswered: () => { disconnected = backend.disconnect({ waitForTransport: true }); } }
+        });
+        await disconnected;
+
+        expect(closed).toBe(true);
+        expect(messages.filter((m) => m.type === 'text')).toEqual([expect.objectContaining({ text: 'the answer' })]);
+        expect(messages.at(-1)).toMatchObject({ type: 'turn_complete', stopReason: 'end_turn' });
+    });
+
     it('skips session/prompt when shouldSend is false after pre-prompt drain', async () => {
         backendStatics.PRE_PROMPT_UPDATE_QUIET_PERIOD_MS = 1;
         backendStatics.PRE_PROMPT_UPDATE_DRAIN_TIMEOUT_MS = 50;
@@ -1669,6 +1758,54 @@ describe('AcpSdkBackend', () => {
                 mcpServers: []
             }
         }]);
+    });
+
+    it('forkSession copies a session up to a turn without switching the active session', async () => {
+        const backend = new AcpSdkBackend({ command: 'agy' });
+        const calls: Array<{ method: string; params: unknown }> = [];
+        const backendInternal = backend as unknown as {
+            activeSessionId: string | null;
+            transport: {
+                sendRequest: (method: string, params: unknown) => Promise<unknown>;
+                close: () => Promise<void>;
+            } | null;
+        };
+        backendInternal.activeSessionId = 'source';
+        backendInternal.transport = {
+            sendRequest: async (method, params) => {
+                calls.push({ method, params });
+                return { sessionId: 'child' };
+            },
+            close: async () => {}
+        };
+        const config = { sessionId: 'source', cwd: '/tmp/project', mcpServers: [] };
+
+        expect(await backend.forkSession(config)).toBe('child');
+        expect(await backend.forkSession({ ...config, meta: { antigravity: { a: 1 } } }, 'step-4')).toBe('child');
+        await backend.closeSession('child');
+
+        expect(calls).toEqual([
+            { method: 'session/fork', params: config },
+            {
+                method: 'session/fork',
+                params: { ...config, _meta: { antigravity: { a: 1 }, jetbrains: { air: { fork: { messageId: 'step-4' } } } } }
+            },
+            { method: 'session/close', params: { sessionId: 'child' } }
+        ]);
+        expect(backendInternal.activeSessionId).toBe('source');
+    });
+
+    it('forkSession sends one request and reports a response without a session id', async () => {
+        const backend = new AcpSdkBackend({ command: 'agy' });
+        let requests = 0;
+        (backend as unknown as { transport: unknown }).transport = {
+            sendRequest: async () => { requests += 1; return {}; },
+            close: async () => {}
+        };
+
+        await expect(backend.forkSession({ sessionId: 'source', cwd: '/tmp', mcpServers: [] }))
+            .rejects.toThrow('Invalid session/fork response from ACP agent');
+        expect(requests).toBe(1);
     });
 
     it('does not retry a terminal session/resume rejection (dsh: mismatched cwd / active session)', async () => {
@@ -2177,6 +2314,31 @@ describe('AcpSdkBackend', () => {
         await responseWait;
         expect(backend.processingMessage).toBe(false);
         expect(responseComplete).toBe(true);
+    });
+
+    it('setMode waits for late output unless the agent has answered', async () => {
+        const backend = new AcpSdkBackend({ command: 'agent' });
+        const sent: unknown[] = [];
+        const backendInternal = backend as unknown as {
+            transport: { sendRequest: (method: string, params: unknown) => Promise<unknown>; close: () => Promise<void> } | null;
+            activePromptRequests: number;
+            finishPromptRequest: (epoch: number) => void;
+        };
+        backendInternal.activePromptRequests = 1;
+        backendInternal.transport = {
+            sendRequest: async (method, params) => { sent.push([method, params]); return {}; },
+            close: async () => {}
+        };
+
+        await backend.setMode('session-1', 'default', { afterAnswer: true });
+        expect(sent).toEqual([['session/set_mode', { sessionId: 'session-1', modeId: 'default' }]]);
+
+        const waiting = backend.setMode('session-1', 'plan');
+        await Promise.resolve();
+        expect(sent).toHaveLength(1);
+        backendInternal.finishPromptRequest(0);
+        await waiting;
+        expect(sent).toHaveLength(2);
     });
 
     it('softSteerPrompt awaits session/prompt completion', async () => {

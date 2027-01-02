@@ -15,9 +15,9 @@ import {
     BranchConversationRequestSchema,
     ImplementCodexPlanRequestSchema,
     InitChunkedUploadRequestSchema,
-    getPermissionModesForFlavor,
+    getPermissionModesForSession,
     canArchiveSession,
-    isPermissionModeAllowedForFlavor,
+    isPermissionModeAvailableForSession,
     RenameSessionRequestSchema,
     resolveMaxUploadBytes,
     SetSessionPinnedRequestSchema,
@@ -76,6 +76,7 @@ const MAX_CONTENT_SEARCH_QUERY_CHARACTERS = 200
 
 export type SessionsRouteOptions = {
     isGithubPrAwarenessEnabled?: () => boolean
+    getSessionScheduleCursor?: (namespace: string) => string | undefined
 }
 
 function defaultGithubPrAwarenessEnabled(): boolean {
@@ -253,13 +254,17 @@ export function createSessionsRoutes(
         if (limit !== null) {
             sessionRecords = sessionRecords.slice(0, limit)
         }
-        const scheduledCounts = engine.getFutureScheduledMessageCounts(sessionRecords.map((session) => session.id))
-        const nextScheduledAt = engine.getNextScheduledAtBySessionIds(sessionRecords.map((session) => session.id))
+        const sessionIds = sessionRecords.map((session) => session.id)
+        // Read the cursor before the schedule aggregates in the same synchronous turn.
+        // An await between them would allow a broadcast to split the snapshot.
+        const sessionScheduleCursor = options.getSessionScheduleCursor?.(namespace)
+        const now = Date.now()
+        const scheduledCounts = engine.getFutureScheduledMessageCounts(sessionIds, now)
+        const nextScheduledAt = engine.getNextScheduledAtBySessionIds(sessionIds, now)
         // Watermark BEFORE reading jobs. If a mutation lands between read and
         // allocate, SSE gets version V with the new value while this response
         // would return the older value labeled V+1 — useSSE then rejects the
         // real patch as stale. Allocate first so concurrent emits always win.
-        const sessionIds = sessionRecords.map((session) => session.id)
         const attachedJobVersions = new Map(
             sessionIds.map((id) => [id, engine.allocateAttachedJobVersion(id)])
         )
@@ -277,7 +282,7 @@ export function createSessionsRoutes(
             }
         })
 
-        return c.json({ sessions, serverTime: Date.now(), hubGeneration: engine.hubGeneration })
+        return c.json({ sessions, sessionScheduleCursor, serverTime: Date.now(), hubGeneration: engine.hubGeneration })
     })
 
     // Keyword inventory search — not recency-bounded like list_peers / GET ?limit=.
@@ -785,8 +790,19 @@ export function createSessionsRoutes(
 
         const { permissionMode } = parsed.data
         if (permissionMode !== undefined) {
+            // The body carries the session's current mode (the web resumes an
+            // inactive session with it); the engine resolves it onto a
+            // launchable mode before spawn. An echo of that stored mode stays
+            // acceptable after the CLI stopped advertising it (agy `auto`) —
+            // the engine downgrades the launch onto a launchable mode.
             const flavor = sessionResult.session.metadata?.flavor ?? 'claude'
-            if (!isPermissionModeAllowedForFlavor(permissionMode, flavor)) {
+            const storedMode = sessionResult.session.permissionMode
+                ?? sessionResult.session.metadata?.preferredPermissionMode
+            const isStoredEcho = permissionMode === storedMode
+            if (!isStoredEcho && !isPermissionModeAvailableForSession(permissionMode, {
+                flavor,
+                agyAvailableModes: sessionResult.session.metadata?.agyAvailableModes
+            })) {
                 return c.json({ error: 'Invalid permission mode for session flavor' }, 400)
             }
         }
@@ -1488,12 +1504,18 @@ export function createSessionsRoutes(
         const flavor = sessionResult.session.metadata?.flavor ?? 'claude'
         const mode = parsed.data.mode
 
-        const allowedModes = getPermissionModesForFlavor(flavor)
+        const availability = {
+            flavor,
+            // The list belongs to the running agy process: the next one starts
+            // without Auto and advertises its own modes.
+            agyAvailableModes: sessionResult.session.active ? sessionResult.session.metadata?.agyAvailableModes : undefined
+        }
+        const allowedModes = getPermissionModesForSession(availability)
         if (allowedModes.length === 0) {
             return c.json({ error: 'Permission mode not supported for session flavor' }, 400)
         }
 
-        if (!isPermissionModeAllowedForFlavor(mode, flavor)) {
+        if (!isPermissionModeAvailableForSession(mode, availability)) {
             return c.json({ error: 'Invalid permission mode for session flavor' }, 400)
         }
         if (flavor === 'opencode' && mode === 'plan' && sessionResult.session.agentState?.controlledByUser === true && !sessionResult.session.metadata?.capabilities?.concurrentClients) {

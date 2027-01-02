@@ -11,7 +11,7 @@ import {
     isRedundantGoalStatusEventContent,
     unwrapRoleWrappedRecordEnvelope
 } from '@hapi/protocol/messages'
-import { AGENT_MESSAGE_PAYLOAD_TYPE, isObject, isSessionReceiptMessageLocalId } from '@hapi/protocol'
+import { AGENT_MESSAGE_PAYLOAD_TYPE, isObject, isSessionReceiptMessageLocalId, steersExplicitRequestToRuntime } from '@hapi/protocol'
 import type {
     MessageContextResponse,
     MessageDeliveryMode,
@@ -27,6 +27,7 @@ import type { InputTranslationService } from './inputTranslation'
 
 type StoredMessageForDelivery = ReturnType<Store['messages']['getMessages']>[number]
 type MessagePosition = { at: number; seq: number }
+type PageEpochs = Pick<MessagesResponse['page'], 'epoch' | 'rewriteEpoch'>
 
 // Search jumps only need a compact render window around the hit. Keeping this
 // bounded to 41 rows avoids transferring large historical attachments and
@@ -179,7 +180,8 @@ function getNormalizedDeliveryMode(
         return 'queue'
     }
 
-    return isObject(metadata) && metadata.flavor === 'pi' ? 'steer' : 'queue'
+    return isObject(metadata) && typeof metadata.flavor === 'string'
+        && steersExplicitRequestToRuntime(metadata.flavor) ? 'steer' : 'queue'
 }
 
 /**
@@ -215,8 +217,8 @@ function contentForDeferredDelivery(content: unknown): unknown {
 }
 
 export class MessageService {
-    /** One scheduled-matured SSE per localId per hub process (cleared on cancel/consume paths here). */
-    private readonly scheduledMatureNotifiedLocalIds = new Set<string>()
+    // Only due, still-queued rows from the last sweep. A different owner gets its own notification.
+    private dueMessageNotifications = new Map<string, { sessionId: string; released: boolean }>()
     private readonly activeIndeterminateRetries = new Set<string>()
     /**
      * Per-session send chain used while input translation is on, so a slow
@@ -233,12 +235,6 @@ export class MessageService {
         /** Hub-wide `translateInputByDefault`, used when a session has no explicit choice. */
         private readonly readTranslateInputDefault?: () => Promise<boolean>
     ) {
-    }
-
-    private forgetScheduledMatureNotified(localIds: Iterable<string>): void {
-        for (const localId of localIds) {
-            this.scheduledMatureNotifiedLocalIds.delete(localId)
-        }
     }
 
     private recordConsumedAcknowledgement(
@@ -397,23 +393,25 @@ export class MessageService {
         }
     ): MessagesResponse {
         const epoch = this.store.messages.getMessageEpoch(sessionId)
+        const rewriteEpoch = this.store.messages.getMessageRewriteEpoch(sessionId, epoch)
+        const epochs = rewriteEpoch === epoch ? { epoch } : { epoch, rewriteEpoch }
         if (options.after) {
             if (options.epoch !== undefined && options.epoch !== null && options.epoch !== epoch) {
-                return this.getLatestOrBeforeMessagesPage(sessionId, options.limit, null, epoch, true)
+                return this.getLatestOrBeforeMessagesPage(sessionId, options.limit, null, epochs, true)
             }
             return this.getAfterMessagesPage(
                 sessionId,
                 options.limit,
                 options.after,
                 options.until ?? null,
-                epoch
+                epochs
             )
         }
         return this.getLatestOrBeforeMessagesPage(
             sessionId,
             options.limit,
             options.before ?? null,
-            epoch,
+            epochs,
             false
         )
     }
@@ -422,7 +420,7 @@ export class MessageService {
         sessionId: string,
         limit: number,
         requestedBefore: MessagePosition | null,
-        epoch: number,
+        epochs: PageEpochs,
         reset: boolean
     ): MessagesResponse {
         const direction = requestedBefore ? 'before' as const : 'latest' as const
@@ -500,7 +498,7 @@ export class MessageService {
                 ...(direction === 'latest' ? { readThroughRevision: this.store.sessions.getSession(sessionId)?.contentRevision ?? 0 } : {}),
                 direction,
                 limit,
-                epoch,
+                ...epochs,
                 reset,
                 nextBeforeSeq: oldestSeq,
                 nextBeforeAt: oldestPositionAt,
@@ -523,7 +521,7 @@ export class MessageService {
         limit: number,
         after: MessagePosition,
         requestedUntil: MessagePosition | null,
-        epoch: number
+        epochs: PageEpochs
     ): MessagesResponse {
         const currentHead = this.store.messages.getNewestMessagePosition(sessionId)
         const snapshotHead = currentHead && requestedUntil
@@ -539,7 +537,7 @@ export class MessageService {
                     readThroughRevision,
                     direction: 'after',
                     limit,
-                    epoch,
+                    ...epochs,
                     reset: false,
                     nextBeforeSeq: null,
                     nextBeforeAt: null,
@@ -573,7 +571,7 @@ export class MessageService {
                 ...(!hasMore && readThroughRevision !== undefined ? { readThroughRevision } : {}),
                 direction: 'after',
                 limit,
-                epoch,
+                ...epochs,
                 reset: false,
                 nextBeforeSeq: null,
                 nextBeforeAt: null,
@@ -722,7 +720,6 @@ export class MessageService {
         const now = Date.now()
         if (scheduledAt !== null && scheduledAt > now) {
             this.store.messages.deleteQueuedMessageById(sessionId, resolvedId)
-            this.forgetScheduledMatureNotified([localId])
             this.publisher.emit({
                 type: 'message-cancelled',
                 sessionId,
@@ -751,7 +748,6 @@ export class MessageService {
             const recheck = this.store.messages.lookupQueuedMessage(sessionId, resolvedId)
             if (recheck.status === 'invoked') {
                 // CLI beat us — treat identically to Race-B (ack returned not-found).
-                this.forgetScheduledMatureNotified([localId])
                 this.publisher.emit({
                     type: 'messages-consumed',
                     sessionId,
@@ -761,7 +757,6 @@ export class MessageService {
                 return recheck
             }
             // Row is gone (absent) — clean cancel.
-            this.forgetScheduledMatureNotified([localId])
             this.publisher.emit({
                 type: 'message-cancelled',
                 sessionId,
@@ -806,10 +801,8 @@ export class MessageService {
             // Never broadcast a cancellation over an already-invoked row.
             const settled = this.store.messages.getMessageById(sessionId, resolvedId)
             if (settled && settled.invokedAt === null) return { status: 'busy', localId }
-            this.forgetScheduledMatureNotified([localId])
             return settled ? { status: 'invoked', message: settled } : { status: 'cancelled', localId: null }
         }
-        this.forgetScheduledMatureNotified([localId])
         this.publisher.emit({
             type: 'message-cancelled',
             sessionId,
@@ -1221,7 +1214,6 @@ export class MessageService {
         this.store.messages.markMessagesInvoked(sessionId, localIds, invokedAt, { agentDelivered: false })
         // Record that THIS invokedAt came from the sweep, not a runtime ACK.
         this.store.messages.markMessagesSwept(sessionId, localIds, invokedAt)
-        this.forgetScheduledMatureNotified(localIds)
         this.publisher.emit({ type: 'messages-consumed', sessionId, localIds, invokedAt })
         return { localIds, invokedAt }
     }
@@ -1296,20 +1288,26 @@ export class MessageService {
         const mature = this.store.messages.getMatureScheduledMessages(now)
         const maturedSessionIds = new Set<string>()
         const deliveryGateBySession = new Map<string, boolean>()
+        const dueMessageNotifications = new Map<string, { sessionId: string; released: boolean }>()
+        const heldScheduleChanges = new Set<string>()
         for (const msg of mature) {
             let deliveryGated = deliveryGateBySession.get(msg.sessionId)
             if (deliveryGated === undefined) {
                 deliveryGated = this.store.isOpenCodeClearDeliveryGated(msg.sessionId)
                 deliveryGateBySession.set(msg.sessionId, deliveryGated)
             }
-            if (skipSessionIds?.has(msg.sessionId) || deliveryGated) {
-                continue
+            const held = skipSessionIds?.has(msg.sessionId) || deliveryGated
+            if (typeof msg.localId === 'string') {
+                const last = this.dueMessageNotifications.get(msg.id)
+                const previous = last?.sessionId === msg.sessionId ? last : undefined
+                dueMessageNotifications.set(msg.id, {
+                    sessionId: msg.sessionId,
+                    released: !held || previous?.released === true
+                })
+                if (held && !previous) heldScheduleChanges.add(msg.sessionId)
+                if (!held && !previous?.released) maturedSessionIds.add(msg.sessionId)
             }
-            const localId = msg.localId
-            if (typeof localId === 'string' && !this.scheduledMatureNotifiedLocalIds.has(localId)) {
-                this.scheduledMatureNotifiedLocalIds.add(localId)
-                maturedSessionIds.add(msg.sessionId)
-            }
+            if (held) continue
             const update = {
                 id: msg.id,
                 seq: msg.seq,
@@ -1329,6 +1327,12 @@ export class MessageService {
             this.io.of('/cli').to(`session:${msg.sessionId}`).emit('update', update)
             // NOTE: do NOT call markMessagesInvoked here (pitfall #2).
             // CLI ack (messages-consumed) will handle invoked_at stamping.
+        }
+        this.dueMessageNotifications = dueMessageNotifications
+        for (const sessionId of heldScheduleChanges) {
+            if (!maturedSessionIds.has(sessionId)) {
+                this.publisher.emit({ type: 'session-schedule-updated', sessionId })
+            }
         }
         for (const sessionId of maturedSessionIds) {
             this.publisher.emit({ type: 'scheduled-matured', sessionId })

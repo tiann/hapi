@@ -18,6 +18,13 @@ describe('newSessionFormDraft', () => {
         clearNewSessionFormDraft()
     })
 
+    it('drops agy Auto from a saved draft because Auto is advertised per session, not at launch', () => {
+        sessionStorage.setItem('hapi:new-session-form-draft', JSON.stringify({
+            agent: 'agy', model: 'auto', nativePermissionMode: 'auto'
+        }))
+        expect(loadNewSessionFormDraft()).toMatchObject({ nativePermissionMode: 'request-review' })
+    })
+
     it('restores an Antigravity draft from the YOLO-toggle era with a mode agy accepts', () => {
         sessionStorage.setItem('hapi:new-session-form-draft', JSON.stringify({ agent: 'agy', model: 'auto', yoloMode: false }))
         expect(loadNewSessionFormDraft()).toMatchObject({ nativePermissionMode: 'request-review' })
