@@ -1,11 +1,17 @@
 import { describe, expect, test } from 'bun:test'
 import {
     Flavors,
+    getArchivedFork,
     getFlavorForNativeIdField,
     getRewindHistoryRestore,
     getRewindProtocol,
     getRewindStopPreparation,
+    getForkChild,
+    getForkPreviewCut,
+    getForkWhileRunning,
+    getSessionListFork,
     getFlavorLabel,
+    getLaunchablePermissionModesForFlavor,
     getLegacyNativeIdFieldsInDisplayOrder,
     getNativeChatStore,
     getNativeIdDedupPolicy,
@@ -127,6 +133,33 @@ describe('new-session form mode source', () => {
     })
 })
 
+describe('launch permission catalog', () => {
+    test('agy auto is a session mode only: the launch catalog excludes it', () => {
+        expect(getPermissionModesForFlavor('agy')).toContain('auto')
+        expect(Flavors.agy.launchPermissionModes).toEqual(
+            ['request-review', 'acceptEdits', 'plan', 'always-proceed']
+        )
+        expect(getLaunchablePermissionModesForFlavor('agy')).toEqual(
+            ['request-review', 'acceptEdits', 'plan', 'always-proceed']
+        )
+        expect(Flavors.agy.allowsLaunchPermissionMode('auto')).toBe(false)
+    })
+
+    test('every launchable mode is offered; launch equals offer except where a flavor narrows it', () => {
+        for (const flavor of AGENT_FLAVORS) {
+            const launchable = getLaunchablePermissionModesForFlavor(flavor)
+            for (const mode of launchable) {
+                expect(getPermissionModesForFlavor(flavor)).toContain(mode)
+            }
+            if (flavor === 'agy' || flavor === 'dsh') continue
+            expect(launchable).toEqual([...getPermissionModesForFlavor(flavor)])
+        }
+        // DSH's spawn presets are launcher-only; nothing is offered, so nothing
+        // is launchable through the shared default resolution.
+        expect(getLaunchablePermissionModesForFlavor('dsh')).toEqual([])
+    })
+})
+
 describe('YOLO toggle migration', () => {
     test('a flavor that migrates the saved toggle maps it to its auto-approve mode', () => {
         for (const flavor of ['agy', 'claude', 'codex', 'cursor'] as const) {
@@ -155,11 +188,30 @@ describe('unregistered flavors', () => {
         expect(isSteeringSupportedForSession({ flavor })).toBe(false)
     })
 
+    // Clients pass the raw metadata flavor, so an unregistered value must
+    // offer no fork path; the hub resolves the flavor before it forks a child.
+    test.each(UNREGISTERED)('%p declares no fork behavior', (flavor) => {
+        expect(getArchivedFork(flavor)).toBeNull()
+        expect(getForkWhileRunning(flavor)).toBeNull()
+        expect(getForkPreviewCut(flavor)).toBeNull()
+        expect(getForkChild(flavor)).toBeNull()
+        expect(getSessionListFork(flavor)).toBeNull()
+    })
+
     test.each(UNREGISTERED)('%p keeps the Claude permission mode list', (flavor) => {
         expect(getPermissionModesForFlavor(flavor)).toEqual(getPermissionModesForFlavor('claude'))
         expect(getPermissionModeOptionsForFlavor(flavor)).toEqual(getPermissionModeOptionsForFlavor('claude'))
         for (const mode of PERMISSION_MODES) {
             expect(isPermissionModeAllowedForFlavor(mode, flavor)).toBe(isPermissionModeAllowedForFlavor(mode, 'claude'))
+        }
+    })
+})
+
+describe('fork child traits', () => {
+    test('agy is the only flavor whose fork RPC needs a stable transcript tail', () => {
+        expect(getForkChild('agy')).toMatchObject({ stableTranscriptTail: true })
+        for (const flavor of AGENT_FLAVORS.filter((candidate) => candidate !== 'agy')) {
+            expect(getForkChild(flavor)?.stableTranscriptTail ?? false).toBe(false)
         }
     })
 })

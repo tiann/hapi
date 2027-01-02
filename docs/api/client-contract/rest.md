@@ -44,13 +44,15 @@ Source: `hub/src/web/routes/sessions.ts`; shapes `SessionSchema` (`shared/src/sc
 
 | Method & path | Request | Response |
 |---|---|---|
-| `GET /api/sessions` | Query: `limit?` (1–500), `order?=updatedAt` | `{sessions: (SessionSummary & {futureScheduledMessageCount, nextScheduledAt})[], serverTime: number}` — Hub epoch milliseconds at response time; use this clock to age job heartbeats. |
+| `GET /api/sessions` | Query: `limit?` (1–500), `order?=updatedAt` | `{sessions: (SessionSummary & {futureScheduledMessageCount, nextScheduledAt})[], sessionScheduleCursor?: string, serverTime: number}` — `sessionScheduleCursor` is the SSE position covered by the list's scheduled-message fields; `serverTime` is Hub epoch milliseconds at response time; use this clock to age job heartbeats. |
 | `GET /api/sessions/content-search` | Query: `query`, `limit?` (1–100, default 50), repeated `sessionId?` to scope | `SessionContentSearchResponse` `{results: [{session: SessionSummary, match}], hasPotentiallyIncompleteResults}` — message-text search across sessions |
 | `POST /api/sessions/content-search` | `{query, limit?, sessionIds?: string[]}` | Same as `GET`; use for long `sessionIds` scopes (`413` above the body limit) |
 | `GET /api/sessions/:id/content-search` | Query: `query`, `limit?` (1–1000) | `SessionContentMatchesResponse` `{matches, total, hasPotentiallyIncompleteResults}` — matches inside one session; empty `query` returns no matches |
 | `PUT /api/sessions/:id/read-state` | `{type: "read", readRevision, expectedVersion}` or `{type: "unread", expectedVersion}` | `{status, contentRevision, readState}`; see [Read state](./read-state.md) |
 | `GET /api/sessions/:id` | — | `{session: Session}` (full record incl. `metadata`, `agentState`, `todos`, versions) |
 | `GET /api/sessions/scratchlist-status` | — | `{sessionIds: string[]}` — session IDs in the caller's namespace with at least one scratchlist entry |
+
+The optional `sessionScheduleCursor` identifies the SSE position covered by the list's scheduled-message fields. See [Scheduled-message list updates](./sse.md#scheduled-message-list-updates) for how the web reconciles it with message events.
 
 Default list order is `globalPinned` → `pinned` →
 `lastUserMessageAt ?? createdAt` descending, then `createdAt` descending and
@@ -76,15 +78,16 @@ Source: `hub/src/web/routes/sessions.ts`; request schemas in `shared/src/apiType
 
 | Method & path | Request | Response |
 |---|---|---|
-| `POST /api/sessions/:id/resume` | `{permissionMode?}` (`ResumeSessionRequestSchema`) | `{type: 'success', sessionId}` |
+| `POST /api/sessions/:id/resume` | `{permissionMode?}` (`ResumeSessionRequestSchema`) | `{type: 'success', sessionId}`. The body mode must be valid for the session (agy `auto` only when `metadata.agyAvailableModes` advertises it or it echoes the session's stored mode, else 400) and is resolved onto a launchable mode before the agent is launched (agy `auto` → `request-review`). |
 | `POST /api/sessions/:id/reopen` | `{}` | `{ok: true, sessionId, resumed: boolean, cursorSessionProtocol?}` (`ReopenSessionResponseSchema`); `422 {error, missing[]}` if metadata is incomplete |
 | `POST /api/sessions/:id/abort` | `{}` | `{ok: true}` (active sessions only) |
-| `POST /api/sessions/:id/archive` | `{}` | `{ok: true}` or `{ok: true, alreadyArchived: true}`; 409 for a plain inactive session; unconfirmed Runner cleanup returns 409 `archive-cleanup-unconfirmed` or 503 `archive-cleanup-unavailable` / `archive-cleanup-timeout` |
+| `POST /api/sessions/:id/archive` | `{groupLeaderId?}` (`ArchiveSessionRequestSchema`) | `{ok: true}` or `{ok: true, alreadyArchived: true}`; 409 for a plain inactive session, `group_changed` when the session is not in the group of `groupLeaderId` anymore (`null`: when it is in a group), or `group_members_running` when it is `null` and a member of the session is running or starting; unconfirmed Runner cleanup returns 409 `archive-cleanup-unconfirmed` or 503 `archive-cleanup-unavailable` / `archive-cleanup-timeout` |
 | `DELETE /api/sessions/:id` | — | `{ok: true}`; 409 while active (archive first) |
 | `PATCH /api/sessions/:id` | `{name?, titleLocked?}` (at least one; name: 1–255 chars; lock: boolean) | `{ok: true}` (rename) |
 | `PATCH /api/sessions/:id/summary` | `{text, titleLocked?}` (text: 1–255 chars; lock: boolean) | `{ok: true}` |
 | `PUT /api/sessions/:id/pin` | `{mode: 'none'\|'project'\|'global'}` | `{ok: true}` |
 | `POST /api/sessions/:id/switch` | `{}` | `{ok: true}` — hands terminal-controlled session over to remote control |
+| `POST /api/sessions/:id/group` | `SessionGroupRequestSchema` (`join` + `leaderId`, `leave`, or `ungroup`) | `SessionGroupResponse` (`{ok: true, groupLeaderId?}` or `{ok: true, released}`); 400 invalid body; 404 `group_leader_not_found`; 409 `group_leader_invalid` / `group_has_members`; 500 `group_update_failed` |
 | `POST /api/sessions/:id/clear` | `{}` | `{sessionId}` — shared sessions only; resume inactive sessions through the Runner first, then create a new root; navigate only the initiating view |
 | `POST /api/sessions/:id/title-suggestion` | — | `{title}`; errors pass through 422/429/500/503 |
 | `GET /api/sessions/:id/slash-commands` | — | `SlashCommandsResponse` `{success, commands?, error?}` |
@@ -104,19 +107,19 @@ Source: `hub/src/web/routes/sessionReceipts.ts`; schemas `RegisterSessionReceipt
 |---|---|---|
 | `POST /api/sessions/:id/receipts` | `{parentSessionId, taskLocalId, kind: 'turn_end'}` — `:id` is the session that was messaged, `parentSessionId` the one its reply is posted into, `taskLocalId` the message the receipt answers | `201 {receipt}` (`{id, childSessionId, parentSessionId, taskLocalId, kind, state, createdAt, deliveredAt}`); 404 `task_not_found` when the message is not in the session's transcript; 404 `parent_not_found` when the parent is not a session of the caller's namespace; 429 `too_many_pending_receipts` |
 
-Idempotent per (session, parent, message): a second registration returns the first receipt. Both sessions have to belong to the caller's namespace. When the session's turn ends, the hub posts its latest reply into the parent as a message whose `localId` is `hapi-receipt:<receipt id>`.
+Idempotent per (session, parent, message): a second registration returns the first receipt. Both sessions have to belong to the caller's namespace. When the session's turn ends, the hub posts its reply into the parent as a message whose `localId` starts with `hapi-receipt:`. Receipts between the same two sessions that can be answered at the same time share one message.
 
 ### Portable conversation branches
 
 Source: `hub/src/web/routes/sessions.ts`; schema `BranchConversationRequestSchema` (`shared/src/apiTypes.ts`).
 
-`POST /api/sessions/:id/branch` accepts `{requestId, messageLocalId? | messageId?, boundary?: 'before'|'after', agent: 'claude'|'codex', model?, workspace?: 'current'|'worktree', worktreeName?, instruction}`. Invalid options return `400`; a rejected launch returns `409 {error}`.
+`POST /api/sessions/:id/branch` accepts `{requestId, messageLocalId? | messageId?, boundary?: 'before'|'after', agent: 'claude'|'codex'|'cursor', model?, workspace?: 'current'|'worktree', worktreeName?, instruction}`. Invalid options return `400`; a rejected launch returns `409 {error}`.
 
 - `requestId` is a UUID. Reusing it with identical options returns the same child, including after a hub restart; different options are rejected. Keep it when retrying a lost response.
-- The source may be active or inactive, but must be idle, have no queued input, and belong to the authenticated namespace. Its machine must be online for a new launch. Initial sources and targets are Claude Code and Codex.
+- The source may be active or inactive, but must be idle, have no queued input, and belong to the authenticated namespace. Its machine must be online for a new launch. Sources are Claude Code, Codex, Cursor and Pi; targets are Claude Code, Codex and Cursor. An imported Pi source with an image inside the chosen prefix must branch from an earlier boundary.
 - `messageLocalId` (client local id) or `messageId` (hub message id; specify at most one) identifies an invoked user message. `before` excludes it; `after` includes it and subsequent output up to the next invoked user message. Omitting the id selects the idle tail.
 - A fresh target receives one queued user prompt containing allowlisted visible prose/tool observations and the required new `instruction`. Native session ids, reasoning, private system events and pending input are not copied. Attachments and references larger than 256 KiB are rejected rather than silently omitted/truncated.
-- Files are not rewound. `current` shares the source directory; `worktree` uses the existing runner worktree behavior at current Git HEAD and does not copy uncommitted changes.
+- Files are not rewound. `current` shares the source directory (for a Cursor source that ran in a native worktree HAPI has no record of, that is the session's recorded checkout, not the worktree); `worktree` uses the existing runner worktree behavior at current Git HEAD and does not copy uncommitted changes.
 - Response: `{sessionId, warning?}`. Navigate to that child even when `warning` reports an uncertain launch; inspect it before creating another branch. Ambiguous launches retain the child and its instruction. A confirmed pre-exec rejection returns 409 and removes the unused stub.
 - `metadata.forkedFrom` and `metadata.conversationBranch` record provenance, cutoff, import mode and launch state. Existing native `/fork` semantics are unchanged; this endpoint deliberately uses portable reference context even when targeting the same harness.
 
@@ -147,12 +150,14 @@ candidate. `canceled` can instead mean withdrawal after a transport disconnect.
 
 | Method & path | Request | Response |
 |---|---|---|
-| `POST /api/sessions/:id/permissions/:requestId/approve` | `{mode?, allowTools?: string[], decision?, answers?}` | `{ok: true}` |
-| `POST /api/sessions/:id/permissions/:requestId/deny` | `{decision?}` | `{ok: true}` |
+| `POST /api/sessions/:id/permissions/:requestId/approve` | `{mode?, allowTools?: string[], decision?, answers?, instanceId?}` | `{ok: true, acknowledgement?}` |
+| `POST /api/sessions/:id/permissions/:requestId/deny` | `{decision?, instanceId?}` | `{ok: true, acknowledgement?}` |
 
 - `decision`: `'approved' | 'approved_for_session' | 'denied' | 'abort'`.
-- `mode`: optionally switch permission mode while approving; validated against the session flavor.
+- `mode`: optionally switch permission mode while approving; validated against the session flavor. agy `auto` is rejected here; switch to it with `permission-mode` below.
 - `answers` has **two formats**, matching the requesting tool: flat `Record<string, string[]>` (AskUserQuestion) or nested `Record<string, {answers: string[]}>` (request_user_input). Both routes 404 with `Request not found` if the id is not currently pending, and 409 `session_inactive` when the session is inactive.
+- `instanceId` is optional. For a Codex async question, send the issuance id from `session.agentState.requests[requestId].instanceId`. The response carries `acknowledgement: {requestId, instanceId}` only when the runner confirms that same issuance; without an acknowledgement, the answer was submitted but not confirmed as consumed.
+- A Codex async question also returns 404 when the runner reports the question no longer pending (runner reason `Permission request not found or already resolved`; older runners answer `Request already resolved or submitted`, which the hub maps to the same 404, surfaced as `Permission request is no longer active: <requestId>`), and 409 `{error, code: 'codex_question_reissued'}` when the issuance id is stale. A rejected reply returns 422: `Question already submitted or unavailable` for a duplicate submission still in flight or a closed question manager, `An answer is required` when the runner received no answer, and `The agent rejected the answer` for any other runner rejection. A successful HTTP response alone does not settle the question; wait for the transcript result.
 
 ### Session config — mode / model / effort (per flavor)
 
@@ -160,7 +165,7 @@ Source: `hub/src/web/routes/sessions.ts`; flavor gates in `shared/src/modes.ts` 
 
 | Method & path | Request | Applies to |
 |---|---|---|
-| `POST /api/sessions/:id/permission-mode` | `{mode: PermissionMode}` | All flavors except `pi` and `dsh` (per-flavor allowed sets in `modes.ts`) |
+| `POST /api/sessions/:id/permission-mode` | `{mode: PermissionMode}` | All flavors except `pi` and `dsh` (per-flavor allowed sets in `modes.ts`). agy `auto` additionally requires an active session whose advertised modes (`metadata.agyAvailableModes`) include `auto`; otherwise 400 `Invalid permission mode for session flavor`. |
 | `POST /api/sessions/:id/model` | `{model: string \| {provider, modelId} \| null, effort?: string \| null}` | Flavors with `supportsModelChange` (not `dsh`); remote-only for claude, codex, copilot, cursor, grok, kimi and opencode. Only claude and agy accept `effort` with a model change. |
 | `POST /api/sessions/:id/effort` | `{effort: string \| null}` | agy, claude, copilot, grok, kimi, pi (`supportsEffort`); remote-only for claude, copilot, grok and kimi |
 | `POST /api/sessions/:id/model-reasoning-effort` | `{modelReasoningEffort: string \| null}` | codex, opencode (remote-only) |
@@ -433,9 +438,10 @@ order `name`, `summary`, `promptTitle`, then the path fallback. Because
 `promptTitle` is separate from `summary`, it never blocks generated or native titles.
 
 `metadata.groupLeaderId` is an optional, Hub-owned session id carried on both
-the session and its list summary. It is set once, when the session is created
-through `POST /api/machines/:id/spawn` with a `parentSessionId`, and agent
-metadata writes cannot set or clear it. The session it names is the leader of
+the session and its list summary. It is set when the session is created through
+`POST /api/machines/:id/spawn` with a `parentSessionId` and changed through
+`POST /api/sessions/:id/group`. Agent metadata writes cannot set or clear it.
+The session it names is the leader of
 a two-level group and never has a `groupLeaderId` of its own. Clients may nest
 members under the leader; a client that ignores the field lists them as
 ordinary sessions. The leader can be deleted, so the id may not resolve.

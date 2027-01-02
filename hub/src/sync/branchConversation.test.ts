@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'bun:test'
+import { mock, describe, expect, it } from 'bun:test'
 import { BranchConversationRequestSchema, CreateOrLoadSessionRequestSchema, type BranchConversationRequest } from '@hapi/protocol/apiTypes'
 import { Store } from '../store'
 import { RpcRegistry } from '../socket/rpcRegistry'
@@ -10,14 +10,15 @@ const request: BranchConversationRequest = {
     requestId: 'b428e5be-dc54-4edc-9903-59250c1b5c31', messageLocalId: 'second', boundary: 'before',
     agent: 'codex', model: 'target-model', workspace: 'worktree', instruction: 'Try the other implementation'
 }
-function fixture() {
+function fixture(flavor: 'claude' | 'pi' | 'opencode' = 'claude') {
     const store = new Store(':memory:')
     const io = { of: () => ({ to: () => ({ emit() {} }) }) }
     const engine = new SyncEngine(store, io as never, new RpcRegistry(), { broadcast() {} } as never)
     engine.getOrCreateMachine('machine', { host: 'test', platform: 'linux', happyCliVersion: 'test' }, null, 'default')
     engine.handleMachineAlive({ machineId: 'machine', time: Date.now() })
     const source = engine.getOrCreateSession('source', {
-        path: '/tmp/work', host: 'test', machineId: 'machine', flavor: 'claude', claudeSessionId: 'private-native-id'
+        path: '/tmp/work', host: 'test', machineId: 'machine', flavor,
+        ...(flavor === 'claude' ? { claudeSessionId: 'private-native-id' } : flavor === 'pi' ? { piSessionId: 'pi-native-id' } : {})
     }, { controlledByUser: false }, 'default')
     engine.handleSessionAlive({ sid: source.id, time: Date.now(), thinking: false, mode: 'remote' })
     for (const id of ['first', 'second']) {
@@ -29,9 +30,78 @@ function fixture() {
     return { store, engine, source, rpc }
 }
 describe('portable branch lifecycle', () => {
+    it('branches a Cursor native worktree into Cursor with the Cursor catalog', async () => {
+        const { engine, rpc } = fixture()
+        const source = engine.getOrCreateSession('cursor-source', {
+            path: '/tmp/work', host: 'test', machineId: 'machine', flavor: 'cursor',
+            worktree: { basePath: '/tmp/work', branch: 'wt', name: 'wt', worktreePath: '/tmp/cursor-wt', cursorNative: true, createdAt: 1 }
+        }, { controlledByUser: false }, 'default')
+        engine.handleSessionAlive({ sid: source.id, time: Date.now(), thinking: false, mode: 'remote' })
+        rpc.listCursorModelsForMachine = async () => ({ success: true, availableModels: [{ modelId: 'composer-2', name: 'Composer 2' }] })
+        let spawned: unknown[] = []
+        rpc.spawnSession = async (...args) => { spawned = args; return { type: 'success', sessionId: args[17]! } }
+        try {
+            const result = await engine.branchConversation(source.id, 'default', {
+                ...request, messageLocalId: undefined, agent: 'cursor', model: 'composer-2', workspace: 'current'
+            })
+            expect(result.type).toBe('success')
+            expect(spawned.slice(1, 4)).toEqual(['/tmp/cursor-wt', 'cursor', 'composer-2'])
+        } finally { engine.stop() }
+    })
+    it('refuses a Cursor source whose record does not say who made the worktree', async () => {
+        const { engine, rpc } = fixture()
+        const source = engine.getOrCreateSession('old-cursor-source', {
+            path: '/tmp/work', host: 'test', machineId: 'machine', flavor: 'cursor',
+            worktree: { basePath: '/tmp/work', branch: 'wt', name: 'wt', worktreePath: '/tmp/wt', createdAt: 1 }
+        }, { controlledByUser: false }, 'default')
+        engine.handleSessionAlive({ sid: source.id, time: Date.now(), thinking: false, mode: 'remote' })
+        const spawn = rpc.spawnSession = mock(async () => ({ type: 'success' as const, sessionId: 'unused' }))
+        try {
+            const result = await engine.branchConversation(source.id, 'default', { ...request, messageLocalId: undefined })
+            expect(result).toEqual({ type: 'error', message: expect.stringContaining('which checkout') })
+            expect(spawn).not.toHaveBeenCalled()
+        } finally { engine.stop() }
+    })
+    it('never lets the runner recreate a missing source workspace for a current-directory branch', async () => {
+        const { engine, rpc, source } = fixture()
+        let spawned: unknown[] = []
+        rpc.spawnSession = async (...args) => { spawned = args; return { type: 'success', sessionId: args[17]! } }
+        try {
+            const result = await engine.branchConversation(source.id, 'default', { ...request, messageLocalId: undefined, workspace: 'current' })
+            expect(result.type).toBe('success')
+            expect(spawned[19]).toBe(false)
+        } finally { engine.stop() }
+    })
+    it('reports a deleted source workspace instead of a directory approval prompt', async () => {
+        const { engine, source, rpc } = fixture()
+        rpc.spawnSession = async () => ({ type: 'error', message: 'Directory creation requires approval: /tmp/work', code: 'directory_creation_required', childStarted: false })
+        try {
+            expect(await engine.branchConversation(source.id, 'default', request)).toEqual({ type: 'error', message: expect.stringMatching(/^Source workspace no longer exists: \//) })
+        } finally { engine.stop() }
+    })
+    it('keeps the working subdirectory of a session in a linked worktree', async () => {
+        const { engine, rpc } = fixture()
+        const source = engine.getOrCreateSession('subdir-source', {
+            path: '/tmp/wt/packages/app', host: 'test', machineId: 'machine', flavor: 'codex',
+            worktree: { basePath: '/tmp/work', branch: 'wt', name: 'wt', worktreePath: '/tmp/wt', createdAt: 1 }
+        }, { controlledByUser: false }, 'default')
+        engine.handleSessionAlive({ sid: source.id, time: Date.now(), thinking: false, mode: 'remote' })
+        let spawned: unknown[] = []
+        rpc.spawnSession = async (...args) => { spawned = args; return { type: 'success', sessionId: args[17]! } }
+        try {
+            const result = await engine.branchConversation(source.id, 'default', {
+                ...request, messageLocalId: undefined, workspace: 'current'
+            })
+            expect(result.type).toBe('success')
+            expect(spawned[1]).toBe('/tmp/wt/packages/app')
+        } finally { engine.stop() }
+    })
     it('accepts one stored or local boundary identifier, but not both', () => {
         expect(BranchConversationRequestSchema.safeParse({ ...request, messageLocalId: undefined, messageId: 'stored' }).success).toBe(true)
         expect(BranchConversationRequestSchema.safeParse({ ...request, messageId: 'stored' }).success).toBe(false)
+        expect(BranchConversationRequestSchema.safeParse({ ...request, worktreeName: '--yolo' }).success).toBe(false)
+        expect(BranchConversationRequestSchema.safeParse({ ...request, worktreeName: 'a&calc' }).success).toBe(false)
+        expect(BranchConversationRequestSchema.safeParse({ ...request, worktreeName: 'feature-1.x' }).success).toBe(true)
     })
     it('branches from a stored terminal message and retains its boundary provenance', async () => {
         const { store, engine, source, rpc } = fixture()
@@ -159,6 +229,55 @@ describe('portable branch lifecycle', () => {
         try {
             expect(await engine.branchConversation(source.id, 'default', request)).toEqual({ type: 'error', message: 'outside roots' })
             expect(engine.getSession(childId!)).toBeUndefined()
+        } finally { engine.stop() }
+    })
+    it('branches a live Pi source and carries its visible turns and tool observations into the child reference', async () => {
+        const { store, engine, source, rpc } = fixture('pi')
+        // Live Pi agent rows reach the hub in the codex payload envelope
+        // (cli/src/agent/messageConverter.ts), exactly like native Codex.
+        for (const data of [
+            { type: 'message', message: 'Pi replied' },
+            { type: 'reasoning', message: 'PRIVATE_THINKING' },
+            { type: 'tool-call', name: 'bash', callId: 'call-1', input: { command: 'ls' }, status: 'completed' },
+            { type: 'tool-call-result', callId: 'call-1', output: 'README.md', is_error: false }
+        ]) {
+            store.messages.addMessage(source.id, { role: 'agent', content: { type: 'codex', data } })
+        }
+        store.messages.addMessage(source.id, { role: 'user', content: { type: 'text', text: 'Follow-up' } }, 'pi-followup')
+        store.messages.markMessagesInvoked(source.id, ['pi-followup'], Date.now())
+        rpc.spawnSession = async (...args) => ({ type: 'success', sessionId: args[17]! })
+        try {
+            const result = await engine.branchConversation(source.id, 'default', { ...request, messageLocalId: 'pi-followup' })
+            expect(result.type).toBe('success')
+            if (result.type !== 'success') throw new Error(result.message)
+            const reference = JSON.stringify(store.messages.getAllMessages(result.sessionId))
+            expect(reference).toContain('Pi replied')
+            expect(reference).toContain('bash')
+            expect(reference).toContain('README.md')
+            expect(reference).not.toContain('PRIVATE_THINKING')
+            expect(reference).not.toContain('Follow-up')
+        } finally { engine.stop() }
+    })
+    it('lets non-Pi sources discuss the imported-Pi image marker as ordinary text', async () => {
+        const { store, engine, source, rpc } = fixture('claude')
+        store.messages.addMessage(source.id, { role: 'user', content: { type: 'text', text: 'The importer writes [Image attachment: image/png] into history' } })
+        store.messages.addMessage(source.id, { role: 'user', content: { type: 'text', text: 'Follow-up' } }, 'marker-followup')
+        store.messages.markMessagesInvoked(source.id, ['marker-followup'], Date.now())
+        rpc.spawnSession = async (...args) => ({ type: 'success', sessionId: args[17]! })
+        try {
+            const result = await engine.branchConversation(source.id, 'default', { ...request, messageLocalId: 'marker-followup' })
+            expect(result.type).toBe('success')
+            if (result.type !== 'success') throw new Error(result.message)
+            expect(JSON.stringify(store.messages.getAllMessages(result.sessionId))).toContain('[Image attachment: image/png]')
+        } finally { engine.stop() }
+    })
+    it('rejects unsupported source flavors with a flavor-agnostic error', async () => {
+        const { engine, source, rpc } = fixture('opencode')
+        rpc.spawnSession = async () => { throw new Error('unexpected spawn') }
+        try {
+            expect(await engine.branchConversation(source.id, 'default', request)).toEqual({
+                type: 'error', message: "This session's agent cannot be a portable branch source"
+            })
         } finally { engine.stop() }
     })
     it('preserves provenance across sparse and stale CLI metadata updates', () => {

@@ -48,7 +48,8 @@ export const OpencodeClearOperationSchema = z.object({
     replacementSessionId: z.string(),
     state: z.enum(['reserved', 'abort-needed', 'cleanup-confirmed', 'finalizing', 'pending', 'failed', 'completed', 'aborted']),
     updatedAt: z.number(),
-    error: z.string().optional()
+    error: z.string().optional(),
+    abortInvalidationPending: z.literal(true).optional()
 })
 export type OpencodeClearOperation = z.infer<typeof OpencodeClearOperationSchema>
 
@@ -67,6 +68,8 @@ export const WorktreeMetadataSchema = z.object({
     branch: z.string(),
     name: z.string(),
     worktreePath: z.string().optional(),
+    /** Cursor made this worktree itself: the session's `path` stays at the base checkout. */
+    cursorNative: z.boolean().optional(),
     createdAt: z.number().optional()
 })
 
@@ -186,6 +189,31 @@ export type ExternalRefs = z.infer<typeof ExternalRefsSchema>
 
 export const MetadataSchema = z.object({
     path: z.string(),
+    // Opaque, machine-scoped grouping key for the repo `path` belongs to —
+    // CLI-computed at write time via git's own common-directory identity
+    // (identical whether the session's directory is a repo's primary
+    // checkout or any linked worktree of it). NEVER a display value:
+    // despite being path-shaped (it is frequently a real but unremarkable
+    // directory like a repo's own `.git`), it is not a project directory a
+    // user should ever see — `path`/`worktree.basePath` already carry the
+    // logical spelling Copy Path / New Session and any UI label must keep
+    // showing. Compare it for equality only. Deliberately git-repository-only:
+    // populated only when git's common directory actually resolves, and
+    // absent — never a realpath()-of-`path` substitute — for a plain,
+    // non-git directory, a discovery failure, or a session whose metadata
+    // predates the field. Grouping falls back to the existing path-based
+    // heuristic for any row where it's absent. tiann/hapi#2978.
+    //
+    // This is git's own raw subprocess output, re-anchored but not
+    // otherwise sanitized — it may contain any byte legal in a filename,
+    // including embedded newlines or other control characters (confirmed
+    // by direct repro: a crafted commondir file can make git report a
+    // common directory whose path contains one). Harmless today only
+    // because nothing reads this field for display yet; a future
+    // consumer (the sidebar grouping work this field exists for) must
+    // NOT assume it is line-oriented or safe to render as-is — compare
+    // it for byte equality only, same as every other consumer does now.
+    canonicalProjectKey: z.string().optional(),
     host: z.string(),
     version: z.string().optional(),
     name: z.string().optional(),
@@ -211,6 +239,14 @@ export const MetadataSchema = z.object({
     translateInput: z.boolean().optional(),
     machineId: z.string().optional(),
     claudeSessionId: z.string().optional(),
+    // Fresh SessionStart persisted this id before Claude wrote a usable
+    // transcript. Hub reopen must start without a resume token until the
+    // first turn materializes the conversation.
+    claudeAwaitingTranscript: z.boolean().optional(),
+    // Unmaterialized Claude fork: hub reopen must recreate --resume <source>
+    // --fork-session until the child writes its first transcript.
+    claudePendingForkSourceId: z.string().optional(),
+    claudePendingForkResumeAt: z.string().optional(),
     // Earlier Claude session ids of this HAPI session (Claude rotates the id on
     // some resumes / local↔remote switches). Lets a resume by an older Claude
     // id find the same HAPI session instead of minting a duplicate.
@@ -250,9 +286,13 @@ export const MetadataSchema = z.object({
     geminiSessionId: z.string().optional(),
     opencodeSessionId: z.string().optional(),
     grokSessionId: z.string().optional(),
+    /** Set when a new Grok chat was created on a unified Grok Build alias; absent means `grok`. */
+    grokCommand: z.enum(['agent', 'cursor-agent']).optional(),
     agySessionId: z.string().optional(),
     /** Set while an agy session runs on `agy acp`; absent otherwise. */
     agyProtocol: z.literal('acp').optional(),
+    /** Mode ids advertised by agy ACP `session/new`/`session/load`/`session/resume`; gates agy-only modes such as `auto`. */
+    agyAvailableModes: z.array(z.string()).optional(),
     cursorSessionId: z.string().optional(),
     cursorSessionProtocol: z.enum(['acp', 'stream-json']).optional(),
     // Drives the web `CursorMigrationBanner`:
@@ -433,6 +473,10 @@ export const MetadataSchema = z.object({
         boundaryLocalId: z.string().optional(), boundaryTurnId: z.string().optional(),
         nativeSessionId: z.string().optional(), spawnAttempted: z.boolean().optional()
     }).optional(),
+    /** CLI binary/package mtime this process started from; compare with its runner's (tiann/hapi#2057). */
+    startedCliMtimeMs: z.number().optional(),
+    /** Replies this process itself is watching for (`replyVia: caller`); the watch dies with it. */
+    peerReplyWaits: z.number().optional(),
     // A timed-out resume can still activate later; retain until native ready or proven stopped.
     codexResumePending: z.object({ machineId: z.string(), nativeSessionId: z.string() }).optional(),
     worktree: WorktreeMetadataSchema.optional(),
@@ -480,6 +524,8 @@ export const AgentStateRequestSchema = z.object({
     tool: z.string(),
     // Correlation only; replies use the request map key, never this tool id.
     toolCallId: z.string().optional(),
+    // The same Codex async question can be issued again when native history is replayed.
+    instanceId: z.string().optional(),
     arguments: z.unknown(),
     // The producer matched this input to an observed transcript tool call.
     inputInTranscript: z.boolean().optional(),
@@ -524,6 +570,18 @@ export const AgentStateSchema = z.object({
     // re-spawn in the same mode — notably 'pty', which has no agent terminal
     // otherwise (a reopened PTY session would silently fall back to 'remote').
     startingMode: z.enum(['local', 'remote', 'pty']).nullish(),
+    // Pi extension setStatus/setWidget output, keyed by extension key. Absent
+    // unless an extension has published something.
+    piExtensionUi: z.object({
+        status: z.record(z.string(), z.string()).nullish(),
+        widgets: z.record(z.string(), z.object({
+            lines: z.array(z.string()),
+            placement: z.enum(['aboveEditor', 'belowEditor'])
+        })).nullish()
+    }).nullish(),
+    // Status lines of Claude Code plugins, keyed by plugin name. Absent unless
+    // a plugin shows one.
+    claudePluginStatus: z.record(z.string(), z.string()).nullish(),
     requests: z.record(z.string(), AgentStateRequestSchema).nullish(),
     completedRequests: z.record(z.string(), AgentStateCompletedRequestSchema).nullish()
 })
@@ -653,7 +711,7 @@ export const DecryptedMessageSchema = z.object({
     deliveryState: z.literal('indeterminate').optional(),
     // A live dispatch is still unconfirmed, but is not an invitation to resend.
     deliveryPending: z.literal(true).optional(),
-    // Live signal via messages-consumed (steered:true); not persisted by the hub.
+    // Live signal via messages-consumed (steered:true); not part of messages read from the hub.
     steered: z.boolean().optional()
 })
 
@@ -1058,6 +1116,16 @@ const SessionChangedSchema = SessionEventBaseSchema.extend({
     sessionId: z.string()
 })
 
+export const SessionScheduleSchema = z.object({
+    futureScheduledMessageCount: z.number().int().nonnegative(),
+    nextScheduledAt: z.number().nullable()
+})
+export type SessionSchedule = z.infer<typeof SessionScheduleSchema>
+
+const SessionScheduleChangedSchema = SessionChangedSchema.extend({
+    sessionSchedule: SessionScheduleSchema.optional()
+})
+
 const MachineChangedSchema = SessionEventBaseSchema.extend({
     machineId: z.string()
 })
@@ -1075,7 +1143,7 @@ export const SyncEventSchema = z.discriminatedUnion('type', [
         type: z.literal('session-removed'),
         sessionId: z.string()
     }),
-    SessionChangedSchema.extend({
+    SessionScheduleChangedSchema.extend({
         type: z.literal('message-received'),
         message: DecryptedMessageSchema
     }),
@@ -1084,8 +1152,11 @@ export const SyncEventSchema = z.discriminatedUnion('type', [
         reason: z.literal('rewind').optional(),
         truncateFromLocalId: z.string().min(1).optional()
     }),
-    SessionChangedSchema.extend({
+    SessionScheduleChangedSchema.extend({
         type: z.literal('scheduled-matured')
+    }),
+    SessionScheduleChangedSchema.extend({
+        type: z.literal('session-schedule-updated')
     }),
     SessionChangedSchema.extend({
         type: z.literal('session-ended'),
@@ -1112,24 +1183,24 @@ export const SyncEventSchema = z.discriminatedUnion('type', [
             url: z.string()
         })
     }),
-    SessionChangedSchema.extend({
+    SessionScheduleChangedSchema.extend({
         type: z.literal('messages-consumed'),
         localIds: z.array(z.string()),
         invokedAt: z.number(),
         // True when messages were steered into an active turn (not a normal queue drain).
         steered: z.boolean().optional()
     }),
-    SessionChangedSchema.extend({
+    SessionScheduleChangedSchema.extend({
         type: z.literal('messages-indeterminate'),
         localIds: z.array(z.string()),
         // Older clients conservatively retain the unresolved row.
         dispatching: z.literal(true).optional()
     }),
-    SessionChangedSchema.extend({
+    SessionScheduleChangedSchema.extend({
         type: z.literal('messages-requeued'),
         localIds: z.array(z.string())
     }),
-    SessionChangedSchema.extend({
+    SessionScheduleChangedSchema.extend({
         type: z.literal('message-cancelled'),
         messageId: z.string(),
         localId: z.string().optional()
@@ -1158,6 +1229,29 @@ export const SyncEventSchema = z.discriminatedUnion('type', [
 
 export type SyncEvent = z.infer<typeof SyncEventSchema>
 
+type SessionScheduleEvent = Extract<SyncEvent, { sessionSchedule?: SessionSchedule }>
+type ScheduledMessageReceived = Extract<SessionScheduleEvent, { type: 'message-received' }> & {
+    message: { scheduledAt: number }
+}
+
+export function affectsSessionSchedule(
+    event: SyncEvent
+): event is Exclude<SessionScheduleEvent, { type: 'message-received' }> | ScheduledMessageReceived {
+    switch (event.type) {
+        case 'message-received':
+            return event.message.scheduledAt != null
+        case 'messages-consumed':
+        case 'messages-indeterminate':
+        case 'messages-requeued':
+        case 'message-cancelled':
+        case 'scheduled-matured':
+        case 'session-schedule-updated':
+            return true
+        default:
+            return false
+    }
+}
+
 export const CancelMessageResponseSchema = z.discriminatedUnion('status', [
     z.object({ status: z.literal('cancelled'), localId: z.string().nullable() }),
     z.object({ status: z.literal('invoked'), message: DecryptedMessageSchema }),
@@ -1174,3 +1268,21 @@ export const SteerQueuedMessageResponseSchema = z.discriminatedUnion('status', [
 ])
 
 export type SteerQueuedMessageResponse = z.infer<typeof SteerQueuedMessageResponseSchema>
+
+/**
+ * One stretch of a turn split by steers, carried as `segments` on the turn's
+ * single stats record. A value the agent does not report is absent.
+ */
+export const RoundSegmentSchema = z.object({
+    /** The message that opened this segment; absent on the first one. */
+    steer_local_id: z.string().optional(),
+    duration_ms: z.number().nonnegative(),
+    /** Prompt tokens, cache included. */
+    input_tokens: z.number().int().nonnegative().optional(),
+    /** Generated tokens, reasoning included. */
+    output_tokens: z.number().int().nonnegative().optional(),
+    generation_ms: z.number().int().positive().optional(),
+    generation_output_tokens: z.number().int().positive().optional()
+})
+
+export type RoundSegment = z.infer<typeof RoundSegmentSchema>

@@ -217,6 +217,31 @@ describe('spawnPeer', () => {
         expect(http.post).toHaveBeenCalledTimes(1)
     })
 
+    it('rejects agy auto before spawn: auto is session-advertised, never a launch mode', async () => {
+        const http = createHttpMock({
+            post: (url) => {
+                if (url.endsWith('/api/auth')) {
+                    return { status: 200, data: { token: 'jwt' } }
+                }
+                throw new Error(`spawn must not run; unexpected POST ${url}`)
+            }
+        })
+
+        await expect(spawnPeer({
+            directory: '/tmp/project',
+            message: 'do the work',
+            agent: 'agy',
+            permissionMode: 'auto',
+            machineId: MACHINE_ID,
+            accessToken: 'tok',
+            apiUrl: 'http://hub.test',
+            http: http as never,
+            hubPeerSpawnDefaults: null
+        })).rejects.toMatchObject({ code: 'bad_args' })
+
+        expect(http.post).toHaveBeenCalledTimes(1)
+    })
+
     it('accepts read-only when agent is omitted and hub default is Codex', async () => {
         let spawnedBody: Record<string, unknown> | undefined
         const http = createHttpMock({
@@ -471,7 +496,7 @@ it('resolves relative directory against cwd (MCP session working directory)', as
         await expect(spawnPeer({
             directory: '/tmp/project',
             message: 'do the work',
-            permissionMode: 'yolo',
+            permissionMode: 'read-only',
             machineId: MACHINE_ID,
             accessToken: 'tok',
             apiUrl: 'http://hub.test',
@@ -481,9 +506,43 @@ it('resolves relative directory against cwd (MCP session working directory)', as
                 permissionMode: 'bypassPermissions',
                 models: { claude: 'sonnet' }
             }
-        })).rejects.toMatchObject({ code: 'bad_args' })
+        })).rejects.toMatchObject({
+            code: 'bad_args',
+            message: expect.stringContaining('supported: default, acceptEdits, auto, bypassPermissions, plan')
+        })
 
         expect(http.post).toHaveBeenCalledTimes(1)
+    })
+
+    it.each([
+        ['grok', 'bypassPermissions'],
+        ['agy', 'always-proceed'],
+        ['codex', 'yolo']
+    ] as const)('sends explicit yolo to %s as %s', async (agent, nativeMode) => {
+        let spawnedBody: Record<string, unknown> | undefined
+        const http = createHttpMock({
+            post: (url, body) => {
+                if (url.endsWith('/api/auth')) {
+                    return { status: 200, data: { token: 'jwt' } }
+                }
+                spawnedBody = body as Record<string, unknown>
+                return { status: 500, data: { error: 'stop after spawn request' } }
+            }
+        })
+
+        await expect(spawnPeer({
+            directory: '/tmp/project',
+            message: 'do the work',
+            agent,
+            permissionMode: 'yolo',
+            machineId: MACHINE_ID,
+            accessToken: 'tok',
+            apiUrl: 'http://hub.test',
+            http: http as never,
+            hubPeerSpawnDefaults: null
+        })).rejects.toThrow()
+
+        expect(spawnedBody).toMatchObject({ agent, permissionMode: nativeMode })
     })
 
     it('rejects a name longer than the hub rename max before spawn', async () => {

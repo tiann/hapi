@@ -44,6 +44,37 @@ type RewindHistoryRestore = 'pending-intent' | null
 /** Rewind-safe shutdown preparation required before stopping a running session; null when stopping needs no preparation. */
 type RewindStopPreparation = 'prepare-lease' | null
 
+/** Runner protocol that forks a stopped session from its native history; null when a stopped session cannot fork. */
+type ArchivedFork = 'codex-runner' | null
+
+/** Where a running session can fork: `codex-shared-turns` allows a message boundary or the latest completed turn (never the live tail) and relies on Codex shared-runtime child validation; null requires an idle session. */
+type ForkWhileRunning = 'codex-shared-turns' | null
+
+/** Who places the fork preview cut of an active session: `runner` asks the runtime for the native cut; null cuts from hub rows. */
+type ForkPreviewCut = 'runner' | null
+
+/** Wait before a fork child is reported. */
+type ForkChildReadiness =
+    /** The Claude `--fork-session` child binds a native id distinct from the source's. */
+    | { readonly await: 'claude-distinct-native-id' }
+    /** The child binds the forked native id, after its session-ready event when `sessionReady`. */
+    | { readonly await: 'exact-native-id'; readonly sessionReady: boolean }
+
+/** How the hub builds a child from a native fork RPC result. */
+type ForkChildTrait = {
+    /** `rpc-native-id`: store the returned native id. `claude-fork-session`: store it unless the RPC answers `forkSession`, then the Claude child binds its own via `--fork-session`. `opencode-checkpoint`: store the verified OpenCode history checkpoint instead. */
+    readonly binding: 'rpc-native-id' | 'claude-fork-session' | 'opencode-checkpoint'
+    /** Null when the RPC result is final. */
+    readonly readiness: ForkChildReadiness | null
+    /** Source settings the native fork already carries, so they are not replayed onto the child; null when they are replayed. */
+    readonly nativeSettings: 'model-and-effort' | null
+    /** The runtime can add rows while it copies the conversation; the hub then refuses to fork the latest turn. */
+    readonly stableTranscriptTail: boolean
+}
+
+/** Fork entry the session list offers for an active session; null when it offers none. */
+type SessionListFork = 'current' | null
+
 export type Capability = 'model-change' | 'effort-change'
 
 /** `decision`: approve / approve-for-session / abort. `allowTools`: allow / allow-tools-for-session / allow-all-edits. `generic`: allow / allow-for-session / deny. */
@@ -121,6 +152,16 @@ type FlavorTraits = LaunchPermissionTraits & {
     readonly rewindHistoryRestore: RewindHistoryRestore
     /** Rewind-safe shutdown preparation required before stopping a running session; null when none is required. */
     readonly rewindStopPreparation: RewindStopPreparation
+    /** Runner protocol that forks a stopped session from its native history; null when a stopped session cannot fork. */
+    readonly archivedFork: ArchivedFork
+    /** Where a running session can fork; null requires an idle session. */
+    readonly forkWhileRunning: ForkWhileRunning
+    /** Who places the fork preview cut of an active session; null cuts from hub rows. */
+    readonly forkPreviewCut: ForkPreviewCut
+    /** Native fork child handling; null when the flavor forks no native child. */
+    readonly forkChild: ForkChildTrait | null
+    /** Fork entry the session list offers for an active session; null when it offers none. */
+    readonly sessionListFork: SessionListFork
 }
 
 type LaunchModeOf<
@@ -160,6 +201,11 @@ type FlavorSpec<
     rewindProtocol: RewindProtocol
     rewindHistoryRestore: RewindHistoryRestore
     rewindStopPreparation: RewindStopPreparation
+    archivedFork: ArchivedFork
+    forkWhileRunning: ForkWhileRunning
+    forkPreviewCut: ForkPreviewCut
+    forkChild: ForkChildTrait | null
+    sessionListFork: SessionListFork
 }
 
 const AUTO_APPROVE_MODES: readonly PermissionMode[] = ['yolo', 'bypassPermissions', 'always-proceed']
@@ -236,6 +282,11 @@ function defineFlavor<
         rewindProtocol: spec.rewindProtocol,
         rewindHistoryRestore: spec.rewindHistoryRestore,
         rewindStopPreparation: spec.rewindStopPreparation,
+        archivedFork: spec.archivedFork,
+        forkWhileRunning: spec.forkWhileRunning,
+        forkPreviewCut: spec.forkPreviewCut,
+        forkChild: spec.forkChild,
+        sessionListFork: spec.sessionListFork,
     }
 }
 
@@ -263,18 +314,37 @@ const agy = defineFlavor({
     rewindProtocol: 'native-rpc',
     rewindHistoryRestore: null,
     rewindStopPreparation: null,
+    archivedFork: null,
+    forkWhileRunning: null,
+    forkPreviewCut: null,
+    forkChild: { binding: 'rpc-native-id', readiness: { await: 'exact-native-id', sessionReady: true }, nativeSettings: null, stableTranscriptTail: true },
+    sessionListFork: null,
     modelField: { kind: 'select', optionSource: 'machine' },
     settingsFields: [],
     effort: { wireField: 'effort', valueSource: 'runtime-first', field: { kind: 'select', optionSource: 'model' }, displayWireField: 'effort', defaultWhenUnset: false, withModelChange: true, launchGatedBySelectedModel: true },
     permissionReplyStyle: 'generic',
-    permissionModes: ['request-review', 'acceptEdits', 'plan', 'always-proceed'],
-    launchPermissionModes: null,
+    permissionModes: ['request-review', 'acceptEdits', 'auto', 'plan', 'always-proceed'],
+    // `auto` is advertised per ACP session (metadata.agyAvailableModes), so it
+    // is a session mode only — never a launch default on any surface.
+    launchPermissionModes: ['request-review', 'acceptEdits', 'plan', 'always-proceed'],
     decisionToolNamePrefix: null,
     ownPermissionFormState: false,
     migratesYoloToggle: true,
     creatable: true,
     // Concurrent ACP `session/prompt` (`agy acp`); agy answers the interrupted request at once and folds the steer in after any running tool call finishes.
-    steering: { activeTurnState: 'steeringActive', supportsSession: isAgyAcpSession },
+    steering: {
+        activeTurnState: 'steeringActive',
+        supportsSession: isAgyAcpSession,
+        // Only the CLI worker that wrote the steer ever sees agy's answer, so
+        // its death or replacement leaves the row without a confirmer.
+        singleWorkerSteerDelivery: true,
+        explicitSteerToRuntime: false,
+        followUpNeedsAutomaticSteer: false,
+        steerConfirmedAtTurnEnd: true,
+        // The ACP marker arrives only once the CLI has picked the transport, a
+        // few seconds after spawn; until then a fresh session gets this hint.
+        unsupportedSessionHint: 'Antigravity is not running on agy acp (yet); Steer is not available',
+    },
 })
 
 const claude = defineFlavor({
@@ -290,6 +360,11 @@ const claude = defineFlavor({
     rewindProtocol: 'native-rpc',
     rewindHistoryRestore: 'pending-intent',
     rewindStopPreparation: null,
+    archivedFork: null,
+    forkWhileRunning: null,
+    forkPreviewCut: null,
+    forkChild: { binding: 'claude-fork-session', readiness: { await: 'claude-distinct-native-id' }, nativeSettings: null, stableTranscriptTail: false },
+    sessionListFork: null,
     modelField: { kind: 'select', optionSource: 'static' },
     settingsFields: [],
     effort: { wireField: 'effort', valueSource: 'runtime-first', field: { kind: 'select', optionSource: 'static' }, displayWireField: 'effort', defaultWhenUnset: true, withModelChange: true, launchGatedBySelectedModel: false },
@@ -301,7 +376,14 @@ const claude = defineFlavor({
     migratesYoloToggle: true,
     creatable: true,
     // Stream-json stdin write during the turn (TUI Ctrl+X Ctrl+S); folded in at the next tool boundary, remote mode only.
-    steering: { activeTurnState: 'steeringActive' },
+    steering: {
+        activeTurnState: 'steeringActive',
+        singleWorkerSteerDelivery: true,
+        explicitSteerToRuntime: false,
+        followUpNeedsAutomaticSteer: true,
+        steerConfirmedAtTurnEnd: false,
+        unsupportedSessionHint: null,
+    },
 })
 
 const codex = defineFlavor({
@@ -317,6 +399,11 @@ const codex = defineFlavor({
     rewindProtocol: 'native-rpc',
     rewindHistoryRestore: null,
     rewindStopPreparation: null,
+    archivedFork: 'codex-runner',
+    forkWhileRunning: 'codex-shared-turns',
+    forkPreviewCut: 'runner',
+    forkChild: { binding: 'rpc-native-id', readiness: null, nativeSettings: null, stableTranscriptTail: false },
+    sessionListFork: 'current',
     modelField: { kind: 'select', optionSource: 'machine' },
     settingsFields: [
         { id: 'serviceTier', kind: 'select', optionSource: 'model' },
@@ -330,8 +417,15 @@ const codex = defineFlavor({
     ownPermissionFormState: false,
     migratesYoloToggle: true,
     creatable: true,
-    // App-server `turn/steer` (true mid-turn inject).
-    steering: { activeTurnState: 'steeringActive' },
+    // App-server `turn/steer` (true mid-turn inject); the shared app-server, not the CLI worker, confirms the steer.
+    steering: {
+        activeTurnState: 'steeringActive',
+        singleWorkerSteerDelivery: false,
+        explicitSteerToRuntime: false,
+        followUpNeedsAutomaticSteer: false,
+        steerConfirmedAtTurnEnd: false,
+        unsupportedSessionHint: null,
+    },
 })
 
 const dsh = defineFlavor({
@@ -347,6 +441,11 @@ const dsh = defineFlavor({
     rewindProtocol: 'native-rpc',
     rewindHistoryRestore: null,
     rewindStopPreparation: null,
+    archivedFork: null,
+    forkWhileRunning: null,
+    forkPreviewCut: null,
+    forkChild: null,
+    sessionListFork: null,
     modelField: null,
     settingsFields: [],
     effort: { wireField: 'modelReasoningEffort', valueSource: 'fixed-presets', field: null, displayWireField: null, defaultWhenUnset: false, withModelChange: false, launchGatedBySelectedModel: false },
@@ -376,6 +475,11 @@ const copilot = defineFlavor({
     rewindProtocol: 'native-rpc',
     rewindHistoryRestore: null,
     rewindStopPreparation: null,
+    archivedFork: null,
+    forkWhileRunning: null,
+    forkPreviewCut: null,
+    forkChild: null,
+    sessionListFork: null,
     modelField: { kind: 'select', optionSource: 'directory' },
     settingsFields: [],
     effort: { wireField: 'effort', valueSource: 'runtime', field: null, displayWireField: 'effort', defaultWhenUnset: false, withModelChange: false, launchGatedBySelectedModel: false },
@@ -402,6 +506,11 @@ const cursor = defineFlavor({
     rewindProtocol: 'native-rpc',
     rewindHistoryRestore: null,
     rewindStopPreparation: null,
+    archivedFork: null,
+    forkWhileRunning: null,
+    forkPreviewCut: null,
+    forkChild: null,
+    sessionListFork: null,
     modelField: { kind: 'dependent-select', optionSource: 'machine' },
     settingsFields: [],
     effort: null,
@@ -413,7 +522,17 @@ const cursor = defineFlavor({
     migratesYoloToggle: true,
     creatable: true,
     // ACP: concurrent `session/prompt` soft-send without cancel; legacy stream-json sessions cannot steer.
-    steering: { activeTurnState: 'steeringActive', supportsSession: isCursorAcpSession },
+    steering: {
+        activeTurnState: 'steeringActive',
+        supportsSession: isCursorAcpSession,
+        // The ACP backend owns the in-flight prompt, but only the CLI worker
+        // that wrote the steer reports its outcome back to the hub.
+        singleWorkerSteerDelivery: true,
+        explicitSteerToRuntime: false,
+        followUpNeedsAutomaticSteer: false,
+        steerConfirmedAtTurnEnd: false,
+        unsupportedSessionHint: null,
+    },
 })
 
 const gemini = defineFlavor({
@@ -429,6 +548,11 @@ const gemini = defineFlavor({
     rewindProtocol: 'native-rpc',
     rewindHistoryRestore: null,
     rewindStopPreparation: null,
+    archivedFork: null,
+    forkWhileRunning: null,
+    forkPreviewCut: null,
+    forkChild: null,
+    sessionListFork: null,
     modelField: { kind: 'select', optionSource: 'static' },
     settingsFields: [],
     effort: null,
@@ -456,6 +580,11 @@ const grok = defineFlavor({
     rewindProtocol: 'native-rpc',
     rewindHistoryRestore: null,
     rewindStopPreparation: null,
+    archivedFork: null,
+    forkWhileRunning: null,
+    forkPreviewCut: null,
+    forkChild: { binding: 'rpc-native-id', readiness: { await: 'exact-native-id', sessionReady: false }, nativeSettings: null, stableTranscriptTail: false },
+    sessionListFork: null,
     modelField: { kind: 'select', optionSource: 'directory' },
     settingsFields: [],
     effort: { wireField: 'effort', valueSource: 'runtime-first', field: { kind: 'select', optionSource: 'model' }, displayWireField: 'effort', defaultWhenUnset: true, withModelChange: false, launchGatedBySelectedModel: false },
@@ -468,7 +597,14 @@ const grok = defineFlavor({
     migratesYoloToggle: false,
     creatable: true,
     // `_x.ai/interject` folds text into the in-flight `session/prompt`. An idle call starts a new turn, so the launcher only sends one while that prompt is outstanding.
-    steering: { activeTurnState: 'steeringActive' },
+    steering: {
+        activeTurnState: 'steeringActive',
+        singleWorkerSteerDelivery: true,
+        explicitSteerToRuntime: false,
+        followUpNeedsAutomaticSteer: false,
+        steerConfirmedAtTurnEnd: false,
+        unsupportedSessionHint: null,
+    },
 })
 
 const kimi = defineFlavor({
@@ -485,6 +621,11 @@ const kimi = defineFlavor({
     rewindProtocol: 'native-rpc',
     rewindHistoryRestore: null,
     rewindStopPreparation: null,
+    archivedFork: null,
+    forkWhileRunning: null,
+    forkPreviewCut: null,
+    forkChild: null,
+    sessionListFork: null,
     modelField: { kind: 'select', optionSource: 'directory' },
     settingsFields: [],
     effort: { wireField: 'effort', valueSource: 'runtime', field: null, displayWireField: 'effort', defaultWhenUnset: false, withModelChange: false, launchGatedBySelectedModel: false },
@@ -511,6 +652,11 @@ const opencode = defineFlavor({
     rewindProtocol: 'opencode-reconciled',
     rewindHistoryRestore: null,
     rewindStopPreparation: 'prepare-lease',
+    archivedFork: null,
+    forkWhileRunning: null,
+    forkPreviewCut: null,
+    forkChild: { binding: 'opencode-checkpoint', readiness: { await: 'exact-native-id', sessionReady: true }, nativeSettings: null, stableTranscriptTail: false },
+    sessionListFork: null,
     modelField: { kind: 'select', optionSource: 'directory' },
     settingsFields: [],
     effort: { wireField: 'modelReasoningEffort', valueSource: 'runtime', field: { kind: 'select', optionSource: 'model' }, displayWireField: 'modelReasoningEffort', defaultWhenUnset: true, withModelChange: false, launchGatedBySelectedModel: false },
@@ -522,7 +668,14 @@ const opencode = defineFlavor({
     migratesYoloToggle: false,
     creatable: true,
     // v1: concurrent ACP `session/prompt`; v2: durable REST inbox steering at a native step boundary. Both require live steeringActive.
-    steering: { activeTurnState: 'steeringActive' },
+    steering: {
+        activeTurnState: 'steeringActive',
+        singleWorkerSteerDelivery: true,
+        explicitSteerToRuntime: false,
+        followUpNeedsAutomaticSteer: false,
+        steerConfirmedAtTurnEnd: false,
+        unsupportedSessionHint: null,
+    },
 })
 
 const pi = defineFlavor({
@@ -538,6 +691,11 @@ const pi = defineFlavor({
     rewindProtocol: 'native-rpc',
     rewindHistoryRestore: null,
     rewindStopPreparation: null,
+    archivedFork: null,
+    forkWhileRunning: null,
+    forkPreviewCut: null,
+    forkChild: { binding: 'rpc-native-id', readiness: { await: 'exact-native-id', sessionReady: true }, nativeSettings: 'model-and-effort', stableTranscriptTail: false },
+    sessionListFork: null,
     modelField: { kind: 'grouped-select', optionSource: 'machine' },
     settingsFields: [],
     effort: { wireField: 'effort', valueSource: 'runtime-first', field: { kind: 'select', optionSource: 'static' }, displayWireField: 'effort', defaultWhenUnset: false, withModelChange: false, launchGatedBySelectedModel: false },
@@ -549,8 +707,16 @@ const pi = defineFlavor({
     ownPermissionFormState: false,
     migratesYoloToggle: false,
     creatable: true,
-    // Native steer over the Pi runtime.
-    steering: { activeTurnState: 'thinking' },
+    // Native steer over the Pi runtime. An explicit steer request goes straight
+    // to the runtime, so the queued row stays queued and stays replayable.
+    steering: {
+        activeTurnState: 'thinking',
+        singleWorkerSteerDelivery: false,
+        explicitSteerToRuntime: true,
+        followUpNeedsAutomaticSteer: false,
+        steerConfirmedAtTurnEnd: false,
+        unsupportedSessionHint: null,
+    },
 })
 
 // One entry per flavor; the key is the flavor id stored in session metadata.
@@ -607,6 +773,11 @@ const UNKNOWN_FLAVOR_TRAITS: FlavorTraits = {
     rewindProtocol: 'native-rpc',
     rewindHistoryRestore: null,
     rewindStopPreparation: null,
+    archivedFork: null,
+    forkWhileRunning: null,
+    forkPreviewCut: null,
+    forkChild: null,
+    sessionListFork: null,
 }
 
 function traitsOf(flavor: string | null | undefined): FlavorTraits {
@@ -857,6 +1028,26 @@ export function getRewindStopPreparation(flavor: string | null | undefined): Rew
     return traitsOf(flavor).rewindStopPreparation
 }
 
+export function getArchivedFork(flavor: string | null | undefined): ArchivedFork {
+    return traitsOf(flavor).archivedFork
+}
+
+export function getForkWhileRunning(flavor: string | null | undefined): ForkWhileRunning {
+    return traitsOf(flavor).forkWhileRunning
+}
+
+export function getForkPreviewCut(flavor: string | null | undefined): ForkPreviewCut {
+    return traitsOf(flavor).forkPreviewCut
+}
+
+export function getForkChild(flavor: string | null | undefined): ForkChildTrait | null {
+    return traitsOf(flavor).forkChild
+}
+
+export function getSessionListFork(flavor: string | null | undefined): SessionListFork {
+    return traitsOf(flavor).sessionListFork
+}
+
 // --- Convenience functions ---
 export function supportsModelChange(flavor: string | null | undefined): boolean {
     return hasCapability(flavor, 'model-change')
@@ -932,8 +1123,46 @@ export function hasActiveSteeringTurn(session: SteeringSessionState): boolean {
         : session.agentState?.steeringActive === true
 }
 
+/** One CLI worker owns the confirmation of these steers; the hub turns its unconfirmed `dispatching` rows indeterminate when that worker ends or is replaced. */
+export function ownsSingleWorkerSteerDelivery(flavor: string | null | undefined): boolean {
+    return getSteeringCapability(flavor)?.singleWorkerSteerDelivery === true
+}
+
+/** An explicit steer request goes straight to the runtime instead of through the queued row. */
+export function steersExplicitRequestToRuntime(flavor: string | null | undefined): boolean {
+    return getSteeringCapability(flavor)?.explicitSteerToRuntime === true
+}
+
+/** An automatic follow-up steer needs the runner to advertise `capabilities.automaticSteer`. */
+export function requiresAutomaticSteerForFollowUp(flavor: string | null | undefined): boolean {
+    return getSteeringCapability(flavor)?.followUpNeedsAutomaticSteer === true
+}
+
+/** Steers are confirmed only at turn end, so the hub must remember the send time to stamp the row above the reply it caused. */
+export function confirmsSteerAtTurnEnd(flavor: string | null | undefined): boolean {
+    return getSteeringCapability(flavor)?.steerConfirmedAtTurnEnd === true
+}
+
+/** Hint shown when a session's transport cannot steer; null when nothing more specific than "not available" can be said. */
+export function getUnsupportedSteeringSessionHint(flavor: string | null | undefined): string | null {
+    return getSteeringCapability(flavor)?.unsupportedSessionHint ?? null
+}
+
 export function getPermissionModesForFlavor(flavor?: string | null): readonly PermissionMode[] {
     return traitsOf(flavor).permissionModes
+}
+
+/**
+ * Modes a *new* session of this flavor may launch with: the offered catalog
+ * narrowed to `launchPermissionModes`. Session-only modes (agy `auto`, which
+ * the CLI advertises per session in `metadata.agyAvailableModes`) are absent,
+ * so launch flags, spawn routes and saved defaults can never resolve into
+ * them. DSH's spawn presets are launcher-only and not offered, so the result
+ * stays empty there.
+ */
+export function getLaunchablePermissionModesForFlavor(flavor?: string | null): readonly PermissionMode[] {
+    const traits = traitsOf(flavor)
+    return traits.permissionModes.filter((mode) => traits.allowsLaunchPermissionMode(mode))
 }
 
 export function isPermissionModeAllowedForFlavor(mode: PermissionMode, flavor?: string | null): boolean {

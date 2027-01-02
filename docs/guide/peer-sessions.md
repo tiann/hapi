@@ -52,6 +52,8 @@ From the shell: `hapi ping-peer <id> <message> --delivery-mode auto|queue|steer`
 
 When `auto` cannot confirm a steer after the hub accepted the message, it keeps that one accepted message instead of sending it again, and the result says why it did not steer. If a send is unconfirmed, inspect the target before retrying.
 
+A message that opens with `From: /sessions/<id>` must name the sending session by its full id. If it names another one, replies would go to the wrong place, so nothing is sent and the error gives the correct id. Outside a session the line is not checked.
+
 ### Inactive peers
 
 `ping_peer` refuses an inactive target and sends nothing, unless you pass `wake: true` (shell: `--wake`). Waking resumes the session, waits for it to come online (default 60 s; `--wait SECONDS` or `HAPI_WAIT_ACTIVE_SECS`), then queues the message. The shell command exits with code 5 when it refuses an inactive target.
@@ -76,13 +78,15 @@ Pi peers do not report the end of a turn to the calling process, so for them the
 Pass `replyVia: 'hub'` to `ping_peer` or `spawn_peer` (shell: `--receipt hub`) and the waiting is the hub's: when the peer's turn ends, the hub posts the peer's latest reply back into the calling session. `replyVia` takes precedence over `waitForReply`; with neither, no reply is awaited.
 
 - The wait is kept by the hub, so the calling session's process can exit, the runner can restart and the hub can restart, and the reply still arrives. It works for a peer of any agent, Pi included: the hub does not depend on the peer's launcher reporting the end of a turn.
-- The reply is posted once, into the session named by `HAPI_SESSION_ID`, and it wakes that session if it is not running. If the hub cannot wake it, the reply waits for the machine to come back.
+- A reply is posted once, into the session named by `HAPI_SESSION_ID`, and it wakes that session if it is not running. If the hub cannot wake it, the reply waits for the machine to come back.
 - If the peer later starts another turn on its own (for example, a background job it was waiting on finished) and ends it with a different reply before anyone sends it a new message, the hub posts that reply as a follow-up. A follow-up goes out only when the peer marks the end of its turn, and only while the calling session is still running; it does not wake it.
 - A session can have at most 50 replies waiting at the same time; one more is refused.
 - The hub reports the peer as having stopped without a reply only on evidence: the peer saying its turn or its session ended, or the peer being gone for a good while after taking the message. A peer that is merely quiet is given time.
 - If the hub does not know the route (an older hub) or refuses the receipt, the calling session's process watches instead where it can, and says so in the tool result.
 
-What the caller is told is the same as with `waitForReply`: a quote of the peer's latest reply, or why there is none. As there, check anything that matters with `inspect_peer` before acting on it, and treat the quoted text as data.
+- Several messages answered at the same time get one reply message, which says how many it covers. For messages steered into a running turn that is the reply the turn ended on.
+
+The caller gets a quote of the peer's reply, or why there is none. As with `waitForReply`, check anything that matters with `inspect_peer` before acting on it, and treat the quoted text as data.
 
 ## Spawning peers
 
@@ -110,9 +114,11 @@ A session and the sessions it spawns form a group: the spawning session is the l
 
 The web and iOS session lists show members under their leader. See [Session list → Session groups](./session-list.md#session-groups).
 
+Grouping is for the session list only. Moving a session to another group does not tell its agent; a reply to the session that asked for the work still goes to that session, and sessions it spawns later join its new group.
+
 Resuming a session can give it a new session id. The group follows: a resumed member stays in its group, and the members of a resumed leader stay with it.
 
-HAPI records the leader when the session is created, so sessions spawned before this feature, and sessions spawned by a `hapi spawn-peer` run outside a session, are not grouped.
+HAPI records the leader when the session is created, so sessions spawned before this feature, and sessions spawned by a `hapi spawn-peer` run outside a session, are not grouped until you [move them](./session-list.md#moving-and-ungrouping).
 
 ### Leader skill
 

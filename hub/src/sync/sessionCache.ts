@@ -1,9 +1,10 @@
 import { randomUUID } from 'node:crypto'
-import { getFlavorForNativeIdField, getNativeIdDedupPolicy, getNativeIdentityBinding, getNativeSessionId, getNativeSessionIdField, isMachineScopedNativeIdField, isSameNativeIdDedupIdentity, mergeClaudeSessionIdHistory, mergeReadState, notifyBlockerKey, requestBlockerKey, resolveNativeIdDedupIdentity, resolveNativeIdForDedup, type NativeIdDedupIdentity, type NativeSessionIdField } from '@hapi/protocol'
-import { SESSION_LIFECYCLE_IDLE, SESSION_LIFECYCLE_RUNNING } from '@hapi/protocol'
+import { getFlavorForNativeIdField, getNativeIdDedupPolicy, getNativeIdentityBinding, getNativeSessionId, getNativeSessionIdField, isMachineScopedNativeIdField, isSameNativeIdDedupIdentity, mergeClaudeSessionIdHistory, mergeReadState, notifyBlockerKey, requestBlockerKey, resolveNativeIdDedupIdentity, resolveNativeIdForDedup, computePendingRequests, getNotifyBlockReason, type NativeIdDedupIdentity, type NativeSessionIdField } from '@hapi/protocol'
+import { SESSION_LIFECYCLE_IDLE, SESSION_LIFECYCLE_RUNNING, canArchiveSession, isStartingSession } from '@hapi/protocol'
 import type { ScratchlistAttachmentMetadata } from '@hapi/protocol'
 import { AgentStateSchema, ExternalRefsSchema, MetadataSchema, SessionPatchSchema, TeamStateSchema } from '@hapi/protocol/schemas'
 import type { BackgroundTask, CodexCollaborationMode, CopilotAgentMode, ExternalRef, PermissionMode, Session, SessionPatch } from '@hapi/protocol/types'
+import type { ArchiveGroupErrorCode, SessionGroupErrorCode, SessionGroupRequest, SessionGroupResponse } from '@hapi/protocol'
 import type { SessionTurnEndReason, SessionTurnTrigger, Store, StoredMessage, StoredSession } from '../store'
 import type { TransferSessionJobsResult } from '../store/sessionJobs'
 import { clampAliveTime } from './aliveTime'
@@ -156,10 +157,38 @@ export function mergeSessionMetadataForSessionMerge(
         changed = true
     }
 
+    // canonicalProjectKey is resolveProjectCanonicalKey(path)
+    // (cli/src/agent/sessionFactory.ts) — a function of `path` alone, not
+    // `worktree`, which plays no part in the basis. So
+    // this only follows the `path` carry-forward below, not the `worktree`
+    // one above: carrying `worktree` forward while `path` stays the new
+    // row's own value must leave canonicalProjectKey as the new row's own
+    // value too, or the merged pair would describe two different
+    // directories. tiann/hapi#2978.
+    //
+    // The machineId check is semantic, not defensive: canonicalProjectKey
+    // means "this directory, on this machine". A value computed on one
+    // machine is wrong by definition for a row now associated with another
+    // — not merely possibly stale — so this guard can never become
+    // unnecessary and must not be read as exercised-only-in-theory.
     if (typeof oldObj.path === 'string' && typeof newObj.path !== 'string') {
         merged.path = oldObj.path
         changed = true
+
+        const machineMatches = oldObj.machineId === merged.machineId
+        const oldCanonical = machineMatches && typeof oldObj.canonicalProjectKey === 'string'
+            ? oldObj.canonicalProjectKey
+            : undefined
+        if (merged.canonicalProjectKey !== oldCanonical) {
+            if (oldCanonical !== undefined) {
+                merged.canonicalProjectKey = oldCanonical
+            } else {
+                delete merged.canonicalProjectKey
+            }
+            changed = true
+        }
     }
+
     if (typeof oldObj.host === 'string' && typeof newObj.host !== 'string') {
         merged.host = oldObj.host
         changed = true
@@ -260,6 +289,8 @@ export class SessionCache {
     private readonly deduplicateInProgress: Set<string> = new Set()
     private readonly deduplicatePending: Map<string, Set<string>> = new Map()
     private readonly pendingThinkingUntilBySessionId: Map<string, number> = new Map()
+    /** When a prompt reached an agent that has not reported thinking yet. */
+    private readonly promptDeliveredAtBySessionId: Map<string, number> = new Map()
     private readonly runtimeConfigUpdatedAtBySessionId: Map<string, Partial<Record<RuntimeConfigKey, number>>> = new Map()
     /**
      * Last time the hub saw real agent progress per session (tiann/hapi#1820).
@@ -487,6 +518,7 @@ export class SessionCache {
             const namespace = cached?.namespace
             const existed = this.sessions.delete(sessionId)
             this.pendingThinkingUntilBySessionId.delete(sessionId)
+            this.promptDeliveredAtBySessionId.delete(sessionId)
             this.activeMaintenanceTurnSessionIds.delete(sessionId)
             this.runtimeConfigUpdatedAtBySessionId.delete(sessionId)
             this.agentProgressAtBySessionId.delete(sessionId)
@@ -601,7 +633,11 @@ export class SessionCache {
             modelReasoningEffort: stored.modelReasoningEffort,
             effort: stored.effort,
             serviceTier: stored.serviceTier,
-            permissionMode: existing?.permissionMode ?? metadata?.preferredPermissionMode,
+            // No process owns the mode while inactive, so the stored choice wins:
+            // a Codex re-import changes it there, and clients send back what they see.
+            permissionMode: existing?.active
+                ? existing.permissionMode ?? metadata?.preferredPermissionMode
+                : metadata?.preferredPermissionMode ?? existing?.permissionMode,
             collaborationMode: existing?.collaborationMode,
             copilotAgentMode: existing?.copilotAgentMode ?? metadata?.preferredCopilotAgentMode
         }
@@ -624,6 +660,13 @@ export class SessionCache {
         const sessions = this.store.sessions.getSessions()
         for (const session of sessions) {
             this.refreshSession(session.id)
+        }
+        // Deleting a leader used to leave its id on the members.
+        for (const { id, namespace, metadata } of [...this.sessions.values()]) {
+            const leaderId = metadata?.groupLeaderId
+            if (leaderId && this.sessions.get(leaderId)?.namespace !== namespace) {
+                this.applyGroupLeaders([[id, null]], namespace)
+            }
         }
     }
 
@@ -793,25 +836,30 @@ export class SessionCache {
      * would silence without the operator ever having seen it.
      */
     private hasUnacknowledgedBlockerBefore(
-        stored: StoredSession,
+        target: StoredSession,
         ackAt: number,
-        namespace: string
+        fromMerge: { footer: boolean; requestIds: ReadonlySet<string> }
     ): boolean {
-        const ownAckAt = stored.blockedAckAt ?? null
-        const covered = (at: number): boolean => ownAckAt !== null && at <= ownAckAt
-        const notifyAt = stored.lastNotifyAt
-        if (stored.lastNotifyStatus !== null && notifyAt !== null
-            && notifyAt < ackAt && !covered(notifyAt)) {
+        const ownAckAt = target.blockedAckAt ?? null
+        const silences = (at: number): boolean => at <= ackAt && (ownAckAt === null || at > ownAckAt)
+        const notifyAt = target.lastNotifyAt
+        if (getNotifyBlockReason(target.lastNotifyStatus) !== null && notifyAt !== null
+            && !fromMerge.footer && silences(notifyAt)) {
             return true
         }
-        const session = this.sessions.get(stored.id)
-        const requests = session?.agentState?.requests
-        if (!requests) return false
-        for (const request of Object.values(requests)) {
-            const since = typeof request.createdAt === 'number' ? request.createdAt : null
-            if (since !== null && since < ackAt && !covered(since)) return true
+        const session = this.sessions.get(target.id)
+        if (session && !session.active && session.metadata?.lifecycleState === 'archived'
+            && session.metadata.archivedBy === 'hub') {
+            return false
         }
-        return false
+        const targetState = AgentStateSchema.safeParse(target.agentState)
+        return computePendingRequests(
+            targetState.success ? targetState.data : null,
+            target.updatedAt,
+            Number.MAX_SAFE_INTEGER
+        ).some((request) => !request.nonBlocking
+            && !fromMerge.requestIds.has(request.id)
+            && silences(request.since))
     }
 
     replaceNotifyAfterTruncate(
@@ -908,7 +956,8 @@ export class SessionCache {
         // deleted (#1717 cold-review round 36) has nothing left to read
         // live — it must snapshot the source's ack before deletion and
         // pass it through here instead.
-        sourceSnapshot?: { blockedAckAt: number | null; blockedAckKeys: string[] | null; blockedAckReason: string | null }
+        sourceSnapshot?: { blockedAckAt: number | null; blockedAckKeys: string[] | null; blockedAckReason: string | null },
+        fromMerge: { footer: boolean; requestIds: ReadonlySet<string> } = { footer: false, requestIds: new Set() }
     ): void {
         const source = sourceSnapshot ?? this.store.sessions.getSessionByNamespace(fromSessionId, namespace)
         const sourceAckAt = source?.blockedAckAt ?? null
@@ -941,6 +990,7 @@ export class SessionCache {
         // resurrect work the operator already dismissed.
         const transferKeyless = mergedKeys.length === 0
             && (targetAckAt === null || sourceAckAt > targetAckAt)
+            && !this.hasUnacknowledgedBlockerBefore(target, sourceAckAt, fromMerge)
         if (mergedKeys.length === 0 && !transferKeyless) return
         const targetSession = this.sessions.get(toSessionId)
         const livePendingKeys = new Set<string>()
@@ -1183,6 +1233,10 @@ export class SessionCache {
     // value, defeating a strict `>` ordering check on it. This counter
     // cannot collide: every call increments it regardless of what wall-clock
     // time reads.
+    //
+    // Clients order `active` by this revision too, so every patch that carries
+    // it must send `active` and `thinking`. Without them, they keep the old
+    // state when such a patch overtakes the update that changed it (#2710).
     private bumpThinkingRevision(session: Session): void {
         session.thinkingRevision = (session.thinkingRevision ?? 0) + 1
     }
@@ -1251,6 +1305,14 @@ export class SessionCache {
         } else if (wasThinking && !session.thinking) {
             session.activeTurnStartedAt = null
             this.activeMaintenanceTurnSessionIds.delete(session.id)
+        }
+        if (requestedThinking) {
+            const deliveredAt = this.promptDeliveredAtBySessionId.get(session.id)
+            this.promptDeliveredAtBySessionId.delete(session.id)
+            if (!wasThinking && deliveredAt !== undefined
+                && hubNow - deliveredAt <= QUEUED_MESSAGE_THINKING_GRACE_MS) {
+                session.activeTurnStartedAt = deliveredAt
+            }
         }
         if (requestedThinking || pendingThinkingUntil <= hubNow) {
             this.pendingThinkingUntilBySessionId.delete(session.id)
@@ -1410,6 +1472,37 @@ export class SessionCache {
         this.pendingThinkingUntilBySessionId.delete(sessionId)
     }
 
+    /**
+     * Records the start of a turn whose prompt was not marked queued while the
+     * agent was idle: a scheduled one, or one that waited out the previous turn.
+     * Agents confirm the prompt shortly before or shortly after they report
+     * thinking, so a delivery to an idle agent is kept for `handleSessionAlive`.
+     */
+    noteTurnPromptDelivered(sessionId: string, deliveredAt: number): void {
+        const session = this.sessions.get(sessionId)
+        if (!session) return
+        if (!session.thinking) {
+            this.promptDeliveredAtBySessionId.set(sessionId, deliveredAt)
+            return
+        }
+        if (session.activeTurnStartedAt != null) return
+        session.activeTurnStartedAt = deliveredAt
+        this.bumpThinkingRevision(session)
+        this.publisher.emit({
+            type: 'session-updated',
+            sessionId,
+            data: {
+                active: session.active,
+                thinking: session.thinking,
+                thinkingAt: session.thinkingAt,
+                thinkingConfirmed: session.thinkingConfirmed,
+                activeTurnStartedAt: deliveredAt,
+                thinkingRevision: session.thinkingRevision,
+                hubGeneration: this.hubGeneration
+            } satisfies SessionPatch
+        })
+    }
+
     markMessageQueued(
         sessionId: string,
         time: number = Date.now(),
@@ -1446,6 +1539,7 @@ export class SessionCache {
                 type: 'session-updated',
                 sessionId: session.id,
                 data: {
+                    active: session.active,
                     thinking: true,
                     thinkingAt: session.thinkingAt,
                     thinkingRevision: session.thinkingRevision,
@@ -2735,9 +2829,11 @@ export class SessionCache {
         this.lastBroadcastAtBySessionId.delete(sessionId)
         this.todoBackfillAttemptedSessionIds.delete(sessionId)
         this.pendingThinkingUntilBySessionId.delete(sessionId)
+        this.promptDeliveredAtBySessionId.delete(sessionId)
         this.activeMaintenanceTurnSessionIds.delete(sessionId)
         this.agentProgressAtBySessionId.delete(sessionId)
         this.attachedJobEmitVersion.delete(sessionId)
+        this.changeGroup(sessionId, { action: 'ungroup' }, session.namespace)
 
         void import('../scratchlistAttachments/storage').then(async ({
             deleteScratchlistAttachmentFiles,
@@ -2971,12 +3067,10 @@ export class SessionCache {
                     }
                 }
 
-                const groupSessionIds = this.transferSessionMetadataAndGroup(
-                    oldSessionId,
-                    newSessionId,
-                    namespace,
-                    options.deleteOldSession
-                )
+                this.transferSessionMetadata(oldSessionId, newSessionId, namespace, options.deleteOldSession)
+                const groupSessionIds = options.deleteOldSession
+                    ? this.transferGroupMembership(oldSessionId, newSessionId, namespace, this.joinSourceGroup(oldSessionId, newSessionId, namespace))
+                    : []
                 const applyNotifyCacheUpdate = this.transferMergedSessionFields(
                     oldSessionId,
                     newSessionId,
@@ -3127,12 +3221,12 @@ export class SessionCache {
         }
     }
 
-    private transferSessionMetadataAndGroup(
+    private transferSessionMetadata(
         oldSessionId: string,
         newSessionId: string,
         namespace: string,
         deleteOldSession: boolean
-    ): string[] {
+    ): void {
         let metadataTransferred = false
         for (let attempt = 0; attempt < METADATA_RETRY_ATTEMPTS; attempt += 1) {
             const source = this.store.sessions.getSessionByNamespace(oldSessionId, namespace)
@@ -3149,9 +3243,6 @@ export class SessionCache {
             if (result.result === 'error') break
         }
         if (!metadataTransferred) throw new Error('Failed to preserve session metadata during merge')
-        return deleteOldSession
-            ? this.transferGroupMembership(oldSessionId, newSessionId, namespace)
-            : []
     }
 
     /** Preserve the incremental merge ordering for callers without an identity guard. */
@@ -3171,14 +3262,11 @@ export class SessionCache {
             throw new Error('Session not found for merge')
         }
 
-        for (const sessionId of this.transferSessionMetadataAndGroup(
-            oldSessionId,
-            newSessionId,
-            namespace,
-            options.deleteOldSession
-        )) {
-            this.refreshSession(sessionId)
-        }
+        this.transferSessionMetadata(oldSessionId, newSessionId, namespace, options.deleteOldSession)
+        // Before the first await: a peer the survivor spawns during the merge joins the same group.
+        const followedLeader = options.deleteOldSession
+            ? this.joinSourceGroup(oldSessionId, newSessionId, namespace)
+            : undefined
 
         const movedMessages = this.store.messages.mergeSessionMessages(oldSessionId, newSessionId)
         this.syncReadState(newSessionId)
@@ -3290,6 +3378,10 @@ export class SessionCache {
         )?.()
 
         if (options.deleteOldSession) {
+            // After the last await: a group change on the old id during the merge is carried over.
+            for (const sessionId of this.transferGroupMembership(oldSessionId, newSessionId, namespace, followedLeader)) {
+                this.refreshSession(sessionId)
+            }
             // Deleting the row cascades to its turns; they're the new row's history now.
             this.store.turns.transferSession(oldSessionId, newSessionId)
             // Write the redirect before the row disappears so a concurrent
@@ -3446,6 +3538,7 @@ export class SessionCache {
         // approvals on inactive duplicates are not lost. Active duplicates keep their
         // own agentState because permission approve/deny RPCs are routed by session id.
         // Read the latest target state right before writing to avoid overwriting live updates.
+        const fromMerge = { footer: false, requestIds: new Set<string>() }
         if ((options.mergeAgentState ?? true) && oldStored.agentState !== null) {
             for (let attempt = 0; attempt < 2; attempt += 1) {
                 const latest = this.store.sessions.getSessionByNamespace(newSessionId, namespace)
@@ -3458,27 +3551,18 @@ export class SessionCache {
                     latest.agentStateVersion,
                     namespace
                 )
+                if (result.result === 'success') {
+                    const sourceState = AgentStateSchema.safeParse(oldStored.agentState)
+                    const targetState = AgentStateSchema.safeParse(latest.agentState)
+                    const targetRequests = (targetState.success ? targetState.data.requests : null) ?? {}
+                    for (const id of Object.keys((sourceState.success ? sourceState.data.requests : null) ?? {})) {
+                        if (!Object.hasOwn(targetRequests, id)) fromMerge.requestIds.add(id)
+                    }
+                }
                 if (result.result !== 'version-mismatch') break
                 // version-mismatch: retry with fresh snapshot
             }
         }
-
-        // #1717: the acknowledgement has to follow the requests it silences.
-        // The merge above moves the source's pending requests onto the target
-        // with their original `createdAt`, so without the watermark a prompt
-        // the operator already dismissed reads as newer-than-nothing and goes
-        // straight back to blocking. Keep the later of the two acks, so a
-        // genuinely newer request on either side still blocks.
-        // The acknowledgement now carries the identity of the blocker it
-        // covered, so a merge can transfer it without it swallowing anything
-        // else: a destination ack cannot hide an incoming source footer, and a
-        // source ack cannot hide an unanswered destination prompt. That is what
-        // the previous timestamp-only watermark could not express, and why a
-        // one-directional guard here was never going to be enough.
-        //
-        // Keyless acks (written before the identity existed) keep the old
-        // watermark semantics, so the later of the two still wins for them.
-        this.transferBlockedAck(oldSessionId, newSessionId, namespace)
 
         // The footer has to follow its transcript. `mergeSessionMessages` moves
         // the blocked turn onto the destination but replays no `message-added`,
@@ -3546,6 +3630,7 @@ export class SessionCache {
                     receivedAt: oldStored.lastNotifyReceivedAt
                 }
                 if (this.store.sessions.setSessionLastNotify(newSessionId, signal, namespace)) {
+                    fromMerge.footer = true
                     applyNotifyCacheUpdate = () => {
                         const session = this.sessions.get(newSessionId)
                         if (session) this.applyLastNotifyToCache(session, signal)
@@ -3562,6 +3647,24 @@ export class SessionCache {
                 namespace
             )
         }
+
+        // #1717: the acknowledgement has to follow the requests it silences.
+        // The merge above moves the source's pending requests onto the target
+        // with their original `createdAt`, so without the watermark a prompt
+        // the operator already dismissed reads as newer-than-nothing and goes
+        // straight back to blocking. Keep the later of the two acks, so a
+        // genuinely newer request on either side still blocks.
+        // The acknowledgement now carries the identity of the blocker it
+        // covered, so a merge can transfer it without it swallowing anything
+        // else: a destination ack cannot hide an incoming source footer, and a
+        // source ack cannot hide an unanswered destination prompt. That is what
+        // the previous timestamp-only watermark could not express, and why a
+        // one-directional guard here was never going to be enough.
+        //
+        // Keyless acks (written before the identity existed) keep the old
+        // watermark semantics, so the later of the two still wins for them.
+        this.transferBlockedAck(oldSessionId, newSessionId, namespace, undefined, undefined, fromMerge)
+
         return applyNotifyCacheUpdate
     }
 
@@ -4110,46 +4213,141 @@ export class SessionCache {
         return allocated
     }
 
+    private storedGroupLeader(metadata: unknown): string | undefined {
+        const leader = (metadata as { groupLeaderId?: unknown } | null)?.groupLeaderId
+        return typeof leader === 'string' && leader ? leader : undefined
+    }
+
+    private groupState(sessionId: string, namespace: string): { leaderId?: string; memberIds: string[] } {
+        const leaderId = this.storedGroupLeader(this.sessions.get(sessionId)?.metadata)
+        const memberIds = [...this.sessions.values()]
+            .filter(session => session.namespace === namespace && this.storedGroupLeader(session.metadata) === sessionId)
+            .map(session => session.id)
+        return { leaderId, memberIds }
+    }
+
+    /** Writes every change or none of them. */
+    private applyGroupLeaders(changes: Array<[sessionId: string, groupLeaderId: string | null]>, namespace: string): boolean {
+        try {
+            this.store.runInTransaction(() => {
+                for (const [sessionId, groupLeaderId] of changes) {
+                    if (!this.setGroupLeader(sessionId, groupLeaderId, namespace)) throw new Error('Group leader not saved')
+                }
+            })
+        } catch {
+            return false
+        }
+        for (const [sessionId] of changes) this.refreshSession(sessionId)
+        return true
+    }
+
+    /**
+     * Groups have two levels: a session is never both a member and a leader.
+     * Synchronous, so nothing can change between the checks and the write.
+     */
+    changeGroup(
+        sessionId: string,
+        request: SessionGroupRequest,
+        namespace: string
+    ): SessionGroupResponse | { ok: false; code: SessionGroupErrorCode } {
+        const state = this.groupState(sessionId, namespace)
+        let changes: Array<[string, string | null]>
+        let response: SessionGroupResponse
+        if (request.action === 'join') {
+            const leader = this.resolveSessionAccessFollowingRedirects(request.leaderId, namespace)
+            if (!leader.ok) return { ok: false, code: 'group_leader_not_found' }
+            const leaderId = leader.sessionId
+            if (leaderId === sessionId) return { ok: false, code: 'group_leader_invalid' }
+            if (state.memberIds.length > 0) return { ok: false, code: 'group_has_members' }
+            if (this.groupState(leaderId, namespace).leaderId) return { ok: false, code: 'group_leader_invalid' }
+            changes = state.leaderId === leaderId ? [] : [[sessionId, leaderId]]
+            response = { ok: true, groupLeaderId: leaderId }
+        } else if (request.action === 'leave') {
+            changes = state.leaderId ? [[sessionId, null]] : []
+            response = { ok: true, groupLeaderId: null }
+        } else {
+            changes = state.memberIds.map(memberId => [memberId, null])
+            response = { ok: true, released: changes.length }
+        }
+        return this.applyGroupLeaders(changes, namespace) ? response : { ok: false, code: 'group_update_failed' }
+    }
+
+    /**
+     * Why an archive that expects this membership must not run: `null` expects
+     * a session in no group that leads no running member. An id from before the
+     * leader was merged still matches.
+     */
+    checkArchiveGroup(sessionId: string, groupLeaderId: string | null, namespace: string): ArchiveGroupErrorCode | null {
+        const state = this.groupState(sessionId, namespace)
+        if (groupLeaderId !== null) {
+            const leader = this.resolveSessionAccessFollowingRedirects(groupLeaderId, namespace)
+            return leader.ok && leader.sessionId === state.leaderId ? null : 'group_changed'
+        }
+        if (state.leaderId) return 'group_changed'
+        const now = Date.now()
+        const running = state.memberIds.some(id => {
+            const member = this.sessions.get(id)
+            return member && (canArchiveSession(member) || isStartingSession(member, now))
+        })
+        return running ? 'group_members_running' : null
+    }
+
     /**
      * Session groups name their leader by row id. When a merge replaces a row
      * (resume, dedup), the group follows the surviving row: a replaced member
-     * stays in its group, and a replaced leader keeps its members.
+     * stays in its group, and a replaced leader keeps its members unless the
+     * surviving row is a member itself: groups are two levels, so they are released.
      */
-    private transferGroupMembership(oldSessionId: string, newSessionId: string, namespace: string): string[] {
-        const refreshedSessionIds: string[] = []
-        const leaderOf = (metadata: unknown): string | undefined => {
-            const leader = (metadata as { groupLeaderId?: unknown } | null)?.groupLeaderId
-            return typeof leader === 'string' && leader ? leader : undefined
-        }
-        const stored = (sessionId: string) => this.store.sessions.getSessionByNamespace(sessionId, namespace)
-        const oldLeader = leaderOf(stored(oldSessionId)?.metadata)
-        let newLeader = leaderOf(stored(newSessionId)?.metadata)
-        if (newLeader === oldSessionId) {
+    private transferGroupMembership(
+        oldSessionId: string,
+        newSessionId: string,
+        namespace: string,
+        followed: string | null | undefined
+    ): string[] {
+        const sessions = this.store.sessions.getSessionsByNamespace(namespace)
+        const source = sessions.find((session) => session.id === oldSessionId)
+        const sourceLeader = this.storedGroupLeader(source?.metadata)
+        let leader = this.storedGroupLeader(sessions.find((session) => session.id === newSessionId)?.metadata)
+        if (leader === oldSessionId) {
             // A member takes over from its leader and leads the group itself.
             this.setGroupLeader(newSessionId, null, namespace)
-            refreshedSessionIds.push(newSessionId)
-            newLeader = undefined
-        } else if (!newLeader && oldLeader && oldLeader !== newSessionId) {
-            this.setGroupLeader(newSessionId, oldLeader, namespace)
-            refreshedSessionIds.push(newSessionId)
-            newLeader = oldLeader
+            leader = undefined
+        } else if (source && (leader ?? null) === followed && (sourceLeader ?? null) !== followed) {
+            // Only the source changed group since the survivor joined it. A source that
+            // is gone was deleted or merged by another call, so nothing is left to follow.
+            if (leader) this.setGroupLeader(newSessionId, null, namespace)
+            leader = this.joinSourceGroup(oldSessionId, newSessionId, namespace) ?? undefined
         }
-        // Groups are two levels, so a member cannot take members along.
-        if (newLeader) return refreshedSessionIds
-        for (const session of this.store.sessions.getSessionsByNamespace(namespace)) {
-            if (session.id !== newSessionId && leaderOf(session.metadata) === oldSessionId) {
-                this.setGroupLeader(session.id, newSessionId, namespace)
-                refreshedSessionIds.push(session.id)
-            }
-        }
-        return refreshedSessionIds
+        const members = sessions.filter((session) =>
+            session.id !== newSessionId && this.storedGroupLeader(session.metadata) === oldSessionId
+        )
+        for (const member of members) this.setGroupLeader(member.id, leader ? null : newSessionId, namespace)
+        return members.map((member) => member.id)
     }
 
-    private setGroupLeader(sessionId: string, groupLeaderId: string | null, namespace: string): void {
+    /**
+     * Puts the surviving row in the source's group and returns the leader it
+     * follows from now on, `null` while the source has none. A survivor with a
+     * group of its own keeps it and follows nothing (`undefined`).
+     */
+    private joinSourceGroup(oldSessionId: string, newSessionId: string, namespace: string): string | null | undefined {
+        const sessions = this.store.sessions.getSessionsByNamespace(namespace)
+        const leaderOf = (sessionId: string) =>
+            this.storedGroupLeader(sessions.find((session) => session.id === sessionId)?.metadata)
+        const survivorLeads = sessions.some((session) =>
+            session.id !== oldSessionId && session.id !== newSessionId && this.storedGroupLeader(session.metadata) === newSessionId
+        )
+        if (survivorLeads || leaderOf(newSessionId)) return undefined
+        const leader = leaderOf(oldSessionId)
+        if (!leader || leader === newSessionId) return null
+        return this.setGroupLeader(newSessionId, leader, namespace) ? leader : undefined
+    }
+
+    private setGroupLeader(sessionId: string, groupLeaderId: string | null, namespace: string): boolean {
         for (let attempt = 0; attempt < METADATA_RETRY_ATTEMPTS; attempt += 1) {
             const stored = this.store.sessions.getSessionByNamespace(sessionId, namespace)
             const metadata = stored?.metadata
-            if (!stored || typeof metadata !== 'object' || metadata === null || Array.isArray(metadata)) return
+            if (!stored || typeof metadata !== 'object' || metadata === null || Array.isArray(metadata)) return false
             const result = this.store.sessions.updateSessionMetadata(
                 sessionId,
                 // `null` is the store's explicit-clear sentinel for carried fields.
@@ -4158,8 +4356,10 @@ export class SessionCache {
                 namespace,
                 { touchUpdatedAt: false, preservePreallocation: true }
             )
-            if (result.result !== 'version-mismatch') break
+            if (result.result === 'success') return true
+            if (result.result !== 'version-mismatch') return false
         }
+        return false
     }
 
     private mergeSessionMetadata(oldMetadata: unknown | null, newMetadata: unknown | null): unknown | null {
@@ -4252,9 +4452,10 @@ export class SessionCache {
 
     private mergeAgentState(oldState: unknown | null, newState: unknown | null): unknown | null {
         if (oldState === null) return newState
-        if (newState === null) return oldState
+        // Display output of the old row's agent process, which is gone.
+        const { piExtensionUi: _staleUi, claudePluginStatus: _staleStatus, ...oldObj } = oldState as Record<string, unknown>
+        if (newState === null) return oldObj
 
-        const oldObj = oldState as Record<string, unknown>
         const newObj = newState as Record<string, unknown>
 
         const completedRequests = {

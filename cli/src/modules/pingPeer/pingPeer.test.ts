@@ -8,6 +8,7 @@ import {
     listPeerSessions,
     pingPeer,
     resolveSessionByPrefix,
+    setPeerPermissionMode,
     type PingPeerSessionSummary
 } from './pingPeer'
 
@@ -398,6 +399,64 @@ describe('pingPeer', () => {
             flavor: 'cursor',
             steerNote: expect.stringMatching(/^steer not attempted: /),
             localId: expect.stringMatching(/^ping-peer-/),
+        })
+    })
+
+    describe('From: line', () => {
+        const target = '05d9f0f2-9273-4137-933c-07459a1146a2'
+        const caller = '7c1e2b54-0a3d-4c8f-9d11-3f5a6b7c8d9e'
+        const other = 'd0fc6764-dc2d-4c47-86b0-4cec33a79752'
+        const send = (message: string, callerSessionId?: string) => {
+            const http = createHttpMock({
+                post: (url) => url.endsWith('/api/auth')
+                    ? { status: 200, data: { token: 'jwt' } }
+                    : { status: 200, data: { ok: true } },
+                get: () => ({
+                    status: 200,
+                    data: { session: { id: target, active: true, metadata: { name: 'Peer', flavor: 'cursor' } } }
+                })
+            })
+            const result = pingPeer({
+                sessionId: target,
+                message,
+                callerSessionId,
+                accessToken: 'tok',
+                apiUrl: 'http://hub.test',
+                http: http as never
+            })
+            return { http, result }
+        }
+
+        it.each([
+            `From: /sessions/${other}\n\nDone.`,
+            `from: /sessions/${other.slice(0, 8)}\nDone.`,
+            `From: [Builder](/sessions/${other})\nDone.`,
+            `From: [Build \\[Linux\\]](/sessions/${other})\nDone.`,
+            // The recipient looks the id up as written.
+            `From: /sessions/${caller}g Done.`,
+            `From: /sessions/${caller.toUpperCase()} Done.`,
+            `From: /sessions/${caller.slice(0, 8)} Done.`
+        ])('refuses another session id and sends nothing: %j', async (message) => {
+            const { http, result } = send(message, caller)
+            const error = await result.catch((e: unknown) => e)
+            expect(error).toBeInstanceOf(PingPeerError)
+            expect((error as PingPeerError).code).toBe('bad_args')
+            expect((error as PingPeerError).message).toContain(caller)
+            expect(http.post).not.toHaveBeenCalled()
+        })
+
+        it.each([
+            [`From: /sessions/${caller}\nDone.`, caller],
+            [`From: [Me \\[1\\]](/sessions/${caller}).\nDone.`, caller],
+            [`From: /sessions/${caller}, done.`, caller],
+            [`Please check /sessions/${other}`, caller],
+            [`Forwarding:\nFrom: /sessions/${other}`, caller],
+            ['From: the build job', caller],
+            // Outside a session there is nothing to compare with.
+            [`From: /sessions/${other}\nDone.`, undefined]
+        ])('sends %j', async (message, callerSessionId) => {
+            const { result } = send(message, callerSessionId)
+            await expect(result).resolves.toMatchObject({ sessionId: target })
         })
     })
 
@@ -1265,6 +1324,81 @@ describe('listSessions query params', () => {
         })
         expect(result.sessionId).toBe(sessionId)
         expect(pingParams[0]).toBeUndefined()
+    })
+})
+
+
+describe('setPeerPermissionMode', () => {
+    const sessionId = 'c0ffee00-1111-1111-1111-111111111111'
+
+    function authAndSession(overrides?: { metadata?: Record<string, unknown> }) {
+        return {
+            post: (url: string) => {
+                if (url.endsWith('/api/auth')) {
+                    return { status: 200, data: { token: 'jwt' } }
+                }
+                throw new Error(`unexpected POST ${url}`)
+            },
+            get: (url: string) => {
+                if (url.endsWith('/api/sessions')) {
+                    return {
+                        status: 200,
+                        data: { sessions: [{ id: sessionId, active: true, metadata: { flavor: 'agy' } }] }
+                    }
+                }
+                if (url.endsWith(`/api/sessions/${sessionId}`)) {
+                    return {
+                        status: 200,
+                        data: { session: { id: sessionId, active: true, metadata: overrides?.metadata ?? { flavor: 'agy' } } }
+                    }
+                }
+                throw new Error(`unexpected GET ${url}`)
+            }
+        }
+    }
+
+    it('refuses agy auto the session does not advertise, before POSTing the mode', async () => {
+        const http = createHttpMock({
+            post: (url) => {
+                if (url.endsWith(`/api/sessions/${sessionId}/permission-mode`)) {
+                    throw new Error('set-mode must not POST an unadvertised mode')
+                }
+                return authAndSession().post(url)
+            },
+            get: authAndSession().get
+        })
+
+        await expect(setPeerPermissionMode({
+            sessionIdPrefix: sessionId,
+            mode: 'auto',
+            apiUrl: 'http://hub.test',
+            accessToken: 'tok',
+            http: http as never
+        })).rejects.toMatchObject({ code: 'bad_args' })
+    })
+
+    it('announces the mode as allowed only when the session advertises it', async () => {
+        const http = createHttpMock({
+            post: (url, body) => {
+                if (url.endsWith(`/api/sessions/${sessionId}/permission-mode`)) {
+                    expect(body).toEqual({ mode: 'auto' })
+                    return { status: 200, data: { ok: true } }
+                }
+                return authAndSession().post(url)
+            },
+            get: authAndSession({ metadata: { flavor: 'agy', agyAvailableModes: ['default', 'auto'] } }).get
+        })
+
+        const result = await setPeerPermissionMode({
+            sessionIdPrefix: sessionId,
+            mode: 'auto',
+            apiUrl: 'http://hub.test',
+            accessToken: 'tok',
+            http: http as never
+        })
+
+        expect(result.mode).toBe('auto')
+        expect(result.flavor).toBe('agy')
     })
 })
 

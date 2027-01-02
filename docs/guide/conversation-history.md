@@ -1,5 +1,5 @@
 ---
-description: "Fork, rewind, branch across harnesses and export HAPI conversations, with per-agent support for Claude Code, Codex, OpenCode, Grok and Pi."
+description: "Fork, rewind, branch across harnesses and export HAPI conversations, with per-agent support for Claude Code, Codex, OpenCode, Grok, Pi and Antigravity."
 ---
 
 # Fork, rewind, branch and export
@@ -10,7 +10,7 @@ HAPI gives you four ways to work with a conversation's history:
 |--------|--------------|----------------|
 | **Fork** | Creates a new session that continues from a point in the agent's own (native) history | Unchanged |
 | **Rewind** | Removes history from a user message onward, in place | Shortened permanently |
-| **Branch with options** | Starts a fresh Claude Code or Codex session that gets the visible conversation text as reference, with a harness, model and workspace you choose | Unchanged |
+| **Branch with options** | Starts a fresh Claude Code, Codex or Cursor session that gets the visible conversation text as reference, with a harness, model and workspace you choose | Unchanged |
 | **Export** | Downloads the conversation as JSON or Markdown | Unchanged |
 
 None of these touch your files. A fork or rewind changes only the conversation; your working tree stays as it is. To get a clean copy of the code, branch into a Git worktree (see [Branch with options](#branch-with-options)).
@@ -25,14 +25,17 @@ Fork and rewind use each agent's own history API, so support depends on the agen
 | Codex | Yes | Yes, also while a turn is running | — | Yes (active and archived) | Yes |
 | Grok Build | Yes¹ | Yes¹ | Yes¹ | — | — |
 | OpenCode | v2 only¹ | v2 only¹ | v2 only¹ | — | — |
-| Pi | Yes¹ | Yes¹ | Yes¹ | — | — |
-| Gemini, Kimi, Copilot, Cursor, Antigravity, DeepSeek Harness | — | — | — | — | — |
+| Pi | Yes¹ | Yes¹ | Yes¹ | — | Yes |
+| Antigravity | Yes¹ | Yes¹ | — | — | — |
+| Cursor | — | — | — | — | Yes |
+| Gemini, Kimi, Copilot, DeepSeek Harness | — | — | — | — | — |
 
 ¹ Detected when the session starts. HAPI shows the control only if the installed agent version provides the API:
 
 - **Grok Build:** its fork and rewind extension methods.
 - **OpenCode:** the v2 history API. OpenCode v1 never gets these controls. Rewind also needs v2's staged revert endpoints.
 - **Pi:** its fork and history-entry RPC commands. HAPI's code assumes Pi 0.83 or later.
+- **Antigravity:** its ACP `session/fork` method, offered only when the installed agy reports it. The first message of a conversation can't be forked at, because no turn comes before it. If agy can't resume a conversation and starts a new one, the session can no longer be forked, because the new conversation lacks the earlier messages.
 
 Export works for every session, whatever the agent.
 
@@ -46,7 +49,7 @@ When the agent finishes a turn, a **Fork** button appears in the action row of t
 
 ### Fork at a message
 
-On agents that support it, earlier user messages also show **Fork**. The new session keeps everything **before** that message. The message you picked and everything after it are left out, so you can send a different prompt from that point.
+On agents that support it, earlier user messages also show **Fork**. The new session keeps everything **before** that message. The message you picked and everything after it are left out, so you can send a different prompt from that point. If you stopped the latest message before the agent answered, it shows two buttons: **Fork** keeps it, and **Before** leaves it out.
 
 A message gets the button only if HAPI recorded a native history point for it. Messages from before the agent supported history points, or messages HAPI couldn't map to a native turn, have no button.
 
@@ -82,7 +85,7 @@ You can't rewind while the agent is working, while messages are queued, in local
 
 ## Branch with options
 
-**Branch with options** starts a brand-new session in a harness you choose, seeded with the conversation's visible text. A fork copies the agent's internal state. A branch doesn't, so it works across harnesses: you can branch a Claude conversation into Codex, or the other way round.
+**Branch with options** starts a brand-new session in a harness you choose, seeded with the conversation's visible text. A fork copies the agent's internal state. A branch doesn't, so it works across harnesses: you can branch a Claude conversation into Codex or Cursor, or the other way round.
 
 **Where:** web app only. Use the **Options** button (fork icon) in a message's action row:
 
@@ -95,7 +98,7 @@ You can't rewind while the agent is working, while messages are queued, in local
 
 | Option | Choices |
 |--------|---------|
-| Harness | Claude Code or Codex |
+| Harness | Claude Code, Codex or Cursor |
 | Model | **Harness default**, or a model from the source machine's catalog for that harness |
 | Workspace | **Use the current directory**, or **Create a Git worktree from current HEAD**. A new worktree doesn't copy uncommitted changes. |
 | First instruction | Required, up to 16,000 characters |
@@ -104,9 +107,11 @@ You can't rewind while the agent is working, while messages are queued, in local
 
 **Requirements and limits:**
 
-- The source must be a Claude or Codex session, and its machine must be online.
+- The source must be a Claude Code, Codex, Cursor or Pi session, and its machine must be online.
 - The source can't have a turn running or queued messages. Inactive sources can be branched.
 - The reference text must fit in 256 KiB. If it doesn't, pick an earlier boundary.
+- **Use the current directory** needs the source's directory to still exist. If it was removed, the branch fails instead of recreating it empty.
+- Cursor sessions started with `--cursor-worktree` by an older HAPI do not reliably record that worktree. If the record is unclear, HAPI refuses to branch. If there is none, the branch uses the base checkout, or a new worktree from that checkout's HEAD.
 
 If the request fails or its response is lost, submit the dialog again without changing any options. HAPI then recovers the same branch session instead of creating a second one.
 

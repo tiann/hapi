@@ -176,6 +176,7 @@ public final class SessionListStore: SessionListStoring {
             var next = row
             next.contentRevision = [cachedRows[row.id]?.contentRevision, row.contentRevision].compactMap { $0 }.max()
             next.readState = SessionReadState.merge(cachedRows[row.id]?.readState, row.readState)
+            next.keepNewerMetadata(of: cachedRows[row.id])
             if let cached = cachedRows[row.id]?.lastUserMessageAt, cached > (row.lastUserMessageAt ?? Int.min) {
                 next.lastUserMessageAt = cached
             }
@@ -403,6 +404,7 @@ public final class SessionListStore: SessionListStoring {
         summary.attachedJobUpdatedAt = existing?.attachedJobUpdatedAt
         summary.contentRevision = [existing?.contentRevision, session.contentRevision].compactMap { $0 }.max()
         summary.readState = SessionReadState.merge(existing?.readState, session.readState)
+        summary.keepNewerMetadata(of: existing)
         summary.lastUserMessageAt = session.lastUserMessageAt.map { max(existing?.lastUserMessageAt ?? 0, $0) } ?? existing?.lastUserMessageAt
         if let index {
             list[index] = summary
@@ -445,5 +447,15 @@ public final class SessionListStore: SessionListStoring {
         sessions = next
         listRevision += 1
         snapshot?.scheduleWrite(next)
+    }
+}
+
+private extension SessionSummary {
+    /// A delayed response must not undo a group change or rename the list already shows
+    /// (web `newerCachedMetadata`).
+    mutating func keepNewerMetadata(of cached: SessionSummary?) {
+        guard let cached, cached.metadataVersion > metadataVersion else { return }
+        metadata = cached.metadata
+        metadataVersion = cached.metadataVersion
     }
 }

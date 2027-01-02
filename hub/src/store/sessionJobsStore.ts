@@ -83,8 +83,8 @@ export class SessionJobsStore {
     }
 
     /** Terminal + opt-in jobs still awaiting wake delivery for their current run. */
-    listPendingTerminalWakes(): StoredSessionJob[] {
-        return listPendingTerminalWakes(this.db)
+    listPendingTerminalWakes(sessionId?: string): StoredSessionJob[] {
+        return listPendingTerminalWakes(this.db, sessionId)
     }
 
     delete(

@@ -78,7 +78,7 @@ A session that spawns other sessions with [`spawn_peer`](./peer-sessions.md#sess
 
 ### Dissolving a group
 
-When a group's work is done, open the leader's action menu (right-click, or long-press on touch screens) and choose **Dissolve group**. The action stays available even when every member is pinned or filtered out. This archives every running member and then the leader. If a member cannot be archived, the leader is left running so it can still collect that member's reply; dissolve again once the member has stopped. The same applies when the leader spawned another member, or a member was reopened, while the group was being dissolved. A session whose archive was not confirmed keeps **Dissolve group** available, even after it shows as archived and after a reload, until a retry succeeds. Nothing is deleted: the archived sessions stay grouped and searchable, and they appear under **Sort and filter → Show → Archived**.
+When a group's work is done, open the leader's action menu (right-click, or long-press on touch screens) and choose **Dissolve group**. The action stays available even when every member is pinned or filtered out. This archives every running member and then the leader. If a member cannot be archived, the leader is left running so it can still collect that member's reply; dissolve again once the member has stopped. The same applies when the leader spawned another member, or a member was reopened, while the group was being dissolved. A session that was moved out of the group, or a leader that was moved into another group, in the meantime is not archived. A session whose archive was not confirmed keeps **Dissolve group** available, even after it shows as archived and after a reload, until a retry succeeds. Nothing is deleted: the archived sessions stay grouped and searchable, and they appear under **Sort and filter → Show → Archived**.
 
 The confirmation lists what dissolving interrupts:
 
@@ -92,7 +92,37 @@ Before dissolving, ask the leader for a closing summary. A leader's context is n
 
 The iOS app also groups members under their leader with waiting/working/unread counts, search/filter expansion, and **Dissolve group** (from the leader's context menu). The Android app lists members as ordinary rows.
 
+### Moving and ungrouping
+
+A session row's action menu also offers:
+
+- **Move to group…** on a session without members, whether it stands alone or already belongs to another group. A leader with members, archived ones included, must be ungrouped before it can move.
+- **Leave group** on a member of a group.
+- **Ungroup** on a leader with members. Ungrouping releases every member without archiving or stopping anything, while **Dissolve group** archives the running members and then the leader. A released archived session becomes an ordinary archived row.
+
+These actions are hidden while this browser still has an unconfirmed archive retry for the session; **Ungroup** is also hidden while the leader or any member has one.
+
+On a phone, use the Web app for these actions; the iOS app shows the result.
+
 ## Text search
+
+On the Web, press `Ctrl+K` (`⌘+K` on macOS) to open and focus session search in
+a dialog over the current chat. Press the same shortcut again to switch
+between session details and message text while keeping the query. Use the up
+and down arrow keys to choose a result, then press Enter to open it. Enter
+opens the first result when none is highlighted, and Escape closes the dialog.
+The dialog keeps its query separate
+from the sidebar and opens results through the same navigation as the sidebar.
+Change the search shortcut under **Settings → Shortcuts**.
+
+Press `Ctrl+G` (`⌘+G` on macOS) to go to a session with unanswered agent
+questions, then to the next unread session when no questions remain, then to
+the next of the 10 sessions with the most recent user messages (using creation
+time for sessions with no user messages). The shortcut
+checks for new questions and unread activity on each press, across projects
+and runners. While the current session has pending questions, the shortcut
+cycles through its answer fields or available options and wraps to the first
+question after the last. Change it under **Settings → Shortcuts**.
 
 The search field has two scopes. The icon at its left edge switches between
 them.
@@ -136,11 +166,17 @@ matching rows.
 
 ## Filters and display settings
 
-- **Sort and filter** in the list toolbar holds the rarely changed view
-  choices: sort by last message (the default) or date created; **Active
-  first** (on by default); show all sessions, active only, or archived only;
-  and **Unread only**. The currently open session stays visible. Choices are
-  remembered locally, and a dot on the button marks a non-default view.
+- **Sort and filter** in the list toolbar lets you sort by last message
+  (the default) or date created, toggle **Active first** (on by default),
+  and filter by session status or **Unread only**. These filters keep the
+  open session visible. Choices are remembered locally, and a dot on the
+  button marks a non-default view.
+- **Online machines only** is an independent checkbox under **Show**. It
+  works with **All sessions**, **Active only**, and **Archived only**.
+  For example, choose **All sessions** and check **Online machines only**
+  to hide offline machines while keeping archived sessions on online machines.
+  If a machine goes offline, its sessions disappear from the list, but
+  the current conversation stays open.
 - **Machine** filters can be applied when more than one machine is present:
   chips under the toolbar on wide screens, a filter button in the toolbar on
   narrow ones. The selection is remembered locally in the browser and falls

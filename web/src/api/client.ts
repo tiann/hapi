@@ -1,6 +1,6 @@
 import { HubClock } from '@/lib/hubClock'
 import type { AttachedJob } from '@hapi/protocol'
-import type { BranchConversationRequest, BranchConversationResponse } from '@hapi/protocol/apiTypes'
+import type { BranchConversationRequest, BranchConversationResponse, PermissionDecisionResponse, SessionGroupRequest, SessionGroupResponse } from '@hapi/protocol/apiTypes'
 import { isAuthRejectionStatus } from '@/lib/authConnection'
 import type {
     AttachmentMetadata,
@@ -1134,11 +1134,22 @@ export class ApiClient {
         )
     }
 
-    async archiveSession(sessionId: string): Promise<void> {
+    /** With `groupLeaderId` the hub refuses once the session is no longer in that group (`null`: in no group). */
+    async archiveSession(sessionId: string, groupLeaderId?: string | null): Promise<void> {
         await this.request(`/api/sessions/${encodeURIComponent(sessionId)}/archive`, {
             method: 'POST',
-            body: JSON.stringify({})
+            body: JSON.stringify({ groupLeaderId })
         })
+    }
+
+    async changeSessionGroup(sessionId: string, request: SessionGroupRequest): Promise<SessionGroupResponse> {
+        return await this.request<SessionGroupResponse>(
+            `/api/sessions/${encodeURIComponent(sessionId)}/group`,
+            {
+                method: 'POST',
+                body: JSON.stringify(request)
+            }
+        )
     }
 
     async acknowledgeModelError(sessionId: string, eventId: string): Promise<void> {
@@ -1337,12 +1348,13 @@ export class ApiClient {
             allowTools?: string[]
             decision?: 'approved' | 'approved_for_session' | 'denied' | 'abort'
             answers?: Record<string, string[]> | Record<string, { answers: string[] }>
+            instanceId?: string
         }
-    ): Promise<void> {
+    ): Promise<PermissionDecisionResponse> {
         const body = typeof modeOrOptions === 'string' || modeOrOptions === undefined
             ? { mode: modeOrOptions }
             : modeOrOptions
-        await this.request(`/api/sessions/${encodeURIComponent(sessionId)}/permissions/${encodeURIComponent(requestId)}/approve`, {
+        return this.request(`/api/sessions/${encodeURIComponent(sessionId)}/permissions/${encodeURIComponent(requestId)}/approve`, {
             method: 'POST',
             body: JSON.stringify(body)
         })
@@ -1353,16 +1365,17 @@ export class ApiClient {
         requestId: string,
         options?: {
             decision?: 'approved' | 'approved_for_session' | 'denied' | 'abort'
+            instanceId?: string
         }
-    ): Promise<void> {
-        await this.request(`/api/sessions/${encodeURIComponent(sessionId)}/permissions/${encodeURIComponent(requestId)}/deny`, {
+    ): Promise<PermissionDecisionResponse> {
+        return this.request(`/api/sessions/${encodeURIComponent(sessionId)}/permissions/${encodeURIComponent(requestId)}/deny`, {
             method: 'POST',
             body: JSON.stringify(options ?? {})
         })
     }
 
-    async getMachines(): Promise<MachinesResponse> {
-        return await this.request<MachinesResponse>('/api/machines')
+    async getMachines(signal?: AbortSignal): Promise<MachinesResponse> {
+        return await this.request<MachinesResponse>('/api/machines', { signal, cache: 'no-store' })
     }
 
     /** Pass an empty string to clear the custom name and fall back to the hostname. */

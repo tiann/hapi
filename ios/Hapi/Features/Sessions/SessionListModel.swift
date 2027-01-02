@@ -167,6 +167,8 @@ struct SessionListSnapshot: Equatable {
 struct GroupDissolvePrompt: Identifiable, Equatable {
     let leaderId: String
     let leaderTitle: String
+    /// The sessions the confirmation counts; only these are archived.
+    let sessionIds: Set<String>
     let count: Int
     let impact: GroupDissolveImpact
     let description: String
@@ -177,7 +179,7 @@ struct GroupDissolvePrompt: Identifiable, Equatable {
 /// Injectable network operations for dissolving a group (`APIClient` in production,
 /// store-backed or scripted fakes in tests).
 struct SessionGroupDissolveOperations {
-    let archiveSession: @Sendable (String) async throws -> Void
+    let archiveSession: @Sendable (_ id: String, _ groupLeaderId: String?) async throws -> Void
     let fetchSessions: @Sendable () async throws -> [SessionSummary]
     let refreshSessions: @MainActor @Sendable () async -> Void
 }
@@ -426,7 +428,7 @@ final class SessionListModel {
             projectCollapseStore: ProjectGroupCollapseStore(scope: scope),
             dissolveStore: SessionGroupDissolveStore(scope: scope),
             dissolveOps: SessionGroupDissolveOperations(
-                archiveSession: { id in try await api.archiveSession(id: id) },
+                archiveSession: { id, leaderId in try await api.archiveSession(id: id, groupLeaderId: leaderId) },
                 fetchSessions: { try await api.listSessions() },
                 refreshSessions: { try? await sessionStore.refresh() }
             ),
@@ -462,7 +464,7 @@ final class SessionListModel {
         self.projectCollapseStore = projectCollapseStore ?? ProjectGroupCollapseStore(scope: hubUrl, defaults: nil)
         self.dissolveStore = dissolveStore ?? SessionGroupDissolveStore(scope: hubUrl, defaults: nil)
         self.dissolveOps = dissolveOps ?? SessionGroupDissolveOperations(
-            archiveSession: { @MainActor id in try await sessionStore.archiveSession(sessionId: id) },
+            archiveSession: { @MainActor id, _ in try await sessionStore.archiveSession(sessionId: id) },
             fetchSessions: { @MainActor in
                 try await sessionStore.refresh()
                 return sessionStore.sessions
@@ -1145,14 +1147,16 @@ final class SessionListModel {
         return GroupDissolvePrompt(
             leaderId: leaderId,
             leaderTitle: title,
+            sessionIds: Set(targets.live.map(\.id)),
             count: targets.live.count,
             impact: impact,
             description: description
         )
     }
 
-    func dissolveGroup(leaderId: String) {
+    func dissolveGroup(_ prompt: GroupDissolvePrompt) {
         interactionVersion += 1
+        let leaderId = prompt.leaderId
         guard !dissolvingLeaderIds.contains(leaderId),
               let leader = sessionStore.sessions.first(where: { $0.id == leaderId })
         else { return }
@@ -1168,6 +1172,9 @@ final class SessionListModel {
             let outcome = await GroupDissolver.dissolve(
                 leader: leader,
                 allMembers: allMembers,
+                // A session that joined while the prompt was open is not archived;
+                // the dissolver finds it running and leaves the leader alone.
+                confirmedIds: prompt.sessionIds,
                 store: dissolveStore,
                 archiveSession: ops.archiveSession,
                 fetchSessions: ops.fetchSessions,

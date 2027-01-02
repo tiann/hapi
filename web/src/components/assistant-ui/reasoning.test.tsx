@@ -1,5 +1,6 @@
 import { describe, expect, it, vi, beforeEach } from 'vitest'
 import { render, fireEvent, act, cleanup, screen } from '@testing-library/react'
+import type { ComponentProps } from 'react'
 import React from 'react'
 
 // ReasoningGroup consumes assistant-ui message state. Mock it so the message
@@ -20,8 +21,12 @@ vi.mock('@assistant-ui/react', () => ({
 }))
 
 vi.mock('@assistant-ui/react-markdown', () => ({
-    MarkdownTextPrimitive: ({ smooth }: { smooth?: boolean }) => (
-        <div data-testid="reasoning-markdown" data-smooth={String(smooth)}>
+    MarkdownTextPrimitive: ({ smooth }: { smooth?: boolean | { minCommitMs?: number } }) => (
+        <div
+            data-testid="reasoning-markdown"
+            data-smooth={String(Boolean(smooth))}
+            data-min-commit-ms={typeof smooth === 'object' ? smooth.minCommitMs : undefined}
+        >
             reasoning text
         </div>
     )
@@ -32,6 +37,7 @@ vi.mock('@/components/assistant-ui/markdown-text', () => ({
     MARKDOWN_COMPONENTS_BY_LANGUAGE: {},
     MARKDOWN_PLUGINS: [],
     MARKDOWN_REHYPE_PLUGINS: [],
+    STREAMING_SMOOTH: { minCommitMs: 100 },
     defaultComponents: {},
     denyOnlyTransform: vi.fn(),
     UriConfirmProvider: ({ children }: React.PropsWithChildren) => <>{children}</>
@@ -324,10 +330,33 @@ describe('ReasoningGroup', () => {
 })
 
 describe('Reasoning', () => {
+    it('carries its source message id for paging, but not as a search target', () => {
+        // Window paging renames a joined reply's row, and the restore looks the
+        // visible part back up through this marker. Search uses the other one.
+        const props = {
+            type: 'reasoning',
+            text: 'thinking text',
+            status: { type: 'complete' },
+            sourceMessageId: 'm3'
+        } as ComponentProps<typeof Reasoning>
+        const { container } = render(<Reasoning {...props} />)
+
+        const marker = container.querySelector('[data-hapi-reasoning-source-id]')
+        expect(marker).toHaveAttribute('data-hapi-reasoning-source-id', 'm3')
+        expect(marker).toContainElement(screen.getByTestId('reasoning-markdown'))
+        expect(container.querySelector('[data-hapi-source-message-id]')).toBeNull()
+
+        cleanup()
+        const unmarked = render(<Reasoning type="reasoning" text="thinking text" status={{ type: 'complete' }} />)
+        expect(unmarked.container.querySelector('[data-hapi-reasoning-source-id]')).toBeNull()
+    })
+
     it('keeps the typewriter for a newly mounted running reasoning part', () => {
         const view = renderReasoning('Already thought.', 'running')
 
         expect(screen.getByTestId('reasoning-markdown')).toHaveAttribute('data-smooth', 'true')
+        // Without a commit limit it parses the whole part on every frame.
+        expect(screen.getByTestId('reasoning-markdown')).toHaveAttribute('data-min-commit-ms', '100')
 
         view.rerender(<Reasoning type="reasoning" text="Already thought with more." status={{ type: 'running' }} />)
 

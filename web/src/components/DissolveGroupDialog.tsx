@@ -1,5 +1,7 @@
+import { useEffect, useState } from 'react'
 import { MutationObserver, useMutation, useQueryClient } from '@tanstack/react-query'
-import type { ApiClient } from '@/api/client'
+import { isStartingSession } from '@hapi/protocol'
+import { ApiError, type ApiClient } from '@/api/client'
 import type { SessionSummary } from '@/types/api'
 import { useTranslation } from '@/lib/use-translation'
 import { useAddToast } from '@/lib/toast-context'
@@ -35,6 +37,16 @@ function readUnconfirmed(scope: string | null, leaderId: string): Set<string> {
     return new Set(Array.isArray(ids) ? ids.filter((id): id is string => typeof id === 'string') : [])
 }
 
+/** Whether this browser still owes any of these sessions of the group an archive retry. */
+export function hasUnconfirmedDissolve(
+    scope: string | null,
+    leaderId: string,
+    sessions: readonly SessionSummary[]
+): boolean {
+    const unconfirmed = readUnconfirmed(scope, leaderId)
+    return sessions.some(session => unconfirmed.has(session.id))
+}
+
 function updateUnconfirmed(scope: string | null, leaderId: string, change: (ids: Set<string>) => void): void {
     const all = { ...readAllUnconfirmed(scope) }
     const ids = readUnconfirmed(scope, leaderId)
@@ -49,14 +61,6 @@ function updateUnconfirmed(scope: string | null, leaderId: string, change: (ids:
         } catch { /* e.g. quota: keep the retry for this page at least */ }
     }
     unsavedUnconfirmed.set(scope ?? '', all)
-}
-
-/** A spawned session the hub has created whose agent has not connected yet. */
-const STARTING_MEMBER_WINDOW_MS = 2 * 60_000
-function isStarting(session: SessionSummary, now: number): boolean {
-    return !session.active
-        && !session.metadata?.lifecycleState
-        && now - (session.createdAt ?? 0) < STARTING_MEMBER_WINDOW_MS
 }
 
 /**
@@ -88,7 +92,7 @@ export function canDissolveGroup(
 ): boolean {
     if (getGroupDissolveTargets(leader, members, scope).members.length > 0) return true
     if (readUnconfirmed(scope, leader.id).has(leader.id)) return true
-    return isArchivable(leader) && members.some(member => isStarting(member, now))
+    return isArchivable(leader) && members.some(member => isStartingSession(member, now))
 }
 
 /**
@@ -111,7 +115,14 @@ export function DissolveGroupDialog(props: {
     const addToast = useAddToast()
     const queryClient = useQueryClient()
     const scope = api?.getReadStateScope?.() ?? null
-    const { members: targetMembers, leader: liveLeader, live } = getGroupDissolveTargets(leader, props.members, scope)
+    const targets = getGroupDissolveTargets(leader, props.members, scope)
+    // Only the sessions counted when the dialog opened. One that joins later is
+    // not archived; the check before the leader's archive finds it running.
+    const [openedWith] = useState(() => new Set(targets.live.map(session => session.id)))
+    const counted = (session: SessionSummary) => openedWith.has(session.id)
+    const targetMembers = targets.members.filter(counted)
+    const liveLeader = targets.leader.filter(counted)
+    const live = [...targetMembers, ...liveLeader]
 
     const dissolve = useMutation({
         mutationFn: async () => {
@@ -119,20 +130,35 @@ export function DissolveGroupDialog(props: {
             const report = (body: string) => addToast({ title: t('dialog.archive.error'), body, sessionId: '', url: '' })
             // Per-session archive key so row spinners and the delete dialog's
             // waiting-for-archive guard see each request.
-            // Recorded before the request and cleared only by its success.
-            const archive = async (session: SessionSummary) => {
+            // Recorded before the request and cleared on success or once the
+            // session has already moved elsewhere.
+            const archive = async (session: SessionSummary, groupLeaderId: string | null) => {
+                const owedBefore = readUnconfirmed(scope, leader.id).has(session.id)
                 updateUnconfirmed(scope, leader.id, ids => ids.add(session.id))
                 const observer = new MutationObserver(queryClient, {
                     mutationKey: sessionArchiveMutationKey(session.id),
-                    mutationFn: () => api.archiveSession(session.id)
+                    mutationFn: () => api.archiveSession(session.id, groupLeaderId)
                 })
-                await observer.mutate().finally(() => observer.reset())
+                try {
+                    await observer.mutate()
+                } catch (error) {
+                    const code = error instanceof ApiError && error.status === 409 ? error.code : undefined
+                    if (code !== 'group_changed') {
+                        // The hub refused before it started, so this request leaves nothing to retry.
+                        if (code === 'group_members_running' && !owedBefore) {
+                            updateUnconfirmed(scope, leader.id, ids => ids.delete(session.id))
+                        }
+                        throw error
+                    }
+                } finally {
+                    observer.reset()
+                }
                 updateUnconfirmed(scope, leader.id, ids => ids.delete(session.id))
             }
             // Members first. A member that could not be stopped may still be
             // working, and its reply reaches the operator through the leader,
             // so the leader keeps running until every member is archived.
-            const memberResults = await Promise.allSettled(targetMembers.map(archive))
+            const memberResults = await Promise.allSettled(targetMembers.map(member => archive(member, leader.id)))
             const failed = memberResults.filter(result => result.status === 'rejected').length
             void queryClient.invalidateQueries({ queryKey: queryKeys.sessions })
             if (failed > 0) {
@@ -150,7 +176,7 @@ export function DissolveGroupDialog(props: {
                 const now = api.hubClock?.now() ?? Date.now()
                 running = sessions.filter(session => session.id !== leader.id
                     && session.metadata?.groupLeaderId === leader.id
-                    && (isArchivable(session) || isStarting(session, now))).length
+                    && (isArchivable(session) || isStartingSession(session, now))).length
             } catch {
                 report(t('dialog.dissolveGroup.uncheckedMembers'))
                 return
@@ -160,7 +186,7 @@ export function DissolveGroupDialog(props: {
                 return
             }
             try {
-                await archive(leader)
+                await archive(leader, null)
             } catch {
                 report(t('dialog.archiveAll.failed', { n: 1, total: live.length }))
             } finally {
@@ -169,7 +195,13 @@ export function DissolveGroupDialog(props: {
         }
     })
 
-    if (!api || live.length === 0) {
+    // Stopped elsewhere: do not come back when one of them runs again.
+    const nothingLeft = live.length === 0
+    useEffect(() => {
+        if (nothingLeft) onClose()
+    }, [nothingLeft, onClose])
+
+    if (!api || nothingLeft) {
         return null
     }
 
