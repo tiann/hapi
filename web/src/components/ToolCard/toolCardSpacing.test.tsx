@@ -5,7 +5,7 @@ import type { ToolCallBlock } from '@/chat/types'
 import { ToolCard } from '@/components/ToolCard/ToolCard'
 import { I18nProvider } from '@/lib/i18n-context'
 
-function renderDetailedBash(command: string, state: 'pending' | 'completed' = 'completed', description: string | null = null) {
+function renderDetailedBash(command: string, state: 'pending' | 'completed' = 'completed', description: string | null = null, mode: 'detailed' | 'compact' = 'detailed') {
     const completed = state === 'completed'
     const block: ToolCallBlock = {
         kind: 'tool-call',
@@ -16,6 +16,7 @@ function renderDetailedBash(command: string, state: 'pending' | 'completed' = 'c
             id: 'tool-1',
             name: 'Bash',
             state,
+            ...(mode === 'compact' ? { permission: { id: 'permission-1', status: 'pending' as const } } : {}),
             input: { command },
             createdAt: 1_000,
             startedAt: completed ? 1_000 : null,
@@ -34,7 +35,7 @@ function renderDetailedBash(command: string, state: 'pending' | 'completed' = 'c
                 api={{} as ApiClient}
                 sessionId="session-1"
                 metadata={null}
-                terminalToolDisplayMode="detailed"
+                terminalToolDisplayMode={mode}
                 disabled={false}
                 onDone={() => {}}
                 block={block}
@@ -42,8 +43,15 @@ function renderDetailedBash(command: string, state: 'pending' | 'completed' = 'c
         </I18nProvider>
     )
 
-    return screen.getByText('Input').parentElement?.parentElement
+    return screen.queryByText('Input')?.parentElement?.parentElement
 }
+
+describe('ToolCard permission prompt', () => {
+    it('shows the whole command beside the buttons when the compact title is only a summary', () => {
+        renderDetailedBash("bash <<'END'\necho check\nrm -rf fruit\nEND", 'pending', null, 'compact')
+        expect(document.body).toHaveTextContent('rm -rf fruit')
+    })
+})
 
 describe('ToolCard spacing', () => {
     it('exposes the correlated tool-call anchor for pending navigation', () => {

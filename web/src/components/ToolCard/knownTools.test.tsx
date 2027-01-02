@@ -11,7 +11,7 @@ describe('terminal commands', () => {
         const opts = { ...base, toolName: 'Bash', input: { command }, narrowTerminal: 'compact' as const }
         expect(getToolPresentation(opts).title).toBe('bun run test --filter orchard --coverage · git push +2')
         const described = { ...opts, description: 'Publish fruit counter' }
-        expect(getToolPresentation(described).subtitle).toBe('bun run test --filter orcha… · git push +2')
+        expect(getToolPresentation(described).subtitle).toBe('bun run test --filt… · git push +2')
         expect(getToolPresentation({ ...opts, narrowTerminal: undefined }).title).toBe(command)
     })
 
@@ -20,6 +20,15 @@ describe('terminal commands', () => {
         expect(getToolPresentation({ ...base, input }).title).toBe('ls && pwd')
         const command_actions = [{ type: 'unknown', command: 'ls -lh' }]
         expect(getToolPresentation({ ...base, input: { ...input, command_actions } }).title).toBe('ls -lh')
+        // Codex switches quote style inside the script word, and repeats the wrapper in the action.
+        const mixed = `/bin/bash -lc 'git commit -m '"'"'Fruit'"'"' && ls'`
+        expect(getToolPresentation({ ...base, input: { command: mixed, command_actions: [{ type: 'unknown', command: mixed }] } }).title)
+            .toBe("git commit -m 'Fruit' && ls")
+    })
+
+    it('does not split the arguments of a command array into steps', () => {
+        const input = { command: ['git', 'commit', '-m', 'ok; git push'] }
+        expect(getToolPresentation({ ...base, input }).title).toBe("git commit -m 'ok; git push'")
     })
 
     it('names a single Codex read', () => {

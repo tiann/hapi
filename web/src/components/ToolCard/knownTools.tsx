@@ -1,5 +1,5 @@
 import { singleCodexAction } from '@/chat/codexCommandPresentation'
-import { formatTerminalCommandTitle } from './terminalCommand'
+import { formatTerminalCommandTitle, unwrapShell, type TerminalSummary } from './terminalCommand'
 import type { ReactNode } from 'react'
 import type { SessionMetadataSummary } from '@/types/api'
 import { isObject } from '@hapi/protocol'
@@ -32,19 +32,24 @@ function getTerminalCommand(input: unknown): string | null {
     if (command) return command
     if (!isObject(input) || !Array.isArray(input.command)) return null
     const parts = input.command.filter((part): part is string => typeof part === 'string')
-    if (parts.length === 3 && /^(?:\/[\w./-]+\/)?(?:bash|sh|zsh)$/.test(parts[0]) && parts[1] === '-lc') return parts[2]
-    return parts.length > 0 ? parts.join(' ') : null
-}
-
-function unwrapShell(command: string): string {
-    const match = /^(?:\/[\w./-]+\/)?(?:bash|sh|zsh)\s+-lc\s+(?:'([^']*)'|"((?:\\.|[^"\\])*)")$/s.exec(command)
-    return match?.[1] ?? match?.[2]?.replace(/\\(["\\$`])/g, '$1') ?? command
+    // Quote the arguments, so that a commit message containing `;` does not read as another command.
+    return parts.length > 0
+        ? parts.map(part => /^[\w./:=@%+,~-]+$/.test(part) ? part : `'${part.replace(/'/g, `'\\''`)}'`).join(' ')
+        : null
 }
 
 function getTerminalTitle(opts: ToolOpts, command: string): string | null {
     // ACP can repeat either the tool id or the entire command as its title.
     const descriptions = [getInputStringAny(opts.input, ['description']), opts.description]
-    return descriptions.find(value => value?.trim() && value !== opts.toolName && value !== command) ?? null
+    return descriptions.map(value => value?.trim()).find(value =>
+        value && value.toLowerCase() !== opts.toolName.toLowerCase() && value !== command.trim()) ?? null
+}
+
+// Characters that fit a 390px phone: a title gets two lines, a compact subtitle one. Group rows are narrower still.
+const NARROW_LIMITS = {
+    detailed: { title: 72, subtitle: 72 },
+    compact: { title: 72, subtitle: 34 },
+    row: { title: 46, subtitle: 28 }
 }
 
 function terminalPresentation(opts: ToolOpts): ToolPresentation {
@@ -53,7 +58,8 @@ function terminalPresentation(opts: ToolOpts): ToolPresentation {
     const raw = getTerminalCommand(opts.input) ?? ''
     const read = action?.type === 'read' ? action.name : null
     const title = getTerminalTitle(opts, raw) ?? read
-    let command = action?.type === 'unknown' && action.command !== raw ? action.command : unwrapShell(raw)
+    const script = unwrapShell(action?.type === 'unknown' ? action.command : raw)
+    let command = script
     let directory = getInputStringAny(opts.input, ['workdir', 'working_directory', 'cwd'])
     // Only peel a simple, literal leading cd. Keep conditional fallbacks and expansions intact.
     const cd = /^cd[ \t]+(?:'([^']+)'|"([^"$`\\]+)"|([\w./~-]+))[ \t]*(?:&&|;|\n)\s*(?=\S)/.exec(command)
@@ -61,22 +67,21 @@ function terminalPresentation(opts: ToolOpts): ToolPresentation {
         directory = cd[1] ?? cd[2] ?? cd[3]
         command = command.slice(cd[0].length)
     }
-    // On phones the title gets two lines, but a compact subtitle gets just one.
-    const titleLimit = opts.narrowTerminal ? 76 : 144
-    const subtitleLimit = opts.narrowTerminal === 'compact' ? 42 : 72
-    const { text: summary, suffix } = formatTerminalCommandTitle(command, title ? subtitleLimit : titleLimit)
+    const limits = opts.narrowTerminal ? NARROW_LIMITS[opts.narrowTerminal] : { title: 144, subtitle: 72 }
+    const line = formatTerminalCommandTitle(command, title ? limits.subtitle : limits.title)
+    const summary = line.text
     const result = codex && isObject(opts.result) ? opts.result : null
     return {
         icon: read ? <EyeIcon className={DEFAULT_ICON_CLASS} /> : <TerminalIcon className={DEFAULT_ICON_CLASS} />,
         title: title || summary || 'Terminal',
         subtitle: title && summary && summary !== title ? summary : null,
-        terminal: { commandTitle: !title, suffix, directory: directory === opts.metadata?.path ? null : directory },
+        terminal: { commandTitle: !title, line, complete: summary === script.trim(), directory: directory === opts.metadata?.path ? null : directory },
         minimal: ![result?.stdout, result?.stderr].some(value => typeof value === 'string' && value.trim())
     }
 }
 
 export type ToolPresentation = {
-    terminal?: { commandTitle: boolean; suffix: string; directory: string | null }
+    terminal?: { commandTitle: boolean; line: TerminalSummary; complete: boolean; directory: string | null }
     icon: ReactNode
     title: string
     subtitle: string | null
@@ -112,7 +117,7 @@ function formatMCPTitle(toolName: string): string {
 }
 
 type ToolOpts = {
-    narrowTerminal?: 'compact' | 'detailed'
+    narrowTerminal?: keyof typeof NARROW_LIMITS
     toolName: string
     input: unknown
     result: unknown

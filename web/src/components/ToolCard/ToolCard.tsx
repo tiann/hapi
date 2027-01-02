@@ -24,6 +24,7 @@ import { getToolGroupActionKind, isTerminalToolBlock } from '@/chat/toolGroups'
 import { backgroundExitCode } from '@/chat/backgroundWork'
 import type { TerminalToolDisplayMode } from '@/hooks/useToolCardDisplayMode'
 import { useNarrowViewport } from '@/hooks/useNarrowViewport'
+import { TerminalLine } from '@/components/ToolCard/TerminalLine'
 import { usePointerFocusRing } from '@/hooks/usePointerFocusRing'
 import { getInputStringAny, truncate } from '@/lib/toolInputUtils'
 import { resolveToolNameAlias } from '@/components/ToolCard/toolNameAliases'
@@ -500,7 +501,6 @@ function ToolCardInner(props: ToolCardProps & { closedByReceipt: boolean }) {
         ? getSubagentModel(props.block.children, getInputStringAny(props.block.tool.input, ['model']))
         : null
     const isCodexAgentCard = toolName === 'CodexAgent'
-    const suffix = useCompactTerminalCard ? presentation.terminal?.suffix : null
     const permission = props.block.tool.permission
     const isRequestUserInput = isRequestUserInputToolName(toolName)
     const showInline = (isRequestUserInput && permission?.answerSubmitted === true)
@@ -512,6 +512,8 @@ function ToolCardInner(props: ToolCardProps & { closedByReceipt: boolean }) {
     const isQuestionTool = isAskUserQuestion || isRequestUserInput
     const showsPermissionFooter = permissionFooterContent(permission, toolName, props.block.tool.input) !== null
     const hasBody = showInline || taskSummary !== null || showsPermissionFooter
+    // A summary is not enough to approve: show the whole command next to the buttons.
+    const showsPendingCommand = !showInline && permission?.status === 'pending' && presentation.terminal?.complete === false
     // Header/content padding already supplies 12-16px below timing; add only
     // the remainder needed to match the detail dialog's 16px section gap.
     const inlineBodySpacing = props.block.tool.state === 'pending'
@@ -560,15 +562,11 @@ function ToolCardInner(props: ToolCardProps & { closedByReceipt: boolean }) {
                 {subtitle ? (
                     <CardDescription className={cn(
                         'font-mono text-xs text-[var(--app-tool-card-subtitle)]',
-                        narrow && useCompactTerminalCard ? 'tracking-tighter' : null,
-                        suffix ? 'flex whitespace-nowrap' : isCodexAgentCard || useCompactTerminalCard ? 'truncate whitespace-nowrap' : 'break-all'
+                        isCodexAgentCard || useCompactTerminalCard ? 'truncate whitespace-nowrap' : 'break-all'
                     )}>
-                        {suffix ? (
-                            <>
-                                <span className="truncate">{subtitle.slice(0, -suffix.length)}</span>
-                                <span className="shrink-0 whitespace-pre">{suffix}</span>
-                            </>
-                        ) : truncate(subtitle, 160)}
+                        {useCompactTerminalCard && presentation.terminal
+                            ? <TerminalLine line={presentation.terminal.line} />
+                            : truncate(subtitle, 160)}
                     </CardDescription>
                 ) : null}
             </div>
@@ -688,6 +686,10 @@ function ToolCardInner(props: ToolCardProps & { closedByReceipt: boolean }) {
                                 </div>
                             </div>
                         )
+                    ) : null}
+
+                    {showsPendingCommand ? (
+                        <div className={inlineBodySpacing}>{renderToolInput(props.block, 'dialog')}</div>
                     ) : null}
 
                     {(toolName === 'ExitPlanMode' || toolName === 'exit_plan_mode') && !permission ? (

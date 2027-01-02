@@ -45,6 +45,19 @@ describe('terminal command titles', () => {
             .toBe('git commit -m "Fruit" && git push +1')
     })
 
+    it.each([
+        ['echo ok;# git push\nls', 'echo ok; ls'],
+        ['echo do\ngit push', 'echo do; git push'],
+        ['echo $((1 << 2))\ngit push', 'echo $((1 << 2)); git push'],
+        ['cat <<\\END\nbun test\nEND\nls', 'cat <<\\END …; ls']
+    ])('splits %j at real step boundaries', (script, title) => {
+        expect(format(script)).toBe(title)
+    })
+
+    it('never treats a path that climbs out of /tmp as temporary', () => {
+        expect(format('rm -rf /tmp/../fruit; ls; bun test; ' + setup, true)).toBe('rm -rf /tmp/../fruit · bun test +1')
+    })
+
     it('falls back to the original prefix for broken quotes', () => {
         const script = 'ls && "unterminated; ' + setup
         expect(format(script)).toBe(script.slice(0, 144))

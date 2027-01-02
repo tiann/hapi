@@ -16,8 +16,9 @@ function rank(command: string): number {
         .replace(/^(?:timeout(?: -\S+)* \S+|env|time|nohup)\s+/, '')
     if (/^rm\s/.test(x)) {
         const paths = x.replace(/\d?>\S+/g, '').trim().split(/\s+/).slice(1).filter(arg => !arg.startsWith('-'))
-        if (paths.every(path => /^["']?(?:\/tmp\/|\/var\/tmp\/|\$\{?\w*(?:TMP|tmp))/.test(path))) return 3
+        if (paths.every(path => !path.includes('..') && /^["']?(?:\/tmp\/|\/var\/tmp\/|\$\{?\w*(?:TMP|tmp))/.test(path))) return 3
     }
+    if (/^kill(?: -\w+)* ["']?[$%]/.test(x)) return 3
     if (/^(?:rm|kill|pkill|sudo|git(?: -C \S+)? (?:push|reset|clean)|gh pr (?:merge|comment|create|close)|gh issue (?:create|close|comment))(?=\s|$)/.test(x)) return 0
     if (/^(?:cp|mv|tee|git(?: -C \S+)? (?:commit|merge|rebase|cherry-pick|worktree)|sed -i|python3?|node|bash|sh|bunx?|npm|npx|pnpm|yarn|make|cargo|go|pytest|docker|\.\/\S+)(?=\s|$)/.test(x)) return 1
     const unquoted = x.replace(/'[^']*'|"[^"]*"/g, 'Q')
@@ -31,13 +32,16 @@ function scan(source: string): Step[] | null {
     const stack: string[] = []
     const docs: { delimiter: string; stripTabs: boolean }[] = []
     // Sticky matches advance one cursor, including inside quoted substitutions.
-    const token = /\\[\s\S]|'[^']*'|`(?:\\[\s\S]|[^`\\])*`|\$\(|<<<|<<-?\s*(['"]?)([\w.-]+)\1|;;|&&|\|\||\|&|[^\s;&|()<>"'`\\$]+|[^\S\n]+|[\s\S]/y
-    const quoted = /\\[\s\S]|\$\(|[^"\\$]+|[\s\S]/y
+    // Arithmetic is one token, so a shift such as $((1 << 2)) is not a heredoc.
+    const token = /\\[\s\S]|'[^']*'|`(?:\\[\s\S]|[^`\\])*`|\$?\(\((?:[^()]|\([^()]*\))*\)\)|\$\(|<<<|<<-?[ \t]*\\?(['"]?)([\w.-]+)\1|;;|&&|\|\||\|&|[^\s;&|()<>"'`\\$]+|[^\S\n]+|[\s\S]/y
+    const quoted = /\\[\s\S]|\$\(\((?:[^()]|\([^()]*\))*\)\)|\$\(|[^"\\$]+|[\s\S]/y
     const nesting: string[] = []
     let nestedStart = 0
     let parens = 0
     let start = true
     let previous = ''
+    // True where a newline continues the command instead of ending it.
+    let continued = true
     let op = ''
     let text = ''
     let hinted = ''
@@ -71,7 +75,7 @@ function scan(source: string): Step[] | null {
         token.lastIndex = pattern.lastIndex
         let word = match[0]
         if (!inQuotes && /^['`]$/.test(word)) return null
-        if (!inQuotes && word.startsWith('#') && (!match.index || /\s/.test(source[match.index - 1]))) {
+        if (!inQuotes && word.startsWith('#') && (!match.index || /[\s;&|()]/.test(source[match.index - 1]))) {
             const end = source.indexOf('\n', match.index)
             token.lastIndex = end < 0 ? source.length : end
             continue
@@ -118,10 +122,10 @@ function scan(source: string): Step[] | null {
 
         const background = word === '&' && source[match.index - 1] !== '>' && source[token.lastIndex] !== '>'
         let include = true
-        if (word === '\n' && ['do', 'then', 'else', '{', '|', '|&', '(', '&&', '||'].includes(previous)) {
+        if (word === '\n' && continued) {
             word = ' '
         } else if (background || [';', '\n', '&&', '||', ';;'].includes(word)) {
-            start = true
+            start = continued = true
             previous = word
             if (word === '\n') word = ';'
             if (!stack.length && !parens) {
@@ -132,19 +136,20 @@ function scan(source: string): Step[] | null {
             include = false
             word = word.startsWith(';') ? word + ' ' : ' ' + word + ' '
         } else if (word === '\\\n') {
-            word = ' '
+            word = ''
         } else if (word.trim()) {
             const close = start && closes.get(word)
+            continued = false
             if (word === '(') {
                 parens++
-                start = true
+                start = continued = true
             } else if (word === ')') {
                 if (parens) parens--
                 else if (stack.at(-1) !== 'esac') return null
                 start = stack.length > 0 || previous === '('
             } else if (close) {
                 stack.push(close)
-                start = ['{', 'if', 'while', 'until'].includes(word)
+                start = continued = ['{', 'if', 'while', 'until'].includes(word)
                 if (start) {
                     finishInner()
                     include = false
@@ -153,10 +158,11 @@ function scan(source: string): Step[] | null {
                 stack.pop()
                 start = false
             } else if (start && ['do', 'then', 'else', 'elif', '!', 'time'].includes(word)) {
+                continued = true
                 finishInner()
                 include = false
             } else {
-                start = word === '|' || word === '|&'
+                start = continued = word === '|' || word === '|&'
             }
             previous = word
         }
@@ -173,7 +179,7 @@ function cut(text: string, limit: number): string {
     const chars = Array.from(text)
     if (chars.length <= limit) return text
     const last = text.slice(text.lastIndexOf(' ') + 1)
-    if (last.length > 8 && last.includes('/')) {
+    if (limit >= 16 && last.length > 8 && last.includes('/')) {
         const head = Math.floor((limit - 3) * 0.55)
         return chars.slice(0, head).join('') + ' … ' + chars.slice(head + 3 - limit).join('')
     }
@@ -181,20 +187,50 @@ function cut(text: string, limit: number): string {
 }
 
 function join(steps: Step[]): string {
-    return steps.map(({ op, text }, i) => (i ? (op === ';' ? '; ' : ' ' + op + ' ') : '') + text).join('')
+    return steps.map(({ op, text }, i) => (i ? connector(op) : '') + text).join('')
 }
 
-export function formatTerminalCommandTitle(command: string, limit = 144): { text: string; suffix: string } {
+function connector(op: string): string {
+    return op === ';' ? '; ' : ' ' + op + ' '
+}
+
+// A one-line row may shrink `head`, while `tail` keeps the last step and the omission count visible.
+export type TerminalSummary = { text: string; head: string; tail: string }
+
+function summarize(steps: Step[], suffix: string): TerminalSummary {
+    const head = join(steps.slice(0, -1))
+    const last = steps[steps.length - 1]
+    const tail = (head ? connector(last.op) : '') + last.text + suffix
+    return { text: head + tail, head, tail }
+}
+
+// Codex joins `bash -lc <script>` into one string, mixing quote styles inside the script word.
+export function unwrapShell(command: string): string {
+    const shell = /^(?:\/[\w./-]+\/)?(?:bash|sh|zsh)\s+-l?c\s+/.exec(command)
+    if (!shell) return command
+    const part = /'([^']*)'|"((?:[^"\\]|\\[\s\S])*)"|\\([\s\S])|([^\s'"\\]+)/y
+    part.lastIndex = shell[0].length
+    let script = ''
+    while (part.lastIndex < command.length) {
+        const match = part.exec(command)
+        // Anything after the script word is an argument we cannot place, so keep the original.
+        if (!match) return command
+        script += match[1] ?? match[2]?.replace(/\\([$`"\\])/g, '$1') ?? match[3] ?? match[4]
+    }
+    return script
+}
+
+export function formatTerminalCommandTitle(command: string, limit = 144): TerminalSummary {
     const source = command.trim()
     const steps = scan(source)
     if (!steps?.length) {
         const text = Array.from(source.slice(0, 2 * limit)).slice(0, limit).join('').replace(/\n/g, ' ')
-        return { text, suffix: '' }
+        return { text, head: text, tail: '' }
     }
     const real = steps.filter(step => step.rank !== 3)
     if (real.length < 2) for (const step of steps) step.text = step.hinted
     const full = join(steps)
-    if (full.length <= 2 * limit && Array.from(full).length <= limit) return { text: full, suffix: '' }
+    if (full.length <= 2 * limit && Array.from(full).length <= limit) return summarize(steps, '')
 
     // Within a rank prefer the first and last steps, then fill in source order.
     const candidates = real.length ? real : steps
@@ -226,5 +262,5 @@ export function formatTerminalCommandTitle(command: string, limit = 144): { text
         left -= size
         step.text = cut(step.text, size)
     })
-    return { text: join(visible) + suffix, suffix }
+    return summarize(visible, suffix)
 }
