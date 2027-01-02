@@ -13,6 +13,8 @@ export type JobProgressMode = (typeof JOB_PROGRESS_MODES)[number]
 
 export type ProgressFields = {
     progress?: JobProgressMode
+    /** One-line reason for choosing `unknown` (tiann/hapi#3192). */
+    progressWhy?: string | null
     untilMs?: number
     done?: number | null
     total?: number | null
@@ -84,6 +86,24 @@ export function assertCreateProgressMode(
         )
     }
 
+    const progressWhySupplied = typeof fields.progressWhy === 'string'
+    const progressWhy = progressWhySupplied ? (fields.progressWhy as string).trim() : ''
+    // A flag that was passed but left blank is a mistake, not an omission: say so
+    // instead of silently dropping it in every mode.
+    if (progressWhySupplied && progressWhy === '') {
+        throw new SessionJobError(
+            'bad_args',
+            '--why requires nonblank text (omit the flag when it does not apply)'
+        )
+    }
+    if (progressWhy && fields.progress !== 'unknown') {
+        throw new SessionJobError(
+            'bad_args',
+            '--why is only valid with --progress unknown '
+            + '(fraction and until already state the shape of the count)'
+        )
+    }
+
     const hasCount = (v: number | null | undefined): v is number => typeof v === 'number'
     const hasDone = hasCount(fields.done)
     const hasTotal = hasCount(fields.total)
@@ -95,6 +115,19 @@ export function assertCreateProgressMode(
                 'bad_args',
                 '--progress unknown forbids --done/--total/--remaining/--until '
                 + '(claim unknown size explicitly; use fraction or until when you know bounds)'
+            )
+        }
+        if (!progressWhy) {
+            throw new SessionJobError(
+                'bad_args',
+                '--progress unknown needs a one-line reason: '
+                + '--why "<why the total cannot be known up front>" '
+                + '(e.g. --why "file count only exists after the scan"). '
+                + 'If the total is derivable, use --progress fraction. unknown stays '
+                + 'striped until counts arrive; if the total becomes derivable mid-run, '
+                + '`hapi job update <session> <key> --expected-run-id <run-id> --done N --total M` '
+                + 'turns the row into a determinate bar; the run-id guard keeps a delayed update '
+                + 'off a newer run that reused the key.'
             )
         }
         return

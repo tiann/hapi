@@ -73,7 +73,8 @@ Prefer:
 
 ```bash
 hapi job run "$HAPI_SESSION_ID" beets \
-  --label 'beets import' --progress unknown --detach --detach-log /tmp/beets-job.log \
+  --label 'beets import' --progress unknown --why 'item count only known after the beets scan' \
+  --detach --detach-log /tmp/beets-job.log \
   -- ./beets-import.sh
 # Parent exits 0 only after the hub meter is registered.
 # Then: hapi job list "$HAPI_SESSION_ID"   # must show the key
@@ -94,6 +95,7 @@ When the long process is **already running** (you started it before reaching for
 # agent tool call that exits when the turn ends.
 hapi job attach "$HAPI_SESSION_ID" xfer \
   --pid "$PID" --label 'qmrestore' --progress unknown \
+  --why 'archive size only known once qmrestore reports it' \
   --started-at "$PROCESS_START_EPOCH_MS"
 # Verify: hapi job list "$HAPI_SESSION_ID"   # must show xfer running
 ```
@@ -146,9 +148,12 @@ the line in place of the project name, without a bar.
 hapi job run "$HAPI_SESSION_ID" beets \
   --label 'beets import' \
   --progress unknown \
+  --why 'item count only exists after the scan' \
   --detail 'phase: …' \
   -- ./beets-import.sh
 ```
+
+`--why` is required with `--progress unknown`: one line on why the total cannot be known up front. If you can state a total, `--progress fraction` (with a live updater) or `--progress until` is the honest mode. `unknown` stays striped until counts arrive. If the total becomes derivable mid-run, `hapi job update <session> <key> --expected-run-id <run-id> --done N --total M` turns the same row into a determinate bar, and the run-id guard keeps a delayed update off a newer run that reused the key, so pick `unknown` only when the total genuinely cannot be derived at the start.
 
 List shows `running · elapsed` plus a **subtle indeterminate** progress bar: a real track with soft diagonal stripes that drift slowly (HTML5 `<progress>` indeterminate vibe, quiet contrast). Means "still moving," claims **zero percent**. Use this when size is **genuinely unknown** — not for a wall-clock deadline (use `--progress until`).
 
@@ -166,14 +171,17 @@ hapi job run "$HAPI_SESSION_ID" beets \
 
 **Required** for a moving fraction bar — pick one:
 
-1. **Portable (upstream):** `hapi job run --progress unknown` while the child runs, plus a continuous updater (`hapi job update` / MCP `session_job` `update`, or your own JSONL→update feeder) from the first progress event through exit. Or `--progress fraction` **only if** that updater keeps `--done`/`--remaining` moving.
+1. **Portable (upstream):** a continuous updater (`hapi job update` / MCP `session_job` `update`, or your own JSONL→update feeder) from the first progress event through exit, plus the mode that matches what you know at launch:
+   - total known at launch: `hapi job run --progress fraction --done 0 --total <N>`, and keep `--done`/`--remaining` moving.
+   - total only appears after launch: `hapi job run --progress unknown --why '<why no total exists>'`, and the first updates can carry the counts once they exist.
 2. **Known deadline:** `--progress until --until <ISO>` (heartbeats re-stamp `remaining`; optional `--started-at <epoch-ms>` = window start on mid-window re-attach).
 3. **Optional estate helper** (not part of upstream HAPI): some operators ship `hapi-job-run-metered` locally to refuse fraction meters without a feeder. Do not assume it exists on PATH for every HAPI install.
 
 ```bash
-# Portable fraction (updater required from t=0):
-hapi job run "$HAPI_SESSION_ID" beets --label 'beets import' --progress unknown -- ./beets-import.sh &
+# Portable fraction when the total is already known (updater required from t=0):
+hapi job run "$HAPI_SESSION_ID" beets --label 'beets import' --progress fraction --done 0 --total 1787 -- ./beets-import.sh &
 # …and from t=0, something continuously: hapi job update … --done N --total 1787
+# When the total only exists after the scan, launch with --progress unknown --why '<why>' instead.
 
 # Countdown window with an explicit deadline:
 hapi job run "$HAPI_SESSION_ID" dogfood-1424-48h \
@@ -349,7 +357,8 @@ Wrap the long process so something calls `hapi job update` on a timer (or on eac
 ```bash
 RUN_ID="$(uuidgen)"
 hapi job set "$HAPI_SESSION_ID" rsync-backup \
-  --run-id "$RUN_ID" --label 'rsync backup' --progress unknown --detail 'phase: copy'
+  --run-id "$RUN_ID" --label 'rsync backup' --progress unknown \
+  --why 'rsync prints no total until it finishes the file list' --detail 'phase: copy'
 # in a loop / cron / companion script:
 hapi job update "$HAPI_SESSION_ID" rsync-backup \
   --expected-run-id "$RUN_ID" --detail "phase: copy · $(date -u +%H:%M)Z"
@@ -360,15 +369,17 @@ When the process exits, mark completed/failed or clear. A stuck green/amber chip
 ## CLI / API reference
 
 ```bash
-hapi job set <session> <job-key> --label <text> --progress unknown|fraction|until […]
+hapi job set <session> <job-key> --label <text> --progress unknown|fraction|until [--why <text>] […]
 hapi job update <session> <job-key> [--expected-run-id UUID] [progress flags]   # no startedAt
 hapi job clear <session> <job-key> [--expected-run-id UUID]
 hapi job list <session>
-hapi job run <session> <job-key> --label <text> --progress unknown|fraction|until […] -- <cmd>…
+hapi job run <session> <job-key> --label <text> --progress unknown|fraction|until [--why <text>] […] -- <cmd>…
 hapi job --help
 ```
 
 Requires HAPI 0.34.5 or newer on both the hub and the CLI. Run `hapi --version` to check, and upgrade if `hapi job` is not recognized.
+
+`--why` and `job attach` are newer than that minimum: an older CLI rejects `--why` with `unexpected flag: --why` and does not know the `attach` action. Check `hapi job --help` for the flag and the subcommand you need before following the examples above, and upgrade the CLI if they are missing.
 
 | Method | Path | Notes |
 |--------|------|-------|

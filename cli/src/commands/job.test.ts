@@ -79,6 +79,7 @@ describe('parseJobArgs', () => {
             'drain',
             '--label=rsync',
             '--progress=unknown',
+            '--why=total only known after the scan',
             '--heartbeat-sec=60',
             '--',
             'bash',
@@ -92,6 +93,54 @@ describe('parseJobArgs', () => {
         expect(parsed.command).toEqual(['bash', '-c', 'echo hi'])
     })
 
+    it('requires --why when --progress is unknown', () => {
+        expect(() => parseJobArgs([
+            'run', 'sid', 'drain', '--label=rsync', '--progress=unknown', '--', 'true'
+        ])).toThrow(/--why/)
+
+        const parsed = parseJobArgs([
+            'run',
+            'sid',
+            'drain',
+            '--label=rsync',
+            '--progress=unknown',
+            '--why=file count only exists after the scan',
+            '--',
+            'true'
+        ])
+        expect(parsed.progressWhy).toBe('file count only exists after the scan')
+    })
+
+    it('rejects --why outside --progress unknown', () => {
+        expect(() => parseJobArgs([
+            'run', 'sid', 'k', '--label=x', '--progress=fraction', '--total=10', '--done=1',
+            '--why=because', '--', 'true'
+        ])).toThrow(/--why is only valid with --progress unknown/)
+    })
+
+    it('keeps the numeric-sleep diagnostic ahead of the --why requirement', () => {
+        expect(() => parseJobArgs([
+            'run', 'sid', 'wait', '--label', 'Wait', '--progress', 'unknown', '--', 'sleep', '300'
+        ])).toThrow(/known-duration countdown/)
+        expect(() => parseJobArgs([
+            'run', 'sid', 'wait', '--label', 'Wait', '--progress', 'unknown',
+            '--why', 'no total exists', '--', 'sleep', '300'
+        ])).toThrow(/known-duration countdown/)
+    })
+
+    it('does not let a missing --why value swallow the next flag', () => {
+        expect(() => parseJobArgs([
+            'run', 'sid', 'k', '--label=scan', '--progress=unknown', '--why', '--detach', '--', './scan.sh'
+        ])).toThrow(/--why requires a value/)
+
+        const parsed = parseJobArgs([
+            'run', 'sid', 'k', '--label=scan', '--progress=unknown',
+            '--why=-50 items still pending', '--detach', '--', './scan.sh'
+        ])
+        expect(parsed.progressWhy).toBe('-50 items still pending')
+        expect(parsed.detach).toBe(true)
+    })
+
     it('parses run --detach and attach --pid', () => {
         const detached = parseJobArgs([
             'run',
@@ -99,6 +148,7 @@ describe('parseJobArgs', () => {
             'drain',
             '--label=rsync',
             '--progress=unknown',
+            '--why=total only known after the scan',
             '--detach',
             '--detach-log=/tmp/job.log',
             '--',
@@ -114,6 +164,7 @@ describe('parseJobArgs', () => {
             '--pid=4242',
             '--label=rsync',
             '--progress=unknown',
+            '--why=total only known after the scan',
             '--started-at=1700000000000'
         ])
         expect(attached.action).toBe('attach')
@@ -124,18 +175,18 @@ describe('parseJobArgs', () => {
 
     it('buildJobRunCliArgs keeps workload --detach and label values intact', () => {
         const parsed = parseJobArgs([
-            'run', 'sid', 'k', '--label', '--detach', '--progress=unknown',
+            'run', 'sid', 'k', '--label', '--detach', '--progress=unknown', '--why=total only known after the scan',
             '--detach', '--', 'tool', '--detach', '--detach-log=keep'
         ])
         expect(buildJobRunCliArgs(parsed)).toEqual([
-            'job', 'run', 'sid', 'k', '--label=--detach', '--progress=unknown',
+            'job', 'run', 'sid', 'k', '--label=--detach', '--progress=unknown', '--why=total only known after the scan',
             '--', 'tool', '--detach', '--detach-log=keep'
         ])
     })
 
     it('buildJobRunCliArgs round-trips a literal -- label via --flag=value', () => {
         const parsed = parseJobArgs([
-            'run', 'sid', 'k', '--label=--', '--progress=unknown', '--unit=--',
+            'run', 'sid', 'k', '--label=--', '--progress=unknown', '--why=total only known after the scan', '--unit=--',
             '--detail=--', '--wake-prompt=--', '--', 'true'
         ])
         expect(parsed.label).toBe('--')
@@ -207,6 +258,7 @@ describe('parseJobArgs', () => {
             'drain',
             '--label=x',
             '--progress=unknown',
+            '--why=total only known after the scan',
             '--detach-log=/tmp/x',
             '--',
             'true'
@@ -227,6 +279,7 @@ describe('parseJobArgs', () => {
             'drain',
             '--label=rsync',
             '--progress=unknown',
+            '--why=total only known after the scan',
             '--wake-on-terminal',
             '--wake-prompt=Next chunk',
             '--',
@@ -306,6 +359,7 @@ describe('parseJobArgs', () => {
             'beets',
             '--label=beets',
             '--progress=unknown',
+            '--why=total only known after the scan',
             '--started-at=1785304595000'
         ])
         expect(parsed.startedAt).toBe(1_785_304_595_000)
@@ -339,6 +393,7 @@ describe('parseJobArgs', () => {
             'dogfood',
             '--label=countdown',
             '--progress=unknown',
+            '--why=total only known after the scan',
             '--',
             'sleep',
             '150747'
@@ -425,6 +480,7 @@ describe('parseJobArgs', () => {
             'k',
             '--label=x',
             '--progress=unknown',
+            '--why=total only known after the scan',
             '--started-at=1785304595000',
             '--',
             'true'
@@ -438,6 +494,7 @@ describe('parseJobArgs', () => {
             'beets',
             '--label=beets',
             '--progress=unknown',
+            '--why=total only known after the scan',
             '--heartbeat-sec=300'
         ])).toThrow(/--heartbeat-sec is only valid with job run/)
         expect(() => parseJobArgs([
@@ -451,7 +508,7 @@ describe('parseJobArgs', () => {
     it.each([
         ['list', ['list', 'sid', '--label=x'], /job list does not accept mutation flags/],
         ['clear+status', ['clear', 'sid', 'beets', '--status', 'completed'], /job clear only accepts --expected-run-id/],
-        ['run+status', ['run', 'sid', 'beets', '--label=x', '--progress=unknown', '--status', 'completed', '--', 'true'], /--status is not valid with job run/],
+        ['run+status', ['run', 'sid', 'beets', '--label=x', '--progress=unknown', '--why=total only known after the scan', '--status', 'completed', '--', 'true'], /--status is not valid with job run/],
         ['clear+cmd', ['clear', 'sid', 'beets', '--', 'rm', '-rf', '/'], /-- <cmd> is only valid with job run/]
     ] as const)('rejects unsupported flags for %s', (_name, argv, pattern) => {
         expect(() => parseJobArgs([...argv])).toThrow(pattern)
@@ -480,6 +537,7 @@ describe('parseJobArgs', () => {
             'beets',
             '--label=beets',
             '--progress=unknown',
+            '--why=total only known after the scan',
             '--run-id=11111111-1111-1111-1111-111111111111'
         ])
         expect(setParsed.runId).toBe('11111111-1111-1111-1111-111111111111')
@@ -515,6 +573,7 @@ describe('parseJobArgs', () => {
             'beets',
             '--label=beets',
             '--progress=unknown',
+            '--why=total only known after the scan',
             '--expected-run-id=11111111-1111-1111-1111-111111111111'
         ])).toThrow(/--expected-run-id is only valid with job update or clear/)
     })

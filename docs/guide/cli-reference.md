@@ -254,14 +254,16 @@ Attaches long-running work that outlives an agent turn to a session, so the
 session list shows its progress while the agent is idle.
 
 ```bash
-hapi job run <session> <key> --label <text> --progress unknown|fraction|until [...] -- <command>
-hapi job set <session> <key> --label <text> --progress unknown|fraction|until [...]
+hapi job run <session> <key> --label <text> --progress unknown|fraction|until [--why <text>] [...] -- <command>
+hapi job set <session> <key> --label <text> --progress unknown|fraction|until [--why <text>] [...]
 hapi job update <session> <key> [--done N] [--total N] [--remaining N] [--status running|completed|failed]
 hapi job clear <session> <key>
 hapi job list <session>
 ```
 
 `run` supervises the command, sends heartbeats and reports its exit status.
+`--why <reason>` is required with `--progress unknown` and rejected with any
+other mode; it is one line on why the total cannot be known up front.
 `--wake-on-terminal` resumes the owning session when the job completes or
 fails. See [Session-attached jobs](./session-jobs.md) for when to attach a job,
 which session id to use, and every flag.
