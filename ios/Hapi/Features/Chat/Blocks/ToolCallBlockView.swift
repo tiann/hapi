@@ -27,7 +27,22 @@ struct ToolCallBlockView: View {
     private var activityCard: some View {
         let presentation = toolSummaryPresentation(block.tool, basePath: basePath, width: sizeClass == .regular ? .wide : .phone)
         VStack(alignment: .leading, spacing: 0) {
-            headerRow(presentation)
+            if block.tool.permission?.status == .pending, let line = presentation.line,
+               let command = chatTerminalCommand(block.tool.input) {
+                // Never rely on a clipped summary to approve a command.
+                ViewThatFits(in: .horizontal) {
+                    if line.text == command && (presentation.commandTitle || presentation.subtitle != nil) {
+                        headerRow(presentation).fixedSize(horizontal: true, vertical: true)
+                    }
+                    VStack(alignment: .leading, spacing: 0) {
+                        headerRow(presentation)
+                        ToolTextContent(language: "bash", code: command)
+                            .padding(.horizontal, 12)
+                    }
+                }
+            } else {
+                headerRow(presentation)
+            }
             if let plan = planProposalMarkdown(block.tool) {
                 PlanProposalContent(markdown: plan)
                     .padding(12)
@@ -38,10 +53,6 @@ struct ToolCallBlockView: View {
             }
             if let permission = block.tool.permission {
                 if permission.status == .pending, let interactions {
-                    if presentation.line != nil, let command = chatTerminalCommand(block.tool.input) {
-                        ToolTextContent(language: "bash", code: command)
-                            .padding(.horizontal, 12)
-                    }
                     PermissionApprovalView(
                         tool: block.tool, requestId: permission.id, interactions: interactions,
                         openInput: { openTool?(block) }

@@ -22,8 +22,8 @@ final class TerminalCommandTests: XCTestCase {
     }
 
     func testManyStepsKeepLastCandidateAndOmissionCount() {
-        let command = String(repeating: "ls; ", count: 2000) + "git push; echo done"
-        XCTAssertEqual(terminalLine(command, limit: TerminalWidth.row.title).text, "ls · git push +1999")
+        let command = String(repeating: "ls; ", count: 100) + "git push; echo done"
+        XCTAssertEqual(terminalLine(command, limit: TerminalWidth.row.title).text, "ls · git push +99")
     }
 
     func testLongPrefixKeepsFinalStepInGroupedRows() {

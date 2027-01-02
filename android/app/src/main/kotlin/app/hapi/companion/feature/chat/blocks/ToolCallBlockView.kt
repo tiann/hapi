@@ -89,6 +89,10 @@ private fun ActivityToolCard(block: ToolCallBlock, basePath: String?, modifier: 
     var expanded by rememberSaveable(block.id, planProposal) { mutableStateOf(planProposal) }
 
     val pendingApproval = tool.permission?.takeIf { it.status == "pending" }
+    val approvalCommand = if (pendingApproval != null && presentation.line != null) {
+        app.hapi.companion.feature.chat.terminalCommand(tool.input)
+    } else null
+    var commandFits by remember(approvalCommand, presentation) { mutableStateOf(false) }
     val interactions = LocalChatInteractions.current
 
     ToolCardSurface(modifier) {
@@ -98,15 +102,14 @@ private fun ActivityToolCard(block: ToolCallBlock, basePath: String?, modifier: 
                 // The approval section owns the pending state; a "pending"
                 // chip beside "Awaiting approval" would repeat it (iOS showsStatus).
                 showStatus = pendingApproval == null,
+                onCommandFit = if (approvalCommand == null) null else { fits -> commandFits = fits },
                 onClick = {
                     if (planProposal) expanded = !expanded else inspection?.openTool(block.id)
                 },
             )
 
-            if (pendingApproval != null && presentation.line != null) {
-                app.hapi.companion.feature.chat.terminalCommand(tool.input)?.let {
-                    ToolTextContent(code = it, language = "bash")
-                }
+            if (approvalCommand != null && (!commandFits || presentation.line?.text != approvalCommand)) {
+                ToolTextContent(code = approvalCommand, language = "bash")
             }
             if (planProposal && expanded) {
                 ToolCallBody(
@@ -235,6 +238,7 @@ internal fun ToolSummaryRow(
     state: String,
     expanded: Boolean? = null,
     showStatus: Boolean = true,
+    onCommandFit: ((Boolean) -> Unit)? = null,
     onClick: () -> Unit,
 ) {
     ToolSummaryLayout(
@@ -244,6 +248,7 @@ internal fun ToolSummaryRow(
         directory = presentation.directory,
         line = presentation.line,
         commandTitle = presentation.commandTitle,
+        onCommandFit = onCommandFit,
         expanded = expanded,
         onClick = onClick,
     ) {
@@ -259,6 +264,7 @@ internal fun ToolSummaryLayout(
     directory: String? = null,
     line: TerminalLine? = null,
     commandTitle: Boolean = false,
+    onCommandFit: ((Boolean) -> Unit)? = null,
     expanded: Boolean? = null,
     onClick: () -> Unit,
     status: @Composable () -> Unit,
@@ -278,14 +284,14 @@ internal fun ToolSummaryLayout(
                     modifier = Modifier.padding(top = 2.dp, end = 10.dp).size(16.dp),
                 )
                 Column {
-                    if (commandTitle && line != null) CommandLabel(line, true)
+                    if (commandTitle && line != null) CommandLabel(line, true, onCommandFit)
                     else Text(
                         title, style = HapiTypography.rowTitle, color = MaterialTheme.colorScheme.onSurface,
                         maxLines = if (stacked) 2 else 1,
                         overflow = if (stacked) TextOverflow.Ellipsis else TextOverflow.MiddleEllipsis,
                     )
                     subtitle?.let {
-                        if (line != null) CommandLabel(line, false)
+                        if (line != null) CommandLabel(line, false, onCommandFit)
                         else Text(
                             it, style = HapiTypography.rowSubtitle, color = secondary,
                             maxLines = if (stacked) 2 else 1, overflow = TextOverflow.Ellipsis,
@@ -307,13 +313,14 @@ internal fun ToolSummaryLayout(
 // Compose only supports middle ellipsis on single lines. If wrapping would
 // hide the final step, reserve the second line for it instead.
 @Composable
-private fun CommandLabel(line: TerminalLine, title: Boolean) {
+private fun CommandLabel(line: TerminalLine, title: Boolean, onFit: ((Boolean) -> Unit)?) {
     val style = if (title) HapiTypography.rowTitle else HapiTypography.rowSubtitle
     val color = if (title) MaterialTheme.colorScheme.onSurface else MaterialTheme.hapi.textSecondary
     val measurer = rememberTextMeasurer()
     BoxWithConstraints {
         val fits = !measurer.measure(line.text, style, maxLines = if (title) 2 else 1,
             constraints = constraints.copy(minWidth = 0, minHeight = 0)).hasVisualOverflow
+        if (onFit != null) androidx.compose.runtime.SideEffect { onFit(fits) }
         when {
             fits -> Text(line.text, style = style, color = color, maxLines = if (title) 2 else 1)
             line.head.isEmpty() || line.tail.isEmpty() ->
