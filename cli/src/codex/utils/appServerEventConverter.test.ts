@@ -654,6 +654,14 @@ describe('AppServerEventConverter', () => {
         expect(events).toEqual([{ type: 'agent_reasoning_delta', delta: 'step' }]);
     });
 
+    it('reads reasoning summaries from the completed item', () => {
+        const converter = new AppServerEventConverter();
+
+        expect(converter.handleNotification('item/completed', {
+            item: { id: 'r1', type: 'reasoning', summary: ['**Reading**', '**Checking**'], content: [] }
+        })).toEqual([{ type: 'agent_reasoning', text: '**Reading**\n\n**Checking**' }]);
+    });
+
     it('dedupes duplicate reasoning deltas', () => {
         const converter = new AppServerEventConverter();
 

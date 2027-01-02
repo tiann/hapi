@@ -5,6 +5,7 @@ import { createCliOutputBlock, isCliOutputText, mergeCliOutputBlocks } from '@/c
 import { parseMessageAsEvent } from '@/chat/reducerEvents'
 import { collectTitleChanges, ensureToolBlock, extractTitleFromChangeTitleInput, isChangeTitleToolName, type PermissionEntry } from '@/chat/reducerTools'
 import { isSubagentToolName } from '@/chat/subagentTool'
+import { isTitlesOnly } from '@/chat/thinkingTitle'
 import { asString, isObject } from '@hapi/protocol'
 
 type AgentRunTiming = { turnId: string; status: string; nativeStart: boolean; nativeFinish: boolean; startedAt: number | null; completedAt: number | null }
@@ -1084,7 +1085,8 @@ export function reduceTimeline(
                     // Claude Code stores thinking with an empty body when the
                     // content is not displayed. An empty block renders nothing
                     // but still splits adjacent tool calls out of their group.
-                    if (c.text.trim().length === 0) continue
+                    // Titles alone are shown as the working status instead.
+                    if (c.text.trim().length === 0 || isTitlesOnly(c.text)) continue
 
                     const block: AgentReasoningBlock = {
                         kind: 'agent-reasoning',

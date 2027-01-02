@@ -76,6 +76,8 @@ export function getWorkingLabel(input: {
     flavor: string | null
     model: string | null
     blocks: readonly ChatBlock[]
+    /** See getThinkingTitle. */
+    thinkingTitle: string | null
     metadata: SessionMetadataSummary | null
     /** Turn start stamped by the hub; it stamps only prompts sent to an idle agent. */
     hubStartedAt: number | null
@@ -91,8 +93,10 @@ export function getWorkingLabel(input: {
             const word = CLAUDE_WORDS[input.wordSeed % CLAUDE_WORDS.length]
             return timed ? `${word}… (${ELAPSED})` : `${word}…`
         }
-        case 'codex':
-            return timed ? `Working (${ELAPSED})` : 'Working'
+        case 'codex': {
+            const text = input.thinkingTitle ?? 'Working'
+            return timed ? `${text} (${ELAPSED})` : text
+        }
         case 'grok': {
             const phase = getPhase(input.blocks, input.hubStartedAt)
             const text = phase === 'waiting' ? 'Waiting for response'

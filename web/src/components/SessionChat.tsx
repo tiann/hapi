@@ -29,6 +29,7 @@ import { reconcileChatBlocks } from '@/chat/reconcile'
 import { buildConversationOutline } from '@/chat/outline'
 import { buildVisibleChatBlocks, isToolGroupBlock, type ToolGroupBlock, type VisibleChatBlock, visibleBlockRole } from '@/chat/toolGroups'
 import { filterConciseChatBlocks } from '@/chat/conciseView'
+import { getThinkingTitle } from '@/chat/thinkingTitle'
 import { getWorkingLabel } from '@/chat/workingLabel'
 import { useWorkingTurn } from '@/hooks/useWorkingTurn'
 import { getAssistantResponseGroups, hasUnambiguousResponseOwner, responseBlockKey, responseBlockIdentity, responseGroupIdentity } from '@/chat/responseGroups'
@@ -1878,6 +1879,7 @@ function SessionChatInner(props: SessionChatProps) {
                 flavor: agentFlavor,
                 model: props.session.model ?? null,
                 blocks: showsWorkingTurn ? reconciled.blocks : [],
+                thinkingTitle: getThinkingTitle(normalizedMessages, hubTurnStartedAt),
                 metadata: props.session.metadata,
                 hubStartedAt: hubTurnStartedAt,
                 startedAt: workingTurn.startedAt,
@@ -1892,6 +1894,7 @@ function SessionChatInner(props: SessionChatProps) {
             showsWorkingTurn,
             workingTurn,
             agentFlavor,
+            normalizedMessages,
             reconciled.blocks
         ]
     )

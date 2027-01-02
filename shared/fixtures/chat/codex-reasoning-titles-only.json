@@ -1,0 +1,145 @@
+{
+    "description": "Codex family: reasoning that holds only bold titles renders no block, so the tool calls around it stay together.",
+    "expected": {
+        "blocks": [
+            {
+                "createdAt": 1755000000000,
+                "id": "read-before",
+                "kind": "tool-call",
+                "localId": null,
+                "tool": {
+                    "id": "read-before",
+                    "input": {
+                        "file_path": "/repo/README.md"
+                    },
+                    "name": "Read",
+                    "state": "running"
+                }
+            },
+            {
+                "createdAt": 1755000000002,
+                "id": "read-after",
+                "kind": "tool-call",
+                "localId": null,
+                "tool": {
+                    "id": "read-after",
+                    "input": {
+                        "file_path": "/repo/package.json"
+                    },
+                    "name": "Read",
+                    "state": "running"
+                }
+            }
+        ],
+        "hasReadyEvent": false,
+        "latestUsage": null,
+        "visibleBlocks": [
+            {
+                "createdAt": 1755000000000,
+                "firstToolId": "read-before",
+                "id": "tool-group:read-before",
+                "kind": "tool-group",
+                "lastToolId": "read-after",
+                "tools": [
+                    {
+                        "createdAt": 1755000000000,
+                        "id": "read-before",
+                        "kind": "tool-call",
+                        "localId": null,
+                        "tool": {
+                            "id": "read-before",
+                            "input": {
+                                "file_path": "/repo/README.md"
+                            },
+                            "name": "Read",
+                            "state": "running"
+                        }
+                    },
+                    {
+                        "createdAt": 1755000000002,
+                        "id": "read-after",
+                        "kind": "tool-call",
+                        "localId": null,
+                        "tool": {
+                            "id": "read-after",
+                            "input": {
+                                "file_path": "/repo/package.json"
+                            },
+                            "name": "Read",
+                            "state": "running"
+                        }
+                    }
+                ]
+            }
+        ]
+    },
+    "fixtureVersion": 2,
+    "input": {
+        "agentState": null,
+        "messages": [
+            {
+                "content": {
+                    "content": {
+                        "data": {
+                            "callId": "read-before",
+                            "id": "call-before",
+                            "input": {
+                                "file_path": "/repo/README.md"
+                            },
+                            "name": "Read",
+                            "type": "tool-call"
+                        },
+                        "type": "codex"
+                    },
+                    "role": "agent"
+                },
+                "createdAt": 1755000000000,
+                "id": "msg-titles-0",
+                "localId": null,
+                "seq": 1
+            },
+            {
+                "content": {
+                    "content": {
+                        "data": {
+                            "id": "rs_titles",
+                            "message": "**Reading the parser**\n\n**Checking edge cases**",
+                            "type": "reasoning"
+                        },
+                        "type": "codex"
+                    },
+                    "role": "agent"
+                },
+                "createdAt": 1755000000001,
+                "id": "msg-titles-1",
+                "localId": null,
+                "seq": 2
+            },
+            {
+                "content": {
+                    "content": {
+                        "data": {
+                            "callId": "read-after",
+                            "id": "call-after",
+                            "input": {
+                                "file_path": "/repo/package.json"
+                            },
+                            "name": "Read",
+                            "type": "tool-call"
+                        },
+                        "type": "codex"
+                    },
+                    "role": "agent"
+                },
+                "createdAt": 1755000000002,
+                "id": "msg-titles-2",
+                "localId": null,
+                "seq": 3
+            }
+        ],
+        "options": {
+            "hasMoreMessages": false
+        }
+    },
+    "name": "codex-reasoning-titles-only"
+}
