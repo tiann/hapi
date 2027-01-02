@@ -14,7 +14,7 @@ import { readTitleProviderConfig } from '../sync/titleSuggestion'
 import { createQwenProxyWebSocketHandler } from './qwenProxyHandler'
 import { decodeVoiceSystemPromptParam } from '../voiceSystemPromptParam'
 import type { SyncEngine } from '../sync/syncEngine'
-import { createAuthMiddleware, type WebAppEnv } from './middleware/auth'
+import { createAuthMiddleware, verifyWebAccessToken, type WebAppEnv } from './middleware/auth'
 import { createAuthRoutes } from './routes/auth'
 import { createBindRoutes } from './routes/bind'
 import {
@@ -51,7 +51,6 @@ import type { Server as BunServer, ServerWebSocket } from 'bun'
 import { applyDefaultWsCompression } from './wsCompression'
 import { acceptsGzip } from './sseCompression'
 import type { Server as SocketEngine } from '@socket.io/bun-engine'
-import { jwtVerify } from 'jose'
 import type { WebSocketData } from '@socket.io/bun-engine'
 import { loadEmbeddedAssetMap, type EmbeddedWebAsset } from './embeddedAssets'
 import { isBunCompiled } from '../utils/bunCompiled'
@@ -775,9 +774,8 @@ export async function startWebServer(options: {
                 if (!token) {
                     return new Response('Missing authorization token', { status: 401 })
                 }
-                try {
-                    await jwtVerify(token, options.jwtSecret, { algorithms: ['HS256'] })
-                } catch {
+                const claims = await verifyWebAccessToken(token, options.jwtSecret).catch(() => null)
+                if (!claims) {
                     return new Response('Invalid token', { status: 401 })
                 }
             }

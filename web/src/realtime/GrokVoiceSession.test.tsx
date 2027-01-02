@@ -1,8 +1,8 @@
 import { act, cleanup, render, waitFor } from '@testing-library/react'
-import { afterEach, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import type { ApiClient } from '@/api/client'
 import { GrokVoiceSession } from './QwenVoiceSession'
-import { startRealtimeSession } from './RealtimeSession'
+import { isVoiceSessionStarted, startRealtimeSession, stopRealtimeSession } from './RealtimeSession'
 import { realtimeClientTools } from './realtimeClientTools'
 
 vi.mock('./gemini/audioRecorder', () => ({
@@ -15,15 +15,47 @@ vi.mock('./gemini/audioPlayer', () => ({
 class FakeSocket {
     static OPEN = 1
     static CONNECTING = 0
-    static last: FakeSocket
+    static all: FakeSocket[] = []
     readyState = 1
     sent: Array<{ type: string; item?: { call_id?: string } }> = []
     onmessage: ((event: { data: string }) => void) | null = null
-    constructor(public url: string) { FakeSocket.last = this }
+    constructor(public url: string) { FakeSocket.all.push(this) }
     send(data: string) { this.sent.push(JSON.parse(data)) }
     close() {}
     deliver(payload: object) { this.onmessage?.({ data: JSON.stringify(payload) }) }
 }
+
+type ToolResult = Awaited<ReturnType<typeof realtimeClientTools.messageCodingAgent>>
+const toolResult: ToolResult = 'error (no active session)'
+const allowed = { allowed: true, wsUrl: 'wss://hub.test/api/voice/grok-ws' }
+const fetchGrokToken = vi.fn(async () => allowed)
+const api = { fetchGrokToken, getAuthToken: () => 'jwt' } as unknown as ApiClient
+
+/** Start voice and return its connected socket, with the greeting already dropped. */
+async function connect(): Promise<FakeSocket> {
+    const count = FakeSocket.all.length
+    const started = startRealtimeSession('session-1', '')
+    await waitFor(() => expect(FakeSocket.all.length).toBe(count + 1))
+    const socket = FakeSocket.all[count]!
+    await act(async () => {
+        socket.deliver({ type: 'session.updated' })
+        await started
+    })
+    socket.sent = []
+    return socket
+}
+
+function callTool(socket: FakeSocket, call_id: string) {
+    socket.deliver({ type: 'response.function_call_arguments.done', call_id, name: 'messageCodingAgent', arguments: '{}' })
+}
+
+beforeEach(() => {
+    FakeSocket.all = []
+    vi.stubGlobal('WebSocket', FakeSocket)
+    vi.stubGlobal('AudioContext', class { state = 'running'; resume = async () => {}; close = async () => {} })
+    vi.stubGlobal('navigator', { ...navigator, mediaDevices: { getUserMedia: async () => ({ getTracks: () => [] }) } })
+    render(<GrokVoiceSession api={api} />)
+})
 
 afterEach(() => {
     cleanup()
@@ -32,38 +64,48 @@ afterEach(() => {
 })
 
 it('asks Grok to continue once, after every tool call of the turn has an output', async () => {
-    vi.stubGlobal('WebSocket', FakeSocket)
-    vi.stubGlobal('AudioContext', class { state = 'running'; resume = async () => {}; close = async () => {} })
-    vi.stubGlobal('navigator', { ...navigator, mediaDevices: { getUserMedia: async () => ({ getTracks: () => [] }) } })
-    type ToolResult = Awaited<ReturnType<typeof realtimeClientTools.messageCodingAgent>>
-    const result: ToolResult = 'error (no active session)'
     let finishSlowTool = (_result: ToolResult) => {}
     vi.spyOn(realtimeClientTools, 'messageCodingAgent')
         .mockImplementationOnce(() => new Promise<ToolResult>((resolve) => { finishSlowTool = resolve }))
-        .mockResolvedValueOnce(result)
-    const api = {
-        fetchGrokToken: async () => ({ allowed: true, wsUrl: 'wss://hub.test/api/voice/grok-ws' }),
-        getAuthToken: () => 'jwt'
-    } as unknown as ApiClient
+        .mockResolvedValueOnce(toolResult)
+    const socket = await connect()
 
-    render(<GrokVoiceSession api={api} />)
-    const started = startRealtimeSession('session-1', '')
-    await waitFor(() => expect(FakeSocket.last?.onmessage).toBeTruthy())
-    const socket = FakeSocket.last
-    await act(async () => {
-        socket.deliver({ type: 'session.updated' })
-        await started
-    })
-    socket.sent = []
-
-    for (const call_id of ['slow', 'fast']) {
-        socket.deliver({ type: 'response.function_call_arguments.done', call_id, name: 'messageCodingAgent', arguments: '{}' })
-    }
+    callTool(socket, 'slow')
+    callTool(socket, 'fast')
     socket.deliver({ type: 'response.done' })
     await waitFor(() => expect(socket.sent).toHaveLength(1))
-    expect(socket.sent[0]!.item?.call_id).toBe('fast')
 
-    finishSlowTool(result)
+    finishSlowTool(toolResult)
     await waitFor(() => expect(socket.sent).toHaveLength(3))
     expect(socket.sent.map((e) => e.item?.call_id ?? e.type)).toEqual(['fast', 'slow', 'response.create'])
+})
+
+it('drops a tool result whose voice session was stopped and restarted', async () => {
+    let finishTool = (_result: ToolResult) => {}
+    vi.spyOn(realtimeClientTools, 'messageCodingAgent')
+        .mockImplementationOnce(() => new Promise<ToolResult>((resolve) => { finishTool = resolve }))
+    const first = await connect()
+    callTool(first, 'late')
+    first.deliver({ type: 'response.done' })
+
+    await stopRealtimeSession()
+    const second = await connect()
+    await act(async () => finishTool(toolResult))
+
+    expect(first.sent).toEqual([])
+    expect(second.sent).toEqual([])
+})
+
+it('opens no connection when voice is stopped while it is starting', async () => {
+    let finishToken = (_token: typeof allowed) => {}
+    fetchGrokToken.mockImplementationOnce(() => new Promise((resolve) => { finishToken = resolve }))
+    const started = startRealtimeSession('session-1', '')
+    await waitFor(() => expect(fetchGrokToken).toHaveBeenCalled())
+
+    await stopRealtimeSession()
+    finishToken(allowed)
+    await started
+
+    expect(FakeSocket.all).toEqual([])
+    expect(isVoiceSessionStarted()).toBe(false)
 })

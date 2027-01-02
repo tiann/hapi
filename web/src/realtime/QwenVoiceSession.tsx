@@ -62,6 +62,8 @@ interface QwenState {
     apiKey: string | null
     wsBaseUrl: string | null
     micMuted: boolean
+    /** Bumped by cleanup(), so a start that was stopped while awaiting knows to give up. */
+    attempt: number
 }
 
 const state: QwenState = {
@@ -72,7 +74,8 @@ const state: QwenState = {
     statusCallback: null,
     apiKey: null,
     wsBaseUrl: null,
-    micMuted: false
+    micMuted: false,
+    attempt: 0
 }
 
 let eventCounter = 0
@@ -81,6 +84,7 @@ function nextEventId(): string {
 }
 
 function cleanup() {
+    state.attempt++
     if (state.recorder) {
         state.recorder.dispose()
         state.recorder = null
@@ -134,6 +138,10 @@ class RealtimeProxyVoiceSession implements VoiceSession {
             backend: provider.backend
         })
         cleanup()
+        const attempt = state.attempt
+        const assertCurrent = () => {
+            if (attempt !== state.attempt) throw new Error('Voice session start was cancelled')
+        }
         state.statusCallback?.('connecting')
 
         // Create playback AudioContext immediately while still inside the user
@@ -141,9 +149,11 @@ class RealtimeProxyVoiceSession implements VoiceSession {
         // Store in state so cleanup() can close it on failure or stop.
         state.playbackContext = new AudioContext({ sampleRate: 24000 })
         await state.playbackContext.resume()
+        assertCurrent()
 
         // Check provider availability (hub no longer sends the raw API key)
         const tokenResp = await provider.fetchToken(this.api)
+        assertCurrent()
         if (!tokenResp.allowed) {
             const msg = tokenResp.error ?? `${label} API key not available`
             state.statusCallback?.('error', msg)
@@ -158,12 +168,14 @@ class RealtimeProxyVoiceSession implements VoiceSession {
         try {
             permissionStream = await navigator.mediaDevices.getUserMedia({ audio: true })
         } catch (error) {
+            assertCurrent()
             state.statusCallback?.('error', 'Microphone permission denied')
             cleanup()
             throw error
         } finally {
             permissionStream?.getTracks().forEach((t) => t.stop())
         }
+        assertCurrent()
 
         // Connect via Hub WebSocket proxy (providers require an Authorization header,
         // which browser WebSocket API doesn't support)
@@ -195,6 +207,7 @@ class RealtimeProxyVoiceSession implements VoiceSession {
             }
 
             ws.onmessage = async (event) => {
+                if (state.ws !== ws) return
                 let data: Record<string, unknown>
                 try {
                     data = JSON.parse(event.data as string) as Record<string, unknown>
@@ -221,12 +234,14 @@ class RealtimeProxyVoiceSession implements VoiceSession {
                     try {
                         await startAudioCapture(state.playbackContext!, label)
                     } catch (error) {
+                        if (state.ws !== ws) return
                         const message = error instanceof Error ? error.message : 'Microphone error'
                         cleanup()
                         state.statusCallback?.('error', message)
                         reject(error instanceof Error ? error : new Error(message))
                         return
                     }
+                    if (state.ws !== ws) return
                     state.statusCallback?.('connected')
 
                     await deliverVoiceSessionContextAfterConnect({
@@ -235,6 +250,7 @@ class RealtimeProxyVoiceSession implements VoiceSession {
                         sendChunk: (chunk) => this.sendContextualUpdate(chunk)
                     })
 
+                    if (state.ws !== ws) return
                     const proactive = isVoiceProactiveSummaryEnabled()
                     if (proactive) {
                         this.sendTextMessage(
@@ -287,6 +303,8 @@ class RealtimeProxyVoiceSession implements VoiceSession {
                         const result = handler
                             ? await handler(args)
                             : `error (unknown tool: ${fnName})`
+                        // The user may have stopped or restarted voice while the tool ran.
+                        if (state.ws !== ws) return
                         sendEvent('conversation.item.create', {
                             item: {
                                 type: 'function_call_output',
@@ -300,6 +318,7 @@ class RealtimeProxyVoiceSession implements VoiceSession {
                         return
                     }
                     await runTool()
+                    if (state.ws !== ws) return
                     // Trigger model to continue
                     sendEvent('response.create')
                     return
@@ -318,6 +337,7 @@ class RealtimeProxyVoiceSession implements VoiceSession {
                     const toolCalls = pendingToolCalls
                     pendingToolCalls = []
                     await Promise.all(toolCalls)
+                    if (state.ws !== ws) return
                     sendEvent('response.create')
                     return
                 }
@@ -345,6 +365,7 @@ class RealtimeProxyVoiceSession implements VoiceSession {
             }
 
             ws.onerror = (event) => {
+                if (state.ws !== ws) return
                 console.error(`[${label}] WebSocket error:`, event)
                 if (!sessionReady) {
                     sessionReady = true
@@ -397,20 +418,28 @@ class RealtimeProxyVoiceSession implements VoiceSession {
 
 async function startAudioCapture(playbackContext: AudioContext, label: string): Promise<void> {
     state.player = new GeminiAudioPlayer(playbackContext)
-    state.recorder = new GeminiAudioRecorder()
+    const recorder = new GeminiAudioRecorder()
+    state.recorder = recorder
 
-    await state.recorder.start(
+    await recorder.start(
         (base64Pcm) => {
             sendEvent('input_audio_buffer.append', { audio: base64Pcm })
         },
         (error) => {
+            if (state.recorder !== recorder) return
             console.error(`[${label}] Audio capture error:`, error)
             state.statusCallback?.('error', 'Microphone error')
         }
     )
 
+    // Stopped while the microphone was opening: cleanup() ran before there was a stream to close.
+    if (state.recorder !== recorder) {
+        recorder.dispose()
+        return
+    }
+
     // Apply mute state after recorder has a stream — safe to call either way
-    state.recorder.setMuted(state.micMuted)
+    recorder.setMuted(state.micMuted)
 }
 
 // --- React component ---

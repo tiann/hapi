@@ -4,6 +4,8 @@ import type { ElevenLabsLanguage } from '@/lib/languages'
 let voiceSession: VoiceSession | null = null
 let voiceSessionStarted = false
 let currentSessionId: string | null = null
+// Bumped by every start and stop, so a superseded start cannot overwrite newer state.
+let startAttempt = 0
 
 export interface VoiceStartContext {
     bootstrap: string
@@ -26,6 +28,7 @@ export async function startRealtimeSession(
         return
     }
 
+    const attempt = ++startAttempt
     try {
         currentSessionId = sessionId
         await voiceSession.startSession({
@@ -37,8 +40,9 @@ export async function startRealtimeSession(
             voiceId,
             voiceName
         })
-        voiceSessionStarted = true
+        if (attempt === startAttempt) voiceSessionStarted = true
     } catch (error) {
+        if (attempt !== startAttempt) return
         console.error('[Voice] Failed to start realtime session:', error)
         currentSessionId = null
         voiceSessionStarted = false
@@ -50,6 +54,7 @@ export async function stopRealtimeSession() {
         return
     }
 
+    startAttempt++
     try {
         await voiceSession.endSession()
         currentSessionId = null
