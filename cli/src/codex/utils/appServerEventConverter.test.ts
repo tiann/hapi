@@ -692,7 +692,7 @@ describe('AppServerEventConverter', () => {
             item: { id: 'r1', type: 'Reasoning', summary_text: ['Plan'] }
         });
         const second = converter.handleNotification('item/completed', {
-            item: { id: 'r1', type: 'reasoning', summary_text: ['Plan'] }
+            item: { id: 'r1', type: 'reasoning', summary: [], summary_text: ['Plan'] }
         });
 
         expect(first).toEqual([{ type: 'agent_reasoning', text: 'Plan' }]);

@@ -145,8 +145,8 @@ public actor ChatPipeline {
             guard !message.isSidechain, case .agent(let parts) = message.content else { continue }
             for case .reasoning(let part) in parts.reversed() {
                 guard part.streamId?.hasPrefix("codex:") == true else { continue }
-                if let title = part.text.matches(of: /(?m)^[^\S\n]*\*\*([^*\n]+)\*\*\s*$/).last {
-                    return String(title.1)
+                for line in part.text.split(whereSeparator: \.isNewline).reversed() {
+                    if let title = codexThinkingTitle(String(line)) { return title }
                 }
             }
         }

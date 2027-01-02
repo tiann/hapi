@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { ChatBlock, NormalizedMessage } from '@/chat/types'
-import { getThinkingTitle } from './thinkingTitle'
+import { getThinkingTitle, isTitlesOnly } from './thinkingTitle'
 import { getWorkingLabel } from './workingLabel'
 
 const base = { localId: null, createdAt: 10, invokedAt: 10 }
@@ -39,6 +39,8 @@ describe('getWorkingLabel', () => {
         const titles = thought(20, '**Reading the parser**\n\n  **Checking edge cases**')
         expect(getThinkingTitle([titles, thought(30, 'No title here')], 10)).toBe('Checking edge cases')
         expect(getThinkingTitle([titles, { ...thought(1, 'No title'), invokedAt: 30 }], 10)).toBe('Checking edge cases')
+        expect(getThinkingTitle([thought(20, '**   **')], 10)).toBeNull()
+        expect(isTitlesOnly('**Reading**\n\n'.repeat(1000) + 'Explanation')).toBe(false)
         expect(getThinkingTitle([titles], 25)).toBeNull()
         expect(label('codex', [prompt], null, 5, 5, 'Checking edge cases')).toBe('Checking edge cases ({elapsed})')
     })

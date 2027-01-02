@@ -1,8 +1,12 @@
 import type { NormalizedMessage } from '@/chat/types'
 
-/** Codex can send only the titles of a thought; its own terminal shows them as status, not in the chat. */
+function titleLine(line: string): string | undefined {
+    return /^\*\*([^*]+)\*\*$/.exec(line.trim())?.[1].trim() || undefined
+}
+
+/** Check one line at a time: blank lines between titles are common. */
 export function isTitlesOnly(text: string): boolean {
-    return /^\s*\*\*[^*\n]+\*\*(?:\s*\n\s*\*\*[^*\n]+\*\*)*\s*$/.test(text)
+    return text.trim().split('\n').every(line => !line.trim() || titleLine(line) !== undefined)
 }
 
 /** The newest title of a thought in the hub's current turn. It stays through the tools that follow. */
@@ -15,9 +19,11 @@ export function getThinkingTitle(messages: readonly NormalizedMessage[], hubStar
         for (let i = message.content.length - 1; i >= 0; i--) {
             const part = message.content[i]
             if (part.type !== 'reasoning' || !part.streamId?.startsWith('codex:')) continue
-            let title: string | undefined
-            for (const match of part.text.matchAll(/^[^\S\n]*\*\*([^*\n]+)\*\*\s*$/gm)) title = match[1]
-            if (title) return title
+            const lines = part.text.split('\n')
+            for (let j = lines.length - 1; j >= 0; j--) {
+                const title = titleLine(lines[j])
+                if (title) return title
+            }
         }
     }
     return null

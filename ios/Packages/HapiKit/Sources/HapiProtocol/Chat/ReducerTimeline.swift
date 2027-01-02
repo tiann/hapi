@@ -1121,11 +1121,21 @@ func reduceTimeline(_ messages: [NormalizedMessage], context: ReducerContext) ->
 
     blocks.removeAll { box in
         guard case .agentReasoning(let block) = box.block, block.id.hasPrefix("codex:") else { return false }
-        return block.text.wholeMatch(of: /\s*\*\*[^*\n]+\*\*(?:\s*\n\s*\*\*[^*\n]+\*\*)*\s*/) != nil
+        return block.text.split(whereSeparator: \.isNewline).allSatisfy { line in
+            let trimmed = String(line).jsTrimmed
+            return trimmed.isEmpty || codexThinkingTitle(trimmed) != nil
+        }
     }
     return TimelineResult(
         blocks: mergeCliOutputBlocks(blocks),
         toolBlocksById: toolBlocksById,
         hasReadyEvent: hasReadyEvent
     )
+}
+
+/// One standalone bold line in a Codex reasoning summary.
+public func codexThinkingTitle(_ line: String) -> String? {
+    guard let match = line.jsTrimmed.wholeMatch(of: /\*\*([^*]+)\*\*/) else { return nil }
+    let title = String(match.1).jsTrimmed
+    return title.isEmpty ? nil : title
 }
