@@ -58,7 +58,7 @@ describe('ScheduleTimePicker interactions', () => {
             ({ id: `claude-${id}`, label: id, group, window, usedPercent, remainingPercent: 100 - usedPercent, resetsAt: reset })
         let finishReading = (_reading: unknown) => {}
         getMachineAgentQuotas.mockReturnValue(new Promise((resolve) => { finishReading = resolve }))
-        const { onSchedule } = renderPicker({ machineId: 'm1', agentFlavor: 'claude', model: 'claude-opus-5-6' })
+        const { onSchedule } = renderPicker({ machineId: 'm1', agentFlavor: 'claude', model: 'opus' })
         const option = screen.getByRole<HTMLButtonElement>('button', { name: /After limit reset/ })
         expect(option.disabled).toBe(true)
 
@@ -73,7 +73,7 @@ describe('ScheduleTimePicker interactions', () => {
                     bucket('seven_day_sonnet', 'weekly', 100, resetsAt + 9 * hour, 'sonnet'),
                     bucket('five_hour', '5h', 100, Date.now() + 2 * hour),
                     bucket('seven_day', 'weekly', 60, resetsAt - hour),
-                    bucket('seven_day_opus', 'weekly', 100, resetsAt, 'opus'),
+                    bucket('seven_day_opus', 'weekly', 100, resetsAt, 'opus 5.6'),
                 ],
             }],
         })

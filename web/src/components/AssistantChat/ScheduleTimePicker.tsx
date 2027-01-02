@@ -142,7 +142,8 @@ function selectResetBuckets(response: AgentQuotasResponse, { agentFlavor, model 
     const account = response.accounts.find((entry) => entry.agent === 'claude' && entry.status === 'ok')
     return account?.buckets.filter((bucket) => {
         if (bucket.window !== '5h' && bucket.window !== 'weekly') return false
-        return !bucket.group || bucket.group.split(/[^a-z0-9]+/).every((word) => model?.toLowerCase().includes(word))
+        // Names only: a session on the alias `opus` has no version to compare with `opus 4.7`.
+        return !bucket.group || bucket.group.split(/[^a-z]+/).every((word) => model?.toLowerCase().includes(word))
     }) ?? []
 }
 
