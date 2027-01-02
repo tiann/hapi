@@ -22,6 +22,7 @@ const mocks = vi.hoisted(() => ({
         'agy', 'claude', 'codex', 'dsh', 'copilot', 'cursor', 'grok', 'kimi', 'opencode', 'pi'
     ].map((agent) => ({ agent, available: true })) as AgentAvailabilityEntry[],
     codexModelsLoading: false,
+    codexModelsError: null as string | null,
     agyModelsLoading: false,
     agyModels: [{ modelId: 'gemini-3.6-flash-low', name: 'Gemini 3.6 Flash (Low)' }],
     dshModels: [] as Array<{ modelId: string; name?: string }>,
@@ -101,7 +102,7 @@ vi.mock('@/hooks/useActiveSuggestions', () => ({
 }))
 vi.mock('@/hooks/queries/useCodexModels', () => ({
     useCodexModels: () => ({
-        models: mocks.codexModelsLoading ? [] : [
+        models: mocks.codexModelsLoading || mocks.codexModelsError ? [] : [
             {
                 id: 'gpt-5.6-sol',
                 displayName: 'GPT-5.6 Sol',
@@ -117,7 +118,7 @@ vi.mock('@/hooks/queries/useCodexModels', () => ({
             }
         ],
         isLoading: mocks.codexModelsLoading,
-        error: null
+        error: mocks.codexModelsError
     })
 }))
 vi.mock('@/hooks/queries/useAgyModels', () => ({
@@ -212,7 +213,11 @@ vi.mock('../../utils/formatRunnerSpawnError', () => ({
     formatRunnerSpawnError: () => null
 }))
 vi.mock('@/components/CodexSessionSyncDialog', () => ({
-    CodexSessionSyncDialog: () => null
+    CodexSessionSyncDialog: (props: { isOpen: boolean; sessions: Array<{ id: string }>; onConfirm: (ids: string[]) => Promise<void> }) => props.isOpen ? (
+        <button type="button" data-testid="select-codex-history" disabled={props.sessions.length === 0} onClick={() => void props.onConfirm(props.sessions.map((session) => session.id))}>
+            select codex history
+        </button>
+    ) : null
 }))
 vi.mock('@/components/PiSessionImportDialog', () => ({
     PiSessionImportDialog: (props: { isOpen: boolean; sessions: Array<{ id: string }>; onClose: () => void; onConfirm: (ids: string[]) => Promise<void> }) => props.isOpen ? (
@@ -317,10 +322,11 @@ vi.mock('./ModelSelector', () => ({
     ModelSelector: (props: {
         model: string
         options?: Array<{ value: string; label: string }>
+        isDisabled: boolean
         onModelChange: (model: string) => void
     }) => (
         <>
-            <button type="button" data-testid="model" onClick={() => props.onModelChange(mocks.nextModelValue)}>
+            <button type="button" data-testid="model" disabled={props.isDisabled} onClick={() => props.onModelChange(mocks.nextModelValue)}>
                 {props.model}
             </button>
             <div data-testid="model-options">{props.options?.map((option) => option.label).join(',')}</div>
@@ -399,6 +405,7 @@ describe('NewSession launch preferences', () => {
                 .map((agent) => ({ agent, available: true })) as AgentAvailabilityEntry[]
         )
         mocks.codexModelsLoading = false
+        mocks.codexModelsError = null
         mocks.agyModelsLoading = false
         mocks.agyModels = [{ modelId: 'gemini-3.6-flash-low', name: 'Gemini 3.6 Flash (Low)' }]
         mocks.directoryExists = true
@@ -554,6 +561,70 @@ describe('NewSession launch preferences', () => {
             expect(screen.getByTestId('reasoning')).toHaveTextContent('xhigh')
             expect(screen.getByTestId('permission-mode')).toHaveTextContent('default')
         })
+    })
+
+    it.each([
+        // The mocked catalog has Sol and Terra only: an unmatched family is the runner's to refuse.
+        ['a family', 'latest:terra', 'Terra · modelPolicy.latest → GPT-5.6 Terra'],
+        ['an unmatched family', 'latest:luna', 'Luna · modelPolicy.latest (modelPolicy.noMatch)'],
+        ['an unlisted pin', 'gpt-5-old', 'gpt-5-old · modelPolicy.pinned (newSession.claudeModel.notListed)'],
+    ])('launches the Codex hub default unchanged when it is %s', async (_kind, model, label) => {
+        mocks.spawnSession.mockResolvedValue({ type: 'success', sessionId: 'session-1' })
+        renderWithQuery(
+            <NewSession api={api} machines={[machine]} initialMachineId="machine-1"
+                initialDirectory="C:\\repo" onSuccess={mocks.onSuccess} onCancel={() => {}} />,
+            { models: { codex: model } }
+        )
+
+        await waitFor(() => expect(screen.getByTestId('model')).toHaveTextContent(model))
+        expect(screen.getByTestId('model-options').textContent?.split(',')).toContain(label)
+        await waitFor(() => expect(screen.getByTestId('create')).toBeEnabled())
+        fireEvent.click(screen.getByTestId('create'))
+        await waitFor(() => expect(mocks.spawnSession).toHaveBeenCalledWith(expect.objectContaining({ agent: 'codex', model })))
+    })
+
+    it('keeps a Codex family default when the machine or agent changes', async () => {
+        mocks.spawnSession.mockResolvedValue({ type: 'success', sessionId: 'session-1' })
+        renderWithQuery(
+            <NewSession api={api} machines={[machine, { ...machine, id: 'machine-2' }]} initialMachineId="machine-1"
+                initialDirectory="C:\\repo" onSuccess={mocks.onSuccess} onCancel={() => {}} />,
+            { models: { codex: 'latest:terra' } }
+        )
+        await waitFor(() => expect(screen.getByTestId('model')).toHaveTextContent('latest:terra'))
+        fireEvent.change(screen.getByLabelText('machine-selector'), { target: { value: 'machine-2' } })
+        await waitFor(() => expect(screen.getByLabelText('machine-selector')).toHaveValue('machine-2'))
+        expect(screen.getByTestId('model')).toHaveTextContent('latest:terra')
+        fireEvent.click(screen.getByDisplayValue('claude'))
+        await waitFor(() => expect(screen.getByTestId('model')).not.toHaveTextContent('latest:terra'))
+        fireEvent.click(screen.getByDisplayValue('codex'))
+        await waitFor(() => expect(screen.getByTestId('model')).toHaveTextContent('latest:terra'))
+    })
+
+    it('lets a family default give way to Follow CLI when the machine cannot list Codex models', async () => {
+        mocks.codexModelsError = 'offline'
+        mocks.nextModelValue = 'auto'
+        mocks.spawnSession.mockResolvedValue({ type: 'success', sessionId: 'session-1' })
+        renderWithQuery(
+            <NewSession api={api} machines={[machine]} initialMachineId="machine-1"
+                initialDirectory="C:\\repo" onSuccess={mocks.onSuccess} onCancel={() => {}} />,
+            { models: { codex: 'latest:astra' } }
+        )
+        await waitFor(() => expect(screen.getByTestId('model')).toHaveTextContent('latest:astra'))
+        fireEvent.click(screen.getByTestId('model'))
+        await waitFor(() => expect(screen.getByTestId('model')).toHaveTextContent('auto'))
+        fireEvent.click(screen.getByTestId('create'))
+        await waitFor(() => expect(mocks.spawnSession).toHaveBeenCalledWith(expect.objectContaining({ agent: 'codex', model: undefined })))
+    })
+
+    it('checks a Codex family\'s effort against the model it currently resolves to', async () => {
+        savePreferredLaunchSettings('machine-1', 'codex', { effort: 'auto', modelReasoningEffort: 'xhigh' })
+        renderWithQuery(
+            <NewSession api={api} machines={[machine]} initialMachineId="machine-1"
+                initialDirectory="C:\\repo" onSuccess={mocks.onSuccess} onCancel={() => {}} />,
+            { models: { codex: 'latest:terra' } }
+        )
+        await waitFor(() => expect(screen.getByTestId('model')).toHaveTextContent('latest:terra'))
+        await waitFor(() => expect(screen.getByTestId('reasoning')).toHaveTextContent('default'))
     })
 
     it('remembers fast mode after a successful Codex launch and restores it on the same machine', async () => {
@@ -765,10 +836,10 @@ describe('NewSession launch preferences', () => {
             expect(screen.getByTestId('model')).toHaveTextContent('claude-opus-4-1')
         })
         expect(screen.getByTestId('model-options').textContent?.split(',').slice(0, 4)).toEqual([
-            'Default',
-            'claude-opus-4-1 (newSession.claudeModel.notListed)',
-            'Opus 5.5',
-            'Opus 4.7',
+            'modelPolicy.followCli',
+            'claude-opus-4-1 · modelPolicy.pinned (newSession.claudeModel.notListed)',
+            'Opus · modelPolicy.latest → Opus 5.5',
+            'Opus 4.7 · modelPolicy.pinned',
         ])
     })
 
@@ -1377,6 +1448,105 @@ describe('NewSession launch preferences', () => {
         })
         expect(piApi.reopenSession).toHaveBeenCalledWith('hapi-imported-1')
         expect(mocks.spawnSession).not.toHaveBeenCalled()
+    })
+
+    async function selectCodexHistory() {
+        fireEvent.click(screen.getByRole('button', { name: 'codexSync.newSessionInline.choose' }))
+        await waitFor(() => expect(screen.getByTestId('select-codex-history')).toBeEnabled())
+        fireEvent.click(screen.getByTestId('select-codex-history'))
+        await waitFor(() => expect(screen.getByTestId('model-options')).toHaveTextContent('newSession.model.keepImported'))
+    }
+
+    /** Renders the form with a Codex history selected for import. */
+    async function chooseCodexHistory(hubModel: string) {
+        savePreferredAgent('codex')
+        const codexApi = {
+            getCodexSessions: vi.fn().mockResolvedValue({
+                success: true,
+                machineId: 'machine-1',
+                sessions: [{ id: 'codex-native-1', title: 'Existing', cwd: 'C:\\repo', file: 'C:\\codex-native-1.jsonl', modifiedAt: 1 }]
+            }),
+            syncCodexSession: vi.fn().mockResolvedValue({ success: true, hapiSessionIds: ['hapi-codex-1'] }),
+            resumeSession: vi.fn().mockResolvedValue('hapi-codex-1')
+        } as unknown as ApiClient
+        renderWithQuery(
+            <NewSession api={codexApi} machines={[machine]} initialMachineId="machine-1"
+                initialDirectory="C:\\repo" onSuccess={mocks.onSuccess} onCancel={() => {}} />,
+            { models: { codex: hubModel } }
+        )
+
+        await waitFor(() => expect(screen.getByTestId('model')).toHaveTextContent(hubModel))
+        await selectCodexHistory()
+        return codexApi
+    }
+
+    function pickModel(model: string) {
+        mocks.nextModelValue = model
+        fireEvent.click(screen.getByTestId('model'))
+        expect(screen.getByTestId('model')).toHaveTextContent(model)
+    }
+
+    it.each([
+        // Without a model Codex resumes a conversation on the model it recorded.
+        ['keeps its own model under a family default', 'latest:terra', [], null],
+        ['takes an exact version', 'gpt-5.6-terra', [], 'gpt-5.6-terra'],
+        ['can go back to its own model after another pick', 'latest:terra', ['gpt-5.6-sol', 'auto'], null],
+    ])('imported Codex history %s', async (_case, hubModel, picks, requestModel) => {
+        const codexApi = await chooseCodexHistory(hubModel)
+        expect(screen.getByTestId('model-options')).not.toHaveTextContent('modelPolicy.latest')
+        expect(screen.getByTestId('model-options')).not.toHaveTextContent('modelPolicy.followCli')
+        for (const pick of picks) {
+            pickModel(pick)
+            expect(screen.getByTestId('model-options')).toHaveTextContent('newSession.model.keepImported')
+        }
+        fireEvent.click(screen.getByTestId('create'))
+
+        await waitFor(() => expect(mocks.onSuccess).toHaveBeenCalledWith('hapi-codex-1'))
+        expect(vi.mocked(codexApi.syncCodexSession).mock.calls[0]![0]!.model).toBe(requestModel)
+    })
+
+    it('restores the new-session model once an import with another model is cleared', async () => {
+        await chooseCodexHistory('latest:terra')
+        pickModel('gpt-5.6-sol')
+        fireEvent.click(screen.getByRole('button', { name: 'codexSync.newSessionInline.clear' }))
+        await waitFor(() => expect(screen.getByTestId('model')).toHaveTextContent('latest:terra'))
+
+        await selectCodexHistory()
+        expect(screen.getByTestId('model')).toHaveTextContent('auto')
+    })
+
+    it('restores effort and Fast once an import with a less capable model is cleared', async () => {
+        savePreferredLaunchSettings('machine-1', 'codex', { effort: 'auto', modelReasoningEffort: 'xhigh', serviceTier: 'fast' })
+        const spawned = mocks.spawnSession.mockResolvedValue({ type: 'success', sessionId: 'session-1' })
+        await chooseCodexHistory('latest:sol')
+        pickModel('gpt-5.6-terra')
+        expect(screen.getByTestId('reasoning')).toHaveTextContent('default')
+        fireEvent.click(screen.getByRole('button', { name: 'codexSync.newSessionInline.clear' }))
+        await waitFor(() => expect(screen.getByTestId('reasoning')).toHaveTextContent('xhigh'))
+        fireEvent.click(screen.getByTestId('create'))
+        await waitFor(() => expect(spawned).toHaveBeenCalledWith(
+            expect.objectContaining({ model: 'latest:sol', modelReasoningEffort: 'xhigh', serviceTier: 'fast' })
+        ))
+    })
+
+    it('remembers Fast for new sessions across an import that could not offer it', async () => {
+        savePreferredLaunchSettings('machine-1', 'codex', { effort: 'auto', modelReasoningEffort: 'default', serviceTier: 'fast' })
+        await chooseCodexHistory('auto')
+        fireEvent.click(screen.getByTestId('create'))
+        await waitFor(() => expect(mocks.onSuccess).toHaveBeenCalledWith('hapi-codex-1'))
+        expect(loadPreferredLaunchSettings('machine-1', 'codex')?.serviceTier).toBe('fast')
+    })
+
+    it('does not apply the CLI default model\'s effort and Fast mode to an imported conversation\'s own model', async () => {
+        // Sol, the catalog default, has Fast but no max effort; the conversation may be on any model.
+        savePreferredLaunchSettings('machine-1', 'codex', { effort: 'auto', modelReasoningEffort: 'max', serviceTier: 'fast' })
+        const codexApi = await chooseCodexHistory('latest:terra')
+        expect(screen.getByTestId('reasoning')).toHaveTextContent('max')
+        fireEvent.click(screen.getByTestId('create'))
+
+        await waitFor(() => expect(codexApi.syncCodexSession).toHaveBeenCalledWith(
+            expect.objectContaining({ model: null, modelReasoningEffort: 'max', serviceTier: undefined })
+        ))
     })
 
     it('imports the selected Claude history with the chosen launch settings before reopening it', async () => {

@@ -226,7 +226,7 @@
           "additionalProperties": {
             "type": "string"
           },
-          "description": "Per-agent model overrides keyed by agent flavor, e.g. {\"claude\": \"sonnet\"}."
+          "description": "Per-agent model overrides keyed by agent flavor, e.g. {\"claude\": \"sonnet\"}. A Codex value of latest:astra, latest:sol, latest:terra, or latest:luna follows that family on the runner that starts the session."
         }
       },
       "additionalProperties": false

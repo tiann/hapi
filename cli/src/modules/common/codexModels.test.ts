@@ -1,10 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-const { constructorOptions, listModelsMock } = vi.hoisted(() => ({
+const { constructorOptions, disconnectMock, listModelsMock } = vi.hoisted(() => ({
     constructorOptions: [] as unknown[],
+    disconnectMock: vi.fn(async () => {}),
     listModelsMock: vi.fn()
 }));
 
@@ -21,11 +22,16 @@ vi.mock('@/codex/codexAppServerClient', () => ({
 
         async connect(): Promise<void> {}
         async initialize(): Promise<void> {}
-        async listModels(): Promise<{ data: unknown[] }> {
+        async listModels(): Promise<{ data: unknown[]; nextCursor?: string }> {
             return listModelsMock();
         }
-        async disconnect(): Promise<void> {}
+        disconnect = disconnectMock;
     }
+}));
+
+// These tests are about the cache; resolveCodexLaunchModel.test.ts runs real (fake) executables.
+vi.mock('@/codex/utils/codexExecutable', () => ({
+    resolveCodexCommand: () => ({ command: '/no-such-codex', args: [] })
 }));
 
 import { listCodexModels, _resetCodexModelsCacheForTests } from './codexModels';
@@ -47,7 +53,7 @@ describe('listCodexModels cwd', () => {
 
         await listCodexModels();
 
-        expect(constructorOptions).toEqual([{ cwd: '/neutral-home' }]);
+        expect(constructorOptions).toEqual([expect.objectContaining({ cwd: '/neutral-home' })]);
     });
 
     it('caches the model list within the TTL so repeat calls skip the app-server spawn', async () => {
@@ -119,6 +125,43 @@ describe('listCodexModels cwd', () => {
         }
     });
 
+    it('rediscovers models once Codex itself has cached a different model list', async () => {
+        const home = await mkdtemp(join(tmpdir(), 'hapi-codex-models-'));
+        temporaryHomes.push(home);
+        vi.stubEnv('CODEX_HOME', home);
+        const writeCache = (fetchedAt: string, ...names: string[]) => writeFile(
+            join(home, 'models_cache.json'),
+            JSON.stringify({ fetched_at: fetchedAt, models: names.map(name => ({ slug: name.split(' ')[0], display_name: name, visibility: 'list' })) })
+        );
+        listModelsMock.mockResolvedValue({ data: [{ id: 'gpt-6.2-astra' }] });
+        await writeCache('1', 'gpt-6.2-astra');
+        await listCodexModels();
+        // Codex rewrites this file every few minutes; a refresh alone must not start another app-server.
+        await writeCache('2', 'gpt-6.2-astra');
+        await listCodexModels();
+        expect(constructorOptions).toHaveLength(1);
+
+        await writeCache('3', 'gpt-6.3-astra (Preview)', 'gpt-6.2-astra');
+        await listCodexModels();
+        expect(constructorOptions).toHaveLength(2);
+
+        // The same id leaving preview makes it eligible for its family.
+        await writeCache('4', 'gpt-6.3-astra', 'gpt-6.2-astra');
+        await listCodexModels();
+        expect(constructorOptions).toHaveLength(3);
+    });
+
+    it('still lists models when Codex\'s own cache file cannot be read', async () => {
+        const home = await mkdtemp(join(tmpdir(), 'hapi-codex-models-'));
+        temporaryHomes.push(home);
+        vi.stubEnv('CODEX_HOME', home);
+        // Unreadable for any user, unlike a chmod that root ignores.
+        await mkdir(join(home, 'models_cache.json'));
+        listModelsMock.mockResolvedValue({ data: [{ id: 'gpt-6.2-astra' }] });
+
+        await expect(listCodexModels()).resolves.toHaveLength(1);
+    });
+
     it('invalidates successful discovery when the local catalog or auth changes', async () => {
         const home = await mkdtemp(join(tmpdir(), 'hapi-codex-models-'));
         temporaryHomes.push(home);
@@ -170,11 +213,11 @@ describe('listCodexModels cwd', () => {
         expect(constructorOptions).toHaveLength(3);
     });
 
-    it('resolves a relative catalog path from the Codex config directory', async () => {
+    it('resolves a relative catalog path under a quoted key from the Codex config directory', async () => {
         const home = await mkdtemp(join(tmpdir(), 'hapi-codex-models-'));
         temporaryHomes.push(home);
         vi.stubEnv('CODEX_HOME', home);
-        await writeFile(join(home, 'config.toml'), 'model_catalog_json = "models.json"\n');
+        await writeFile(join(home, 'config.toml'), '"model_catalog_json" = "models.json"\n');
         const catalog = join(home, 'models.json');
         await writeFile(catalog, 'first');
         listModelsMock.mockResolvedValue({ data: [{ id: 'first' }] });
@@ -206,6 +249,19 @@ describe('listCodexModels cwd', () => {
 
         expect((await listCodexModels())[0]?.id).toBe('second');
         expect(constructorOptions).toHaveLength(2);
+    });
+
+    it('returns the catalog without waiting for the app-server to stop, which can take long on Windows', async () => {
+        disconnectMock.mockReturnValueOnce(new Promise(() => {}));
+        listModelsMock.mockResolvedValue({ data: [{ id: 'gpt-6-astra' }] });
+        await expect(listCodexModels()).resolves.toHaveLength(1);
+    }, 2_000);
+
+    it('refuses a catalog with an unreadable page instead of using the part it could read', async () => {
+        listModelsMock
+            .mockResolvedValueOnce({ data: [{ id: 'gpt-6-astra' }], nextCursor: '2' })
+            .mockResolvedValueOnce({ data: null });
+        await expect(listCodexModels()).rejects.toThrow('unreadable model list');
     });
 
     it('does not cache empty or failed results', async () => {

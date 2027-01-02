@@ -4,7 +4,8 @@ import {
     MachineListDirectoryRequestSchema,
     MachinePathsExistsRequestSchema,
     RenameMachineRequestSchema,
-    SpawnSessionRequestSchema
+    SpawnSessionRequestSchema,
+    isCodexModelFamilySelector
 } from '@hapi/protocol'
 import { Hono, type Context } from 'hono'
 import {
@@ -312,6 +313,18 @@ export function createMachinesRoutes(
             : parsed.data.agent === undefined
                 ? resolved.model
                 : undefined
+        // An older runner would hand the selector to Codex as a model id.
+        if (
+            resolved.agent === 'codex'
+            && isCodexModelFamilySelector(modelForSpawn)
+            && !machine.metadata?.capabilities?.includes(MACHINE_CAPABILITIES.CodexModelFamilies)
+        ) {
+            return c.json({
+                type: 'error' as const,
+                message: 'This runner must be upgraded before it can start the latest model of a Codex family',
+                code: 'runner_upgrade_required' as const,
+            })
+        }
         const effortForSpawn = parsed.data.effort !== undefined
             ? parsed.data.effort
             : parsed.data.agent === undefined

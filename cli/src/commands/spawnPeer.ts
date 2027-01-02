@@ -55,6 +55,7 @@ ${chalk.bold('Options:')}
   --machine ID|hostname   Target runner (UUID or hostname from GET /api/machines; default: this host)
   --agent NAME            Agent flavor (default: hub peerSpawnDefaults, else claude)
   --model ID              Model override for the resolved agent flavor
+                          (codex also accepts a family: latest:astra)
   --effort LEVEL          Effort override (flavor-dependent; e.g. claude high)
   --session-type TYPE     simple | worktree (default: simple; worktree creates a new tree from PATH,
                           which must be a git repository)

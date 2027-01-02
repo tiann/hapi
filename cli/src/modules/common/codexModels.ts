@@ -1,10 +1,13 @@
+import { execFile } from 'node:child_process';
 import { homedir } from 'node:os';
 import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
+import { promisify } from 'node:util';
 import type { CodexModelsResponse, CodexModelSummary } from '@hapi/protocol/apiTypes';
 import { CodexAppServerClient } from '@/codex/codexAppServerClient';
 import { resolveModelCatalogArgs } from '@/codex/utils/modelCatalog';
+import { resolveCodexCommand, type CodexCommand } from '@/codex/utils/codexExecutable';
 import { resolveCodexHome } from '@/codex/utils/codexHome';
 import { getErrorMessage } from './rpcResponses';
 
@@ -93,8 +96,9 @@ interface CacheEntry {
 }
 
 // A model lookup starts a fresh app-server. Keep successful discovery for a
-// day, but discard it as soon as local auth, config, or the configured model
-// catalog changes. File checks happen only when discovery is requested.
+// day, but discard it as soon as the Codex version, local auth, config, the
+// configured model catalog, or the set of models Codex itself has cached
+// changes. These checks happen only when discovery is requested.
 const CACHE_TTL_MS = 24 * 60 * 60_000;
 const cache = new Map<boolean, CacheEntry>();
 const inflight = new Map<boolean, { fingerprint: string; promise: Promise<CodexModelSummary[]> }>();
@@ -108,12 +112,39 @@ async function readOptionalFile(path: string): Promise<Buffer | null> {
     }
 }
 
-async function catalogFingerprint(): Promise<string> {
+/**
+ * Which models Codex last cached for itself. Only what identifies a model
+ * counts: Codex rewrites the file every few minutes without changing that.
+ */
+async function readCodexCachedModels(home: string): Promise<string | null> {
+    try {
+        const raw = await readFile(join(home, 'models_cache.json'), 'utf8');
+        const { models } = JSON.parse(raw) as { models: Array<{ slug: unknown; display_name?: unknown; visibility?: unknown }> };
+        return JSON.stringify(models.map(({ slug, display_name, visibility }) => [slug, display_name, visibility]));
+    } catch {
+        // Another program's file, possibly missing, unreadable, or read mid-write.
+        // It only decides when to look again, so it must not stop a lookup.
+        return null;
+    }
+}
+
+/** The installed version, asked rather than read from disk: `codex` may be a shim that an upgrade leaves unchanged. Runs where discovery does, since a shim can pick by directory. */
+async function readCodexVersion({ command, args }: CodexCommand): Promise<string | null> {
+    try {
+        const { stdout } = await promisify(execFile)(command, [...args, '--version'], { cwd: homedir(), timeout: 10_000, windowsHide: true });
+        return stdout.trim();
+    } catch {
+        // The lookup itself reports an executable that does not run.
+        return null;
+    }
+}
+
+async function catalogFingerprint(command: CodexCommand): Promise<string> {
     const home = resolveCodexHome();
     const config = await readOptionalFile(join(home, 'config.toml'));
     const auth = await readOptionalFile(join(home, 'auth.json'));
     const rootConfig = config?.toString('utf8').split(/^\s*\[/m, 1)[0] ?? '';
-    const rawPath = rootConfig.match(/^\s*model_catalog_json\s*=\s*("(?:[^"\\]|\\.)*"|'[^']*')/m)?.[1];
+    const rawPath = rootConfig.match(/^\s*["']?model_catalog_json["']?\s*=\s*("(?:[^"\\]|\\.)*"|'[^']*')/m)?.[1];
     let catalogPath: string | undefined;
     const override = resolveModelCatalogArgs();
     if (override.length) {
@@ -122,8 +153,10 @@ async function catalogFingerprint(): Promise<string> {
         catalogPath = rawPath.startsWith('"') ? JSON.parse(rawPath) as string : rawPath.slice(1, -1);
     }
     const catalog = catalogPath ? await readOptionalFile(resolve(home, catalogPath)) : null;
+    const cachedModels = await readCodexCachedModels(home);
+    const version = await readCodexVersion(command);
     const hash = createHash('sha256');
-    for (const value of [home, config, auth, catalogPath, catalog]) {
+    for (const value of [home, config, auth, catalogPath, catalog, cachedModels, command.command, ...command.args, version]) {
         hash.update(value === null || value === undefined ? 'missing' : value);
         hash.update('\0');
     }
@@ -131,7 +164,10 @@ async function catalogFingerprint(): Promise<string> {
 }
 
 export async function listCodexModels(includeHidden: boolean = false): Promise<CodexModelSummary[]> {
-    const fingerprint = await catalogFingerprint();
+    // Ask the executable sessions launch (`resolveSharedCodex`): another install
+    // on this machine can offer different models.
+    const command = resolveCodexCommand();
+    const fingerprint = await catalogFingerprint(command);
     const cached = cache.get(includeHidden);
     if (cached && cached.fingerprint === fingerprint && cached.expiresAt > Date.now()) {
         return cached.models;
@@ -142,7 +178,7 @@ export async function listCodexModels(includeHidden: boolean = false): Promise<C
         return existing.promise;
     }
 
-    const promise = fetchCodexModelsFromAppServer(includeHidden)
+    const promise = fetchCodexModelsFromAppServer(command, includeHidden)
         .then((models) => {
             if (models.length > 0 && inflight.get(includeHidden)?.promise === promise) {
                 cache.set(includeHidden, {
@@ -161,10 +197,10 @@ export async function listCodexModels(includeHidden: boolean = false): Promise<C
     return promise;
 }
 
-async function fetchCodexModelsFromAppServer(includeHidden: boolean): Promise<CodexModelSummary[]> {
+async function fetchCodexModelsFromAppServer(command: CodexCommand, includeHidden: boolean): Promise<CodexModelSummary[]> {
     // Model discovery is account-scoped. Never inherit a session/runner cwd:
     // project config or a deleted worktree must not alter or break the catalog.
-    const client = new CodexAppServerClient({ cwd: homedir() });
+    const client = new CodexAppServerClient({ cwd: homedir(), command });
 
     try {
         await client.connect();
@@ -178,14 +214,24 @@ async function fetchCodexModelsFromAppServer(includeHidden: boolean): Promise<Co
             }
         });
 
-        const response = await client.listModels({ includeHidden });
-        return Array.isArray(response.data)
-            ? response.data.map(normalizeCodexModel).filter((model): model is CodexModelSummary => model !== null)
-            : [];
+        const models: CodexModelSummary[] = [];
+        let cursor: string | undefined;
+        do {
+            const page = await client.listModels({ cursor, includeHidden });
+            // Part of a catalog could resolve a family to an older version.
+            if (!Array.isArray(page.data)) throw new Error('Codex returned an unreadable model list');
+            for (const entry of page.data) {
+                const model = normalizeCodexModel(entry);
+                if (model) models.push(model);
+            }
+            cursor = page.nextCursor ?? undefined;
+        } while (cursor);
+        return models;
     } catch (error) {
         throw new Error(getErrorMessage(error, 'Failed to list Codex models'));
     } finally {
-        await client.disconnect().catch(() => undefined);
+        // Not awaited: stopping a process tree can take longer than the lookup on Windows.
+        void client.disconnect({ gracefulTimeoutMs: 2_000 }).catch(() => undefined);
     }
 }
 

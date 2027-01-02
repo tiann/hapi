@@ -227,7 +227,7 @@ Settings page; the hub writes them to `settings.json`.
 
 | Key | Default | Description |
 |-----|---------|-------------|
-| `peerSpawnDefaults` | `{ "agent": "claude", "permissionMode": "yolo", "models": { "claude": "sonnet" } }` | Defaults for `spawn_peer` and `hapi spawn-peer`. Each field is optional. |
+| `peerSpawnDefaults` | `{ "agent": "claude", "permissionMode": "yolo", "models": { "claude": "sonnet" } }` | Defaults for `spawn_peer` and `hapi spawn-peer`. Each field is optional. A Codex model can be a family, such as `latest:astra`; see [Default models](./peer-sessions.md#default-models). |
 | `sessionSummaryContract` | `false` | Ask supported agents to end turns with an `AGENT_NOTIFY_SUMMARY` line used by notifications. |
 | `sessionSummaryInChat` | `false` | Show that summary line as a compact row in chat instead of hiding it. |
 | `autoBridgeTransientModelErrors` | `false` | After a transient model error, Cursor sessions automatically queue one retry. |
@@ -293,7 +293,7 @@ sessions, the runner for remote spawns.
 |----------|-------|---------|-------------|
 | `HAPI_CLAUDE_PATH` | Claude Code | `claude` on `PATH` | Path to the `claude` executable. |
 | `CLAUDE_REMOTE_RESPAWN_BACKOFF_MS` | Claude Code | `1000` | Delay before respawning a failed remote-mode Claude process. |
-| `HAPI_CODEX_APP_SERVER_BIN` | Codex | `codex` | Command used to start `codex app-server` for remote sessions. |
+| `HAPI_CODEX_APP_SERVER_BIN` | Codex | `codex` | Command used to start a standalone `codex app-server`, for example to fork an archived session or read quotas. Sessions and the model list use `codex` on `PATH`, or on macOS the one bundled with Codex Desktop when `PATH` has none. |
 | `HAPI_CODEX_MODEL_CATALOG_JSON` | Codex | – | Absolute path (or `~/…`) to a static Codex model catalog, passed as `-c model_catalog_json=…`. |
 | `HAPI_CODEX_LAZY_HISTORY_IDS` | Codex | – | Use `*` for all HAPI-managed Codex sessions or a comma-separated list of native thread IDs. On recovery, selected paginated roots replay only their newest turn; selected legacy roots replay all of their own turns. Selected roots in either mode skip historical child transcripts, but still discover descendants and subscribe to loaded children. Set on the Runner. |
 | `COPILOT_CLI_PATH` | GitHub Copilot | `copilot` | Path to the Copilot CLI. |
