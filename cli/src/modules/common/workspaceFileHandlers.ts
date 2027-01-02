@@ -211,10 +211,12 @@ export function registerWorkspaceFileHandlers(
                 if (!stats.isFile()) {
                     throw new FileReadFailureError('not-regular-file', 'Path is not a regular file')
                 }
-                const requestedMaxBytes = typeof data.maxBytes === 'number' && Number.isFinite(data.maxBytes) && data.maxBytes > 0
-                    ? Math.floor(data.maxBytes)
+                const maxExplicitBytes = 35 * 1024 * 1024
+                const hasExplicitMaxBytes = typeof data.maxBytes === 'number' && Number.isFinite(data.maxBytes) && data.maxBytes > 0
+                const requestedMaxBytes = hasExplicitMaxBytes
+                    ? Math.floor(data.maxBytes!)
                     : MAX_WORKSPACE_FILE_BYTES
-                const maxBytes = Math.min(requestedMaxBytes, MAX_WORKSPACE_FILE_BYTES)
+                const maxBytes = Math.min(requestedMaxBytes, hasExplicitMaxBytes ? maxExplicitBytes : MAX_WORKSPACE_FILE_BYTES)
                 const buffer = await readBoundedRegularFile(readPath, maxBytes)
                 return {
                     success: true,

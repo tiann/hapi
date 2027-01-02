@@ -10,7 +10,7 @@ const readSessionFileMock = vi.hoisted(() => vi.fn())
 const fakeMp4Base64 = 'AAAAIGZ0eXBpc29tAAACAGlzb21pc28yYXZjMW1wNDE='
 const videoPath = 'demo/clip.mp4'
 const MAX_VIDEO_PREVIEW_BYTES = 10 * 1024 * 1024
-const MAX_VIDEO_DOWNLOAD_BYTES = 34 * 1024 * 1024
+const MAX_VIDEO_DOWNLOAD_BYTES = 35 * 1024 * 1024
 
 vi.mock('@tanstack/react-router', () => ({
     useParams: () => ({ sessionId: 'session-1' }),
@@ -110,7 +110,7 @@ describe('FilePage video preview', () => {
         expect(screen.queryByTestId('video-preview')).toBeNull()
     })
 
-    it('hides the download button when a video exceeds the 34 MiB safe transfer bound', async () => {
+    it('hides the download button when a video exceeds the 35 MiB safe transfer bound', async () => {
         readSessionFileMock.mockResolvedValue({
             success: false,
             error: 'File too large',
