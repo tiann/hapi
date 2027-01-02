@@ -46,14 +46,9 @@ function resolveToolInputFallbacks(
 
 type DerivedToolName = ReturnType<typeof deriveToolNameWithSource>;
 
-const REASONING_SNAPSHOT_INTERVAL_MS = 250;
-
-// ACP gives no "message finished" signal for a turn's last text segment. HAPI
-// buffers assistant text and only emits it at explicit boundaries (tool_call /
-// plan / image / rate-limit) or at turn-boundary drains; when neither arrives
-// the segment would sit in the buffer until the next user prompt. This idle
-// timer closes that gap without touching the turn lifecycle.
-const TEXT_IDLE_FLUSH_INTERVAL_MS = 1000;
+// Text and reasoning that are still being written go out as `live` snapshots of
+// the whole buffer, at most this often. They are only shown, never stored.
+const LIVE_SNAPSHOT_INTERVAL_MS = 100;
 
 /**
  * Extracts _meta.kind from the first diff block in a content array.
@@ -479,11 +474,11 @@ function getSuffixPrefixOverlap(base: string, next: string): number {
 // Control envelopes this codebase must never surface as visible assistant text
 // (see isInternalEventJson / parseRateLimitText). They arrive in pieces - delta
 // mode sends one fragment per chunk and cumulative dedupe can also hold a
-// partial one - so an early idle flush cannot tell a partial envelope from a
+// partial one - so a live snapshot cannot tell a partial envelope from a
 // partial answer. A partial object stays deferred only while its first key (or
 // its `type` value) can still turn out to be an envelope, so property order is
 // not assumed and brace-leading text that is ruled out immediately (e.g.
-// `{"name":...`) still flushes at idle.
+// `{"name":...`) is still shown live.
 const CONTROL_ENVELOPE_KEYS = ['data', 'rate_limit_info', 'type'];
 const CONTROL_ENVELOPE_TYPES = ['output', 'rate_limit_event'];
 
@@ -500,10 +495,10 @@ function isCompleteJsonObject(text: string): boolean {
  * True when `text` may be a control envelope that has not been fully received
  * yet. A complete object is never a candidate: a fully received envelope is
  * filtered by isInternalEventJson / the rate-limit parser instead, and a
- * genuine JSON answer must be able to flush at idle. For a partial object the
+ * genuine JSON answer must be shown. For a partial object the
  * answer is decided from the first key as far as it has arrived: once the key
  * (or a `type` value) can no longer become an envelope shape, the text is
- * ordinary content and may be emitted. Whitespace is ignored so leading
+ * ordinary content and may be shown. Whitespace is ignored so leading
  * indentation or embedded newlines do not hide the shape. The boundary flush
  * is where a split envelope is reassembled and filtered.
  */
@@ -536,31 +531,25 @@ export class AcpMessageHandler {
     private readonly nativeTools = new Map<string, { nativeName: string; nativeArgs: unknown }>();
     private acceptingUpdates = true;
     private bufferedText = '';
-    // Stable stream id for a text segment that has already been emitted by an
-    // idle flush. Mirrors the reasoning snapshot scheme (see flushReasoning):
-    // the web reducer replaces a text block in place when a repeated stream id
-    // arrives, so later snapshots settle the segment without duplicating or
-    // reordering what is already rendered. Null until the first idle emission
-    // of the current segment; a boundary that never saw one keeps the upstream
-    // message shape (no id).
+    // Id of the open segment once a live snapshot of it went out. The settled
+    // message carries the same id and so takes the live text's place.
     private textStreamId: string | null = null;
-    private textIdleTimer: ReturnType<typeof setTimeout> | null = null;
+    private lastTextSnapshot = '';
     // Array buffer avoids the O(N²) string concatenation that per-token
     // ACP streams (OpenCode/Zen emits one chunk per generated token) would
     // otherwise incur — a 10k-token reasoning trace allocates 10k full-buffer
     // copies if we use `+=`.
     private bufferedReasoning: string[] = [];
     private reasoningStreamId: string | null = null;
-    private lastReasoningSnapshotAt: number | null = null;
-    private lastReasoningSnapshotText = '';
-    private reasoningSnapshotEmitted = false;
+    private reasoningChanged = false;
+    private snapshotTimer: ReturnType<typeof setTimeout> | null = null;
     private readonly textChunkMode: AcpTextChunkMode;
 
     private readonly onMessage: (message: AgentMessage) => void;
 
     constructor(
         onMessage: (message: AgentMessage) => void,
-        private readonly options: { textChunkMode?: AcpTextChunkMode; flavor?: string; textIdleFlushMs?: number } = {}
+        private readonly options: { textChunkMode?: AcpTextChunkMode; flavor?: string } = {}
     ) {
         this.onMessage = (message) => {
             if (this.acceptingUpdates) onMessage(message);
@@ -571,72 +560,25 @@ export class AcpMessageHandler {
     /** Drop late updates from a cancelled prompt before the next handler exists. */
     deactivate(): void {
         this.acceptingUpdates = false;
-        this.bufferedText = '';
-        this.textStreamId = null;
-        this.clearTextIdleFlushTimer();
-        this.bufferedReasoning = [];
-        this.resetReasoningState();
+        this.discardBuffers();
     }
 
     /**
-     * Emits buffered assistant text. A true segment boundary clears the buffer
-     * and is invoked internally before tool_call / plan events and externally
-     * at turn boundaries by AcpSdkBackend; `mode: 'idle'` is the idle timer's
-     * opportunistic flush (see refreshTextIdleFlushTimer).
+     * Emits the buffered assistant text as one settled message and closes the
+     * segment. Invoked internally before tool_call / plan events and externally
+     * at turn boundaries by AcpSdkBackend.
      *
      * The internal-event check in `handleUpdate` only sees one chunk at a
      * time, so it cannot recognise an envelope that arrived in pieces - in
      * `delta` mode (OpenCode) every chunk is a fragment and none of them
-     * parses as JSON on its own. This flush (or the boundary) is the first
-     * place the reassembled text exists, so it is the only place a split
-     * envelope can be caught. Re-checking here is what makes the filter
-     * complete rather than merely likely to fire.
-     *
-     * Idle emissions stream full-text snapshots under a stable id, matching
-     * flushReasoning: the reducer replaces a text block in place for a
-     * repeated stream id, so a pause inside an open Markdown fence does not
-     * split the rendered answer, and a dedupe rewrite settles on the full text
-     * instead of emitting a reordered prefix. The boundary then emits one
-     * final message with the same id, or the plain upstream shape when no idle
-     * emission happened.
-     *
-     * Idle flushes defer, keeping the buffer open, while a reasoning block is
-     * still open (the boundary drain exists to keep Reasoning above the
-     * answer - see drainBuffers) or while the buffer may still be a control
-     * envelope (see mayBeUnfinishedControlEnvelope).
+     * parses as JSON on its own. Re-checking the reassembled text here is what
+     * makes the filter complete rather than merely likely to fire.
      */
-    flushText(mode: 'boundary' | 'idle' = 'boundary'): void {
+    flushText(): void {
         const text = this.bufferedText;
-        if (!text) {
-            if (mode === 'boundary') {
-                this.textStreamId = null;
-                this.clearTextIdleFlushTimer();
-            }
-            return;
-        }
-        if (mode === 'idle') {
-            if (this.bufferedReasoning.length > 0) return;
-            if (mayBeUnfinishedControlEnvelope(text)) return;
-            // A complete envelope can only reach this point unchecked by the
-            // guard; never let one become visible text.
-            if (isInternalEventJson(text)) return;
-            if (!this.textStreamId) {
-                this.textStreamId = randomUUID();
-            }
-            this.onMessage({
-                type: 'text',
-                text,
-                id: this.textStreamId,
-                streamSnapshot: true,
-                live: true
-            });
-            return;
-        }
         const id = this.textStreamId;
-        this.bufferedText = '';
-        this.textStreamId = null;
-        this.clearTextIdleFlushTimer();
-        if (isInternalEventJson(text)) {
+        this.resetTextState();
+        if (!text || isInternalEventJson(text)) {
             return;
         }
         this.onMessage(id
@@ -644,13 +586,18 @@ export class AcpMessageHandler {
             : { type: 'text', text });
     }
 
+    private resetTextState(): void {
+        this.bufferedText = '';
+        this.textStreamId = null;
+        this.lastTextSnapshot = '';
+    }
+
     /**
      * Emits buffered thought chunks as a single reasoning message and clears
      * the buffer. ACP agents (notably OpenCode/Zen) stream thoughts at the
      * granularity of one chunk per token; raw per-token messages would make
-     * the web reducer render one row per token. We stream throttled full-text
-     * snapshots with a stable id while the buffer is open, then emit one final
-     * message with the same id at the boundary.
+     * the web reducer render one row per token. Live snapshots show the buffer
+     * while it is open; the boundary emits one settled message with their id.
      *
      * Called automatically before visible boundaries inside `handleUpdate`
      * (assistant text, tool lifecycle, plan), and externally at turn
@@ -665,7 +612,7 @@ export class AcpMessageHandler {
             return;
         }
         const text = this.bufferedReasoning.join('');
-        const id = this.reasoningSnapshotEmitted ? this.reasoningStreamId ?? undefined : undefined;
+        const id = this.reasoningStreamId;
         this.resetReasoningState();
         if (text.trim().length === 0) {
             return;
@@ -691,14 +638,12 @@ export class AcpMessageHandler {
 
     /**
      * Drop buffered speech/reasoning without emitting. Used when a post-done
-     * harness resume was suppressed as live snapshots (#2267): idle flush keeps
-     * the text in the buffer, and the next prompt()'s pre-swap drain would
-     * otherwise forward it once the silence gate reopens.
+     * harness resume was suppressed as live snapshots (#2267): the text stays
+     * in the buffer, and the next prompt()'s pre-swap drain would otherwise
+     * forward it once the silence gate reopens.
      */
     discardBuffers(): void {
-        this.bufferedText = '';
-        this.textStreamId = null;
-        this.clearTextIdleFlushTimer();
+        this.resetTextState();
         this.resetReasoningState();
     }
 
@@ -717,36 +662,35 @@ export class AcpMessageHandler {
         return true;
     }
 
-    private clearTextIdleFlushTimer(): void {
-        if (this.textIdleTimer !== null) {
-            clearTimeout(this.textIdleTimer);
-            this.textIdleTimer = null;
-        }
+    private scheduleLiveSnapshot(): void {
+        if (this.snapshotTimer) return;
+        this.snapshotTimer = setTimeout(() => {
+            this.snapshotTimer = null;
+            this.emitLiveSnapshots();
+        }, LIVE_SNAPSHOT_INTERVAL_MS);
+        this.snapshotTimer.unref?.();
     }
 
-    /**
-     * (Re)arms the idle text flush. Called on every incoming update and after
-     * each appended text chunk so the timer only fires once the stream has been
-     * silent for a full interval. A non-positive `textIdleFlushMs` disables the
-     * timer entirely.
-     */
-    private refreshTextIdleFlushTimer(): void {
-        this.clearTextIdleFlushTimer();
-        const idleFlushMs = this.options.textIdleFlushMs ?? TEXT_IDLE_FLUSH_INTERVAL_MS;
-        if (idleFlushMs <= 0 || !this.bufferedText) {
-            return;
+    private emitLiveSnapshots(): void {
+        if (this.reasoningChanged) {
+            this.reasoningChanged = false;
+            const text = this.bufferedReasoning.join('');
+            if (text.trim()) {
+                this.reasoningStreamId ??= randomUUID();
+                this.onMessage({ type: 'reasoning', text, id: this.reasoningStreamId, live: true });
+            }
         }
-        const timer = setTimeout(() => {
-            this.textIdleTimer = null;
-            this.flushText('idle');
-        }, idleFlushMs);
-        timer.unref?.();
-        this.textIdleTimer = timer;
+        const text = this.bufferedText;
+        if (text === this.lastTextSnapshot || !text.trim()) return;
+        if (mayBeUnfinishedControlEnvelope(text) || isInternalEventJson(text)) return;
+        this.lastTextSnapshot = text;
+        this.textStreamId ??= randomUUID();
+        this.onMessage({ type: 'text', text, id: this.textStreamId, streamSnapshot: true, live: true });
     }
 
     private appendTextChunk(text: string): void {
         this.appendTextChunkContent(text);
-        this.refreshTextIdleFlushTimer();
+        this.scheduleLiveSnapshot();
     }
 
     private appendTextChunkContent(text: string): void {
@@ -796,59 +740,20 @@ export class AcpMessageHandler {
             return;
         }
         this.bufferedReasoning.push(text);
-        if (!this.reasoningStreamId) {
-            this.reasoningStreamId = randomUUID();
-        }
-        this.emitReasoningSnapshotIfDue();
-    }
-
-    private emitReasoningSnapshotIfDue(): void {
-        if (!this.reasoningStreamId) {
-            return;
-        }
-
-        const now = Date.now();
-        if (this.lastReasoningSnapshotAt === null) {
-            this.lastReasoningSnapshotAt = now;
-            return;
-        }
-        if (now - this.lastReasoningSnapshotAt < REASONING_SNAPSHOT_INTERVAL_MS) {
-            return;
-        }
-
-        const text = this.bufferedReasoning.join('');
-        if (text.trim().length === 0 || text === this.lastReasoningSnapshotText) {
-            this.lastReasoningSnapshotAt = now;
-            return;
-        }
-
-        this.lastReasoningSnapshotAt = now;
-        this.lastReasoningSnapshotText = text;
-        this.reasoningSnapshotEmitted = true;
-        this.onMessage({
-            type: 'reasoning',
-            text,
-            id: this.reasoningStreamId,
-            live: true
-        });
+        this.reasoningChanged = true;
+        this.scheduleLiveSnapshot();
     }
 
     private resetReasoningState(): void {
         this.bufferedReasoning = [];
         this.reasoningStreamId = null;
-        this.lastReasoningSnapshotAt = null;
-        this.lastReasoningSnapshotText = '';
-        this.reasoningSnapshotEmitted = false;
+        this.reasoningChanged = false;
     }
 
     async handleUpdate(update: unknown): Promise<void> {
         if (!isObject(update)) return;
         const updateType = asString(update.sessionUpdate);
         if (!updateType) return;
-
-        // Any activity postpones the idle text flush so a segment is not split
-        // while the agent is still working.
-        this.refreshTextIdleFlushTimer();
 
         if (updateType === ACP_SESSION_UPDATE_TYPES.agentThoughtChunk) {
             // Thought chunks do not participate in intra-turn ordering and

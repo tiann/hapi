@@ -13,6 +13,7 @@
 "./forkBoundary": "./src/forkBoundary.ts",
         "./localTranscript": "./src/localTranscript.ts",
         "./messages": "./src/messages.ts",
+        "./liveText": "./src/liveText.ts",
         "./slashCommands": "./src/slashCommands.ts",
         "./buildInfo": "./src/buildInfo.ts",
         "./conversationHistory": "./src/conversationHistory.ts",

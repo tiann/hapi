@@ -3123,7 +3123,7 @@ describe('AcpSdkBackend OpenCode child session updates', () => {
     }
 
     function texts(messages: AgentMessage[]): string[] {
-        return messages.flatMap((m) => (m.type === 'text' ? [m.text] : []));
+        return messages.flatMap((m) => (m.type === 'text' && !m.live ? [m.text] : []));
     }
 
     function makeBackend(childSessionUpdates = true): {

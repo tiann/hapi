@@ -33,6 +33,7 @@ import { observeSessionMembership } from '@/lib/sessionListRead'
 import { queryKeys } from '@/lib/query-keys'
 import { applySessionSchedule, bufferInitialSessionSchedule, deferInitialSessionListInvalidation, type CachedSessionsResponse } from '@/lib/sessionSchedule'
 import { applyAgyCatalogAnnouncement } from '@/lib/agyCatalogAnnouncement'
+import { applyLiveText, completeLiveText, endLiveText, resetLiveText } from '@/lib/live-text-store'
 import { clearMessageWindow, getMessageWindowState, ingestIncomingMessages, markMessagesConsumed, markMessagesIndeterminate, markMessagesDispatching, markMessagesRequeued, removeOptimisticMessage, updateMessageStatus } from '@/lib/message-window-store'
 import {
     applySessionDetailPatch,
@@ -338,6 +339,10 @@ export function useSSE(options: {
     const subscriptionKey = useMemo(() => {
         return `${scope}|${subscription.all ? '1' : '0'}|${subscription.sessionId ?? ''}|${subscription.machineId ?? ''}`
     }, [scope, subscription.all, subscription.sessionId, subscription.machineId])
+    const liveSessionId = scope === 'full' ? subscription.sessionId : undefined
+    // Live text belongs to the subscription, not to the chat view: it must outlive
+    // a visit to another page of the session, and reconnects.
+    useEffect(() => liveSessionId ? () => resetLiveText(liveSessionId) : undefined, [liveSessionId])
 
     useEffect(() => {
         const pending = pendingInvalidationsRef.current
@@ -876,7 +881,19 @@ export function useSSE(options: {
                 return
             }
 
+            if (event.type === 'message-delta') {
+                if (scope === 'full') applyLiveText(event.sessionId, event)
+                return
+            }
+
+            if (event.type === 'message-delta-end') {
+                if (scope === 'full') endLiveText(event.sessionId, event.streamId)
+                return
+            }
+
             if (event.type === 'connection-changed') {
+                // The hub sends every open stream again right after this event.
+                if (scope === 'full' && subscription.sessionId) resetLiveText(subscription.sessionId)
                 const data = event.data
                 if (data && typeof data === 'object' && 'subscriptionId' in data) {
                     const nextId = (data as { subscriptionId?: unknown }).subscriptionId
@@ -976,6 +993,7 @@ export function useSSE(options: {
             }
 
             if (event.type === 'message-received') {
+                completeLiveText(event.sessionId, event.message)
                 ingestIncomingMessages(event.sessionId, [event.message])
             }
 
