@@ -292,6 +292,38 @@ struct SessionGroupsTests {
         #expect(store.unconfirmedIds(forLeaderId: "leader").isEmpty)
     }
 
+    @Test @MainActor func dissolveArchivesOnlyConfirmedSessions() async {
+        let leader = makeSession("leader", active: true)
+        let counted = makeSession("counted", active: true, groupLeaderId: "leader")
+        let late = makeSession("late", active: true, groupLeaderId: "leader")
+        let recorder = ArchiveRecorder()
+
+        let joined = await GroupDissolver.dissolve(
+            leader: leader,
+            allMembers: [counted, late],
+            confirmedIds: ["leader", "counted"],
+            store: SessionGroupDissolveStore(scope: "test", defaults: nil),
+            archiveSession: { id, leaderId in try await recorder.archive(id, groupLeaderId: leaderId) },
+            fetchSessions: { [leader, late] },
+            refreshSessions: {}
+        )
+        #expect(joined == .membersRunning(count: 1))
+        #expect(await recorder.attempted == ["counted"])
+
+        // The leader was archived when the prompt opened and was reopened since.
+        let reopened = await GroupDissolver.dissolve(
+            leader: leader,
+            allMembers: [counted],
+            confirmedIds: ["counted"],
+            store: SessionGroupDissolveStore(scope: "test", defaults: nil),
+            archiveSession: { id, leaderId in try await recorder.archive(id, groupLeaderId: leaderId) },
+            fetchSessions: { [leader] },
+            refreshSessions: {}
+        )
+        #expect(reopened == .succeeded)
+        #expect(await recorder.attempted == ["counted", "counted"])
+    }
+
     @Test @MainActor func dissolveLeavesALeaderThatMovedIntoAnotherGroup() async {
         let leader = makeSession("leader", active: true)
         let member = makeSession("member", active: true, groupLeaderId: "leader")

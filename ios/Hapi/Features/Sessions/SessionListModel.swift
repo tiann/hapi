@@ -167,8 +167,8 @@ struct SessionListSnapshot: Equatable {
 struct GroupDissolvePrompt: Identifiable, Equatable {
     let leaderId: String
     let leaderTitle: String
-    /// The members the confirmation counts; only these are archived.
-    let memberIds: Set<String>
+    /// The sessions the confirmation counts; only these are archived.
+    let sessionIds: Set<String>
     let count: Int
     let impact: GroupDissolveImpact
     let description: String
@@ -1147,7 +1147,7 @@ final class SessionListModel {
         return GroupDissolvePrompt(
             leaderId: leaderId,
             leaderTitle: title,
-            memberIds: Set(targets.members.map(\.id)),
+            sessionIds: Set(targets.live.map(\.id)),
             count: targets.live.count,
             impact: impact,
             description: description
@@ -1162,9 +1162,6 @@ final class SessionListModel {
         else { return }
         let allMembers = self.allMembers(ofLeader: leaderId)
         guard !allMembers.isEmpty else { return }
-        // A session that joined while the prompt was open is not archived; the
-        // dissolver finds it running and leaves the leader alone.
-        let confirmedMembers = allMembers.filter { prompt.memberIds.contains($0.id) }
 
         dissolvingLeaderIds.insert(leaderId)
         let dissolveStore = self.dissolveStore
@@ -1174,7 +1171,10 @@ final class SessionListModel {
             defer { self.dissolvingLeaderIds.remove(leaderId) }
             let outcome = await GroupDissolver.dissolve(
                 leader: leader,
-                allMembers: confirmedMembers,
+                allMembers: allMembers,
+                // A session that joined while the prompt was open is not archived;
+                // the dissolver finds it running and leaves the leader alone.
+                confirmedIds: prompt.sessionIds,
                 store: dissolveStore,
                 archiveSession: ops.archiveSession,
                 fetchSessions: ops.fetchSessions,

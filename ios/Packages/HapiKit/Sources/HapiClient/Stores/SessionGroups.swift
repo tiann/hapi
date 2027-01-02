@@ -230,10 +230,15 @@ public enum SessionGroups {
     public static func dissolveTargets(
         leader: SessionSummary,
         allMembers: [SessionSummary],
-        unconfirmed: Set<String>
+        unconfirmed: Set<String>,
+        confirmedIds: Set<String>? = nil
     ) -> (members: [SessionSummary], includeLeader: Bool, live: [SessionSummary]) {
-        let members = allMembers.filter { $0.isArchivable || unconfirmed.contains($0.id) }
-        let includeLeader = leader.isArchivable || unconfirmed.contains(leader.id)
+        func isTarget(_ session: SessionSummary) -> Bool {
+            (session.isArchivable || unconfirmed.contains(session.id))
+                && confirmedIds?.contains(session.id) != false
+        }
+        let members = allMembers.filter(isTarget)
+        let includeLeader = isTarget(leader)
         let live = includeLeader ? members + [leader] : members
         return (members, includeLeader, live)
     }
@@ -394,6 +399,7 @@ public enum GroupDissolver {
     public static func dissolve(
         leader: SessionSummary,
         allMembers: [SessionSummary],
+        confirmedIds: Set<String>? = nil,
         store: SessionGroupDissolveStore,
         archiveSession: @escaping @Sendable (_ id: String, _ groupLeaderId: String?) async throws -> Void,
         fetchSessions: @escaping @Sendable () async throws -> [SessionSummary],
@@ -404,7 +410,8 @@ public enum GroupDissolver {
         let targets = SessionGroups.dissolveTargets(
             leader: leader,
             allMembers: allMembers,
-            unconfirmed: unconfirmed
+            unconfirmed: unconfirmed,
+            confirmedIds: confirmedIds
         )
         guard !targets.live.isEmpty else {
             return .nothingToDissolve

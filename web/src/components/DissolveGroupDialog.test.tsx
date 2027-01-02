@@ -55,13 +55,13 @@ function renderDialog(options: {
     } as unknown as ApiClient
     const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } })
     const onClose = vi.fn()
-    render(
+    const dialog = (members: SessionSummary[]) => (
         <QueryClientProvider client={client}>
             <ToastProvider>
                 <I18nProvider>
                     <DissolveGroupDialog
                         leader={leader}
-                        members={options.members ?? [memberA, memberB]}
+                        members={members}
                         leaderTitle="Release leader"
                         api={api}
                         onClose={onClose}
@@ -71,7 +71,8 @@ function renderDialog(options: {
             </ToastProvider>
         </QueryClientProvider>
     )
-    return { archiveSession, getSessions, onClose }
+    const { rerender } = render(dialog(options.members ?? [memberA, memberB]))
+    return { archiveSession, getSessions, onClose, setMembers: (members: SessionSummary[]) => rerender(dialog(members)) }
 }
 
 beforeEach(() => {
@@ -145,6 +146,25 @@ describe('DissolveGroupDialog', () => {
         expect(archiveSession).toHaveBeenLastCalledWith('leader', null)
         expect(screen.queryByRole('alert')).not.toBeInTheDocument()
         expect(localStorage.getItem('hapi.dissolve-unconfirmed.v1:test')).toBe('{}')
+    })
+
+    it('archives only the sessions it counted when it opened', async () => {
+        const late = makeSession('late', { metadata: { path: '/repo', name: 'Late', flavor: 'claude', groupLeaderId: 'leader' } })
+        const { archiveSession, onClose, setMembers } = renderDialog({
+            archiveSession: async () => {},
+            getSessions: async () => ({ sessions: [leader, late] }),
+        })
+        const before = screen.getByRole('dialog').textContent
+        expect(before).toContain('3')
+
+        // Another browser moves a running session into the group.
+        setMembers([memberA, memberB, late])
+        expect(screen.getByRole('dialog').textContent).toBe(before)
+        fireEvent.click(screen.getByRole('button', { name: 'Archive' }))
+        await waitFor(() => expect(onClose).toHaveBeenCalledOnce())
+
+        // The leader keeps running for the member it still has.
+        expect(archiveSession.mock.calls).toEqual([['member-a', 'leader'], ['member-b', 'leader']])
     })
 
     it('keeps the leader running on any other member error', async () => {

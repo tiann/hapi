@@ -1,4 +1,6 @@
+import { useState } from 'react'
 import { MutationObserver, useMutation, useQueryClient } from '@tanstack/react-query'
+import { isStartingSession } from '@hapi/protocol'
 import { ApiError, type ApiClient } from '@/api/client'
 import type { SessionSummary } from '@/types/api'
 import { useTranslation } from '@/lib/use-translation'
@@ -61,14 +63,6 @@ function updateUnconfirmed(scope: string | null, leaderId: string, change: (ids:
     unsavedUnconfirmed.set(scope ?? '', all)
 }
 
-/** A spawned session the hub has created whose agent has not connected yet. */
-const STARTING_MEMBER_WINDOW_MS = 2 * 60_000
-function isStarting(session: SessionSummary, now: number): boolean {
-    return !session.active
-        && !session.metadata?.lifecycleState
-        && now - (session.createdAt ?? 0) < STARTING_MEMBER_WINDOW_MS
-}
-
 /**
  * Sessions dissolving the group led by `leader` would archive: every running
  * (or unconfirmed) member, then the leader if it is running or unconfirmed.
@@ -98,7 +92,7 @@ export function canDissolveGroup(
 ): boolean {
     if (getGroupDissolveTargets(leader, members, scope).members.length > 0) return true
     if (readUnconfirmed(scope, leader.id).has(leader.id)) return true
-    return isArchivable(leader) && members.some(member => isStarting(member, now))
+    return isArchivable(leader) && members.some(member => isStartingSession(member, now))
 }
 
 /**
@@ -121,7 +115,14 @@ export function DissolveGroupDialog(props: {
     const addToast = useAddToast()
     const queryClient = useQueryClient()
     const scope = api?.getReadStateScope?.() ?? null
-    const { members: targetMembers, leader: liveLeader, live } = getGroupDissolveTargets(leader, props.members, scope)
+    const targets = getGroupDissolveTargets(leader, props.members, scope)
+    // Only the sessions counted when the dialog opened. One that joins later is
+    // not archived; the check before the leader's archive finds it running.
+    const [openedWith] = useState(() => new Set(targets.live.map(session => session.id)))
+    const counted = (session: SessionSummary) => openedWith.has(session.id)
+    const targetMembers = targets.members.filter(counted)
+    const liveLeader = targets.leader.filter(counted)
+    const live = [...targetMembers, ...liveLeader]
 
     const dissolve = useMutation({
         mutationFn: async () => {
@@ -169,7 +170,7 @@ export function DissolveGroupDialog(props: {
                 const now = api.hubClock?.now() ?? Date.now()
                 running = sessions.filter(session => session.id !== leader.id
                     && session.metadata?.groupLeaderId === leader.id
-                    && (isArchivable(session) || isStarting(session, now))).length
+                    && (isArchivable(session) || isStartingSession(session, now))).length
             } catch {
                 report(t('dialog.dissolveGroup.uncheckedMembers'))
                 return
