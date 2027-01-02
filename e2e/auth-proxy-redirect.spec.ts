@@ -188,6 +188,24 @@ for (const scenario of ['with the stream open', 'with the stream lost', 'while t
     })
 }
 
+test('a chat notices it when the provider does not answer', async ({ page }) => {
+    await openChat(page)
+    providerStalls = true
+    signedIn = false
+    await advance(page, 60)
+    await expect(banner(page)).toBeVisible()
+
+    redirects = []
+    for (let passed = 0; passed < 300; passed += 10) {
+        await advance(page, 10)
+        await page.evaluate(() => {
+            document.dispatchEvent(new Event('visibilitychange'))
+            window.dispatchEvent(new Event('focus'))
+        })
+    }
+    expect(redirects.length).toBeLessThanOrEqual(12)
+})
+
 test('a chat opened while requests are redirected opens no stream and loads afterwards', async ({ page }) => {
     await openChat(page)
     signedIn = false

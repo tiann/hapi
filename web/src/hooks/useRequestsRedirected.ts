@@ -50,9 +50,8 @@ export function useRequestsRedirected(api: ApiClient | null): boolean {
         const timer = setInterval(async () => {
             if (document.visibilityState === 'hidden' || isRecent(lastAttemptAt) || !await claimProbe(key)) return
             lastAttemptAt = Date.now()
-            await gate.probe()
-            // Lets the other windows follow at once.
-            if (!gate.isRedirected()) setLastProbeAt(key, 0)
+            // Lets the other windows follow at once, even if this one still cannot renew its token.
+            await gate.probe(() => setLastProbeAt(key, 0))
         }, 1_000)
         return () => {
             clearInterval(timer)

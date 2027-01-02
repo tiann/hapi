@@ -88,6 +88,22 @@ it('shares the interval with other windows of the same hub and resumes in all of
     for (const { unmount } of windows) unmount()
 })
 
+it('resumes in another window although the one that probes cannot renew its token', async () => {
+    vi.stubGlobal('fetch', vi.fn(redirected))
+    const probeUrl = 'https://hub.example/api/features'
+    const gates = [new AuthProxyGate({ probeUrl, beforeResume: () => new Promise(() => {}) }), new AuthProxyGate({ probeUrl })]
+    const probes = gates.map(gate => vi.spyOn(gate, 'probe'))
+    const windows = gates.map(redirectGate => render(() => useRequestsRedirected({ redirectGate } as unknown as ApiClient)))
+    await act(async () => { await Promise.all(gates.map(gate => gate.fetch('/api/a').catch(() => {}))) })
+
+    vi.stubGlobal('fetch', vi.fn(async () => Response.json({ error: 'Missing authorization token' }, { status: 401 })))
+    await act(async () => { await vi.advanceTimersByTimeAsync(33_000) })
+    expect(probes[0]).toHaveBeenCalledTimes(1)
+    expect(windows.map(({ result }) => result.current)).toEqual([true, false])
+
+    for (const { unmount } of windows) unmount()
+})
+
 it('claims a probe under a lock, so that windows cannot probe at the same time', async () => {
     const waiting: Array<() => void> = []
     const request = vi.fn((_key: string, claim: () => boolean) => new Promise<boolean>(resolve => {

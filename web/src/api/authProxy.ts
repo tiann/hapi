@@ -19,7 +19,8 @@ export function isCleartextOrigin(url: URL): boolean {
     return url.protocol !== 'https:' && !isLoopback
 }
 
-const probeInit = (): RequestInit => ({ cache: 'no-store', signal: AbortSignal.timeout(15_000) })
+const TIMEOUT_MS = 15_000
+const probeInit = (): RequestInit => ({ cache: 'no-store', signal: AbortSignal.timeout(TIMEOUT_MS) })
 
 /** Message of AuthProxyRedirectError; the login screen keys its redirect notice on it. */
 export const AUTH_PROXY_REDIRECT_MESSAGE = 'Request was redirected'
@@ -50,19 +51,26 @@ export async function fetchThroughAuthProxy(input: string, init?: RequestInit): 
     // redirects before forwarding has not passed the request on, so one retry with the caller's
     // init is safe and lets ordinary redirects (http -> https) succeed. Only a failing retry
     // means the browser could not follow the redirect (e.g. cross-origin without CORS).
+    // The page behind the redirect may also just not answer, hence the limit until the headers arrive.
+    const controller = new AbortController()
+    const cancel = () => controller.abort(init?.signal?.reason)
+    if (init?.signal?.aborted) cancel()
+    init?.signal?.addEventListener('abort', cancel, { once: true })
+    const deadline = setTimeout(() => controller.abort(new DOMException('Redirect timed out', 'TimeoutError')), TIMEOUT_MS)
     try {
-        const response = await fetch(input, init)
+        const response = await fetch(input, { ...init, signal: controller.signal })
         // It could follow one to a sign-in page. The API itself never answers with HTML.
         if (response.redirected && /html/i.test(response.headers.get('content-type') ?? '')) {
             throw new AuthProxyRedirectError(new URL(input, window.location.href).origin)
         }
         return response
     } catch (e) {
-        // The page behind the redirect may also just not answer.
         if (e instanceof TypeError || (e instanceof DOMException && e.name === 'TimeoutError')) {
             throw new AuthProxyRedirectError(new URL(input, window.location.href).origin)
         }
         throw e
+    } finally {
+        clearTimeout(deadline)
     }
 }
 
@@ -114,13 +122,13 @@ export class AuthProxyGate {
         return this.checking
     }
 
-    /** Checks whether requests still are redirected, and resumes them if not. */
-    probe(): Promise<void> {
-        this.probing ??= this.runProbe().finally(() => { this.probing = null })
+    /** Checks whether requests still are redirected, and resumes them if not. `onForwarded` runs before the work that precedes resuming. */
+    probe(onForwarded?: () => void): Promise<void> {
+        this.probing ??= this.runProbe(onForwarded).finally(() => { this.probing = null })
         return this.probing
     }
 
-    private async runProbe(): Promise<void> {
+    private async runProbe(onForwarded?: () => void): Promise<void> {
         if (!this.held) return
         try {
             // Not through fetchThroughAuthProxy: its retry would start a second login.
@@ -131,6 +139,7 @@ export class AuthProxyGate {
         } catch {
             return
         }
+        onForwarded?.()
         if (this.options.beforeResume && !await this.options.beforeResume()) return
         this.resumes += 1
         this.setHeld(null)

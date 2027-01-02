@@ -102,6 +102,37 @@ describe('fetchThroughAuthProxy', () => {
         await expect(fetchThroughAuthProxy('/api/sessions')).rejects.toMatchObject({ name: 'TimeoutError' })
     })
 
+    it('limits the wait for the page behind the redirect, but not for its body, and lets the caller cancel both', async () => {
+        vi.useFakeTimers()
+        try {
+            const pending = (_input: unknown, init?: RequestInit) => new Promise<Response>((_resolve, reject) => {
+                init?.signal?.addEventListener('abort', () => reject(init.signal!.reason))
+            })
+            fetchMock.mockResolvedValueOnce(opaqueRedirect()).mockImplementationOnce(pending)
+            const stalled = expect(fetchThroughAuthProxy('/api/features')).rejects.toBeInstanceOf(AuthProxyRedirectError)
+            await vi.advanceTimersByTimeAsync(15_000)
+            await stalled
+
+            const caller = new AbortController()
+            fetchMock.mockResolvedValueOnce(opaqueRedirect()).mockImplementationOnce(pending)
+            const cancelled = expect(fetchThroughAuthProxy('/api/features', { signal: caller.signal })).rejects.toMatchObject({ name: 'AbortError' })
+            await vi.advanceTimersByTimeAsync(1_000)
+            caller.abort()
+            await cancelled
+
+            const reader = new AbortController()
+            fetchMock.mockResolvedValueOnce(opaqueRedirect()).mockResolvedValueOnce(Response.json({}))
+            await fetchThroughAuthProxy('/api/features', { signal: reader.signal })
+            const { signal } = fetchMock.mock.lastCall![1]
+            await vi.advanceTimersByTimeAsync(60_000)
+            expect(signal.aborted).toBe(false)
+            reader.abort()
+            expect(signal.aborted).toBe(true)
+        } finally {
+            vi.useRealTimers()
+        }
+    })
+
     it('retries an opaqueredirect with the caller init and returns the retry response', async () => {
         const retry = { type: 'basic', status: 200, ok: true } as Response
         fetchMock.mockResolvedValueOnce(opaqueRedirect()).mockResolvedValueOnce(retry)
@@ -109,7 +140,7 @@ describe('fetchThroughAuthProxy', () => {
         const init: RequestInit = { method: 'POST', headers: { 'content-type': 'application/json' } }
         await expect(fetchThroughAuthProxy('https://h.example/api/auth', init)).resolves.toBe(retry)
         expect(fetchMock).toHaveBeenCalledTimes(2)
-        expect(fetchMock.mock.calls[1][1]).toBe(init)
+        expect(fetchMock.mock.calls[1][1]).toMatchObject(init)
         expect(fetchMock.mock.calls[1][1]).not.toHaveProperty('redirect')
     })
 
