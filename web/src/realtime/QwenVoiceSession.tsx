@@ -67,6 +67,8 @@ interface QwenState {
     micMuted: boolean
     /** Bumped by cleanup(), so a start that was stopped while awaiting knows to give up. */
     attempt: number
+    /** Rejects the startSession() call in progress; harmless once it has settled. */
+    cancelStart: (() => void) | null
     turn: TurnState
 }
 
@@ -74,21 +76,24 @@ interface QwenState {
 interface TurnState {
     /** response.create sent, response.created not seen yet. */
     requested: boolean
+    /** event_id of the last response.create, which the provider's refusal quotes. */
+    requestId: string | null
     /** Between response.created and response.done. */
     active: boolean
     /** The response is over, but its tools are still running. */
     awaitingTools: boolean
-    /** Every tool output is sent; the model still has to be asked to go on. */
-    continueAfterTools: boolean
+    /** The model has its input (tool outputs, or messages) but still has to be asked to respond. */
+    responseDue: boolean
     toolCalls: Promise<void>[]
     queuedMessages: string[]
 }
 
 const newTurn = (): TurnState => ({
     requested: false,
+    requestId: null,
     active: false,
     awaitingTools: false,
-    continueAfterTools: false,
+    responseDue: false,
     toolCalls: [],
     queuedMessages: []
 })
@@ -103,6 +108,7 @@ const state: QwenState = {
     wsBaseUrl: null,
     micMuted: false,
     attempt: 0,
+    cancelStart: null,
     turn: newTurn()
 }
 
@@ -134,13 +140,22 @@ function cleanup() {
     }
 }
 
-function sendEvent(type: string, payload?: Record<string, unknown>): void {
-    if (!state.ws || state.ws.readyState !== WebSocket.OPEN) return
+/** Stop on purpose: also settles a start that is still in progress. */
+function teardown(): void {
+    state.cancelStart?.()
+    state.cancelStart = null
+    cleanup()
+}
+
+function sendEvent(type: string, payload?: Record<string, unknown>): string | null {
+    if (!state.ws || state.ws.readyState !== WebSocket.OPEN) return null
+    const eventId = nextEventId()
     state.ws.send(JSON.stringify({
-        event_id: nextEventId(),
+        event_id: eventId,
         type,
         ...payload
     }))
+    return eventId
 }
 
 function sendUserMessage(text: string): void {
@@ -157,15 +172,25 @@ function sendUserMessage(text: string): void {
 function requestNextResponse(): void {
     const { turn } = state
     if (turn.requested || turn.active || turn.awaitingTools) return
-    if (turn.continueAfterTools) {
-        turn.continueAfterTools = false
-    } else if (turn.queuedMessages.length > 0) {
+    if (!turn.responseDue) {
+        if (turn.queuedMessages.length === 0) return
         turn.queuedMessages.splice(0).forEach(sendUserMessage)
-    } else {
-        return
     }
+    turn.responseDue = false
     turn.requested = true
-    sendEvent('response.create')
+    turn.requestId = sendEvent('response.create')
+}
+
+/**
+ * A refused response.create, e.g. because the user's speech started a response first, stays due.
+ * It is retried after the next response or message, not at once, so a refusal cannot loop.
+ */
+function handleRecoverableError(eventId: string | undefined): void {
+    const { turn } = state
+    if (eventId ? eventId !== turn.requestId : !turn.requested) return
+    turn.requested = false
+    turn.requestId = null
+    turn.responseDue = true
 }
 
 class RealtimeProxyVoiceSession implements VoiceSession {
@@ -190,7 +215,7 @@ class RealtimeProxyVoiceSession implements VoiceSession {
             language: config.language,
             backend: provider.backend
         })
-        cleanup()
+        teardown()
         const attempt = state.attempt
         const assertCurrent = () => {
             if (attempt !== state.attempt) throw new Error('Voice session start was cancelled')
@@ -253,6 +278,7 @@ class RealtimeProxyVoiceSession implements VoiceSession {
 
         return new Promise<void>((resolve, reject) => {
             let sessionReady = false
+            state.cancelStart = () => reject(new Error('Voice session start was cancelled'))
 
             ws.onopen = () => {
                 if (DEBUG) console.log(`[${label}] WebSocket connected`)
@@ -350,7 +376,10 @@ class RealtimeProxyVoiceSession implements VoiceSession {
                     if (DEBUG) console.log(`[${label}] Tool call:`, fnName, argsStr)
 
                     let args: Record<string, unknown> = {}
-                    try { args = JSON.parse(argsStr) } catch { /* empty */ }
+                    try {
+                        const parsed: unknown = JSON.parse(argsStr)
+                        if (parsed && typeof parsed === 'object') args = parsed as Record<string, unknown>
+                    } catch { /* empty */ }
 
                     const handler = fnName === 'messageCodingAgent'
                         ? realtimeClientTools.messageCodingAgent
@@ -360,16 +389,20 @@ class RealtimeProxyVoiceSession implements VoiceSession {
 
                     // Execute the tool and send its result back
                     const runTool = async () => {
-                        const result = handler
-                            ? await handler(args)
-                            : `error (unknown tool: ${fnName})`
+                        let result: string
+                        try {
+                            result = handler ? await handler(args) : `error (unknown tool: ${fnName})`
+                        } catch (error) {
+                            console.error(`[${label}] Tool failed:`, fnName, error)
+                            result = `error (tool failed: ${fnName})`
+                        }
                         // The user may have stopped or restarted voice while the tool ran.
                         if (state.ws !== ws) return
                         sendEvent('conversation.item.create', {
                             item: {
                                 type: 'function_call_output',
                                 call_id: callId,
-                                output: typeof result === 'string' ? result : JSON.stringify(result)
+                                output: result
                             }
                         })
                     }
@@ -402,7 +435,7 @@ class RealtimeProxyVoiceSession implements VoiceSession {
                         while (turn.toolCalls.length > 0) await Promise.all(turn.toolCalls.splice(0))
                         if (state.ws !== ws) return
                         turn.awaitingTools = false
-                        turn.continueAfterTools = true
+                        turn.responseDue = true
                     }
                     requestNextResponse()
                     return
@@ -421,9 +454,7 @@ class RealtimeProxyVoiceSession implements VoiceSession {
                     const message = err?.message || 'Realtime session setup failed'
                     console.error(`[${label}] Server error:`, message)
                     if (sessionReady && provider.errorsAreRecoverable) {
-                        // A refused response.create never gets a response.done.
-                        state.turn.requested = false
-                        requestNextResponse()
+                        handleRecoverableError((data.error as { event_id?: string } | undefined)?.event_id)
                         return
                     }
                     state.statusCallback?.('error', message)
@@ -464,7 +495,7 @@ class RealtimeProxyVoiceSession implements VoiceSession {
 
     async endSession(): Promise<void> {
         this.currentInstructions = null
-        cleanup()
+        teardown()
         resetRealtimeSessionState()
         state.statusCallback?.('disconnected')
     }
@@ -584,7 +615,7 @@ function RealtimeProxySession({
     }, [micMuted])
 
     useEffect(() => {
-        return () => { cleanup() }
+        return () => { teardown() }
     }, [])
 
     return null

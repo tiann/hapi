@@ -17,7 +17,7 @@ class FakeSocket {
     static CONNECTING = 0
     static all: FakeSocket[] = []
     readyState = 1
-    sent: Array<{ type: string; item?: { call_id?: string } }> = []
+    sent: Array<{ type: string; event_id: string; item?: { call_id?: string } }> = []
     onmessage: ((event: { data: string }) => void) | null = null
     constructor(public url: string) { FakeSocket.all.push(this) }
     send(data: string) { this.sent.push(JSON.parse(data)) }
@@ -89,6 +89,22 @@ it('asks Grok to continue once, after every tool call of the turn has an output'
     expect(socket.sent.map((e) => e.type)).toEqual(['conversation.item.create', 'response.create'])
 })
 
+it('answers a failed tool, and asks again when Grok refuses to continue because the user spoke', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    vi.spyOn(realtimeClientTools, 'messageCodingAgent').mockRejectedValueOnce(new Error('boom'))
+    const socket = await connect()
+    callTool(socket, 'broken')
+    socket.deliver({ type: 'response.done' })
+    await waitFor(() => expect(socket.sent).toHaveLength(2))
+    expect(socket.sent[0]!.item?.call_id).toBe('broken')
+
+    socket.deliver({ type: 'response.created' })
+    socket.deliver({ type: 'error', error: { event_id: socket.sent[1]!.event_id } })
+    expect(socket.sent).toHaveLength(2)
+    socket.deliver({ type: 'response.done' })
+    expect(socket.sent.slice(2).map((e) => e.type)).toEqual(['response.create'])
+})
+
 it('drops a tool result whose voice session was stopped and restarted', async () => {
     let finishTool = (_result: ToolResult) => {}
     vi.spyOn(realtimeClientTools, 'messageCodingAgent')
@@ -106,13 +122,14 @@ it('drops a tool result whose voice session was stopped and restarted', async ()
 })
 
 it('keeps old history out of a voice session that was restarted', async () => {
-    void startRealtimeSession('session-1', { bootstrap: '', streamChunks: Array(50).fill('old') })
+    const started = startRealtimeSession('session-1', { bootstrap: '', streamChunks: Array(50).fill('old') })
     await waitFor(() => expect(FakeSocket.all).toHaveLength(1))
     const first = FakeSocket.all[0]!
     first.deliver({ type: 'session.updated' })
     await waitFor(() => expect(first.sent.length).toBeGreaterThan(0))
 
     await stopRealtimeSession()
+    await started
     const second = await connect()
     await new Promise((resolve) => setTimeout(resolve, 150))
 
