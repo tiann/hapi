@@ -225,12 +225,12 @@ export function VoiceSoundsControls(props: {
     t: Translate
     voiceBackend?: VoiceBackendKind | null
 }) {
-    const { prefs, setElevenLabs, setGeminiAffectiveDialog } = useVoicePersonality()
+    const { prefs, setElevenLabs } = useVoicePersonality()
     const [tuningOpen, setTuningOpen] = useState(false)
 
     const backend = props.voiceBackend ?? 'elevenlabs'
     const showElevenLabsSliders = backend === 'elevenlabs'
-    const showGeminiOptions = backend === 'gemini-live'
+    const showGeminiNote = backend === 'gemini-live'
     const showQwenNote = backend === 'qwen-realtime'
     const showBackendHint = props.voiceBackend == null
 
@@ -250,6 +250,9 @@ export function VoiceSoundsControls(props: {
                     )}
                     {showQwenNote && (
                         <p className="px-3 py-3 text-xs text-[var(--app-hint)]">{props.t('settings.voice.tuning.qwenHint')}</p>
+                    )}
+                    {showGeminiNote && (
+                        <p className="px-3 py-3 text-xs text-[var(--app-hint)]">{props.t('settings.voice.tuning.geminiHint')}</p>
                     )}
                     {showElevenLabsSliders && (
                         <div>
@@ -275,20 +278,6 @@ export function VoiceSoundsControls(props: {
                                     onChange={(e) => setElevenLabs({ use_speaker_boost: e.target.checked })}
                                     className="h-4 w-4 accent-[var(--app-link)]" />
                             </label>
-                        </div>
-                    )}
-                    {showGeminiOptions && (
-                        <div>
-                            <p className="px-3 pt-2 text-xs font-medium uppercase tracking-wide text-[var(--app-hint)]">
-                                {props.t('settings.voice.tuning.gemini')}
-                            </p>
-                            <label className="flex items-center justify-between px-3 py-2">
-                                <span className="text-sm text-[var(--app-fg)]">{props.t('settings.voice.tuning.affectiveDialog')}</span>
-                                <input type="checkbox" checked={prefs.gemini.affective_dialog}
-                                    onChange={(e) => setGeminiAffectiveDialog(e.target.checked)}
-                                    className="h-4 w-4 accent-[var(--app-link)]" />
-                            </label>
-                            <p className="px-3 pb-2 text-xs text-[var(--app-hint)]">{props.t('settings.voice.tuning.affectiveDialogHint')}</p>
                         </div>
                     )}
                 </div>

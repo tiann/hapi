@@ -29,7 +29,7 @@ export VOICE_BACKEND="elevenlabs"     # elevenlabs | gemini-live | qwen-realtime
 
 # Dictation transcription providers (pick any you use)
 export OPENAI_API_KEY="..."           # gpt-transcribe / gpt-live-transcribe
-export ELEVENLABS_API_KEY="..."       # scribe_v2 / scribe_v2_realtime
+export ELEVENLABS_API_KEY="..."       # scribe_v3 / scribe_v3_live
 export DEEPGRAM_API_KEY="..."         # nova-3 standard / realtime
 export GROQ_API_KEY="..."             # whisper-large-v3
 
@@ -109,6 +109,8 @@ hapi hub --relay
 
 ```bash
 export DASHSCOPE_API_KEY="your-api-key"   # or QWEN_API_KEY
+# Optional: your Model Studio workspace endpoint. Needed for Qwen 3.8; without it HAPI uses Qwen 3.5.
+export QWEN_REALTIME_WS_URL="wss://<workspace-id>.ap-southeast-1.maas.aliyuncs.com/api-ws/v1/realtime"
 hapi hub --relay
 ```
 
@@ -149,7 +151,7 @@ Everything user-facing lives under **Settings → Voice**:
 **Settings → Voice → Advanced** additionally offers:
 
 - **Persona & instructions** - Rename/rebrand the assistant and shape its character and speaking style (preset or custom text)
-- **How it sounds** - ElevenLabs tuning sliders (stability, style, speed, similarity boost, speaker boost) and Gemini's affective dialog option
+- **How it sounds** - ElevenLabs tuning sliders (stability, style, speed, similarity boost, speaker boost). Speed has no effect on Eleven v4, the current default for agents HAPI creates
 - **Voice diagnostics** - Check the composed system prompt size against per-backend wire limits, see truncation warnings and the last voice session's context notice, and preview the read-only platform rules
 
 ## How It Works

@@ -452,6 +452,11 @@ describe('POST /api/voice/token', () => {
                     agents: [{ agent_id: existingAgentId, name: existingAgentName }]
                 }), { status: 200 })
             }
+            if (url.endsWith(`/convai/agents/${existingAgentId}`) && init?.method === 'GET') {
+                return new Response(JSON.stringify({
+                    conversation_config: { tts: { model_id: 'eleven_flash_v2' } }
+                }), { status: 200 })
+            }
             if (
                 url.includes(`/convai/agents/${existingAgentId}`)
                 && init?.method === 'PATCH'
@@ -480,6 +485,7 @@ describe('POST /api/voice/token', () => {
 
         expect(patchCalls.length).toBeGreaterThanOrEqual(1)
         const patchedBody = patchCalls[0]?.body as {
+            conversation_config?: { tts?: unknown }
             platform_settings?: {
                 overrides?: {
                     conversation_config_override?: {
@@ -503,6 +509,7 @@ describe('POST /api/voice/token', () => {
         expect(overrides?.tts?.similarity_boost).toBe(true)
         expect(overrides?.tts?.style).toBe(true)
         expect(overrides?.tts?.speed).toBe(true)
+        expect(patchedBody.conversation_config?.tts).toEqual({ model_id: 'eleven_v4_turbo' })
 
         // Second call within the same process must NOT re-issue the PATCH.
         const before = patchCalls.length

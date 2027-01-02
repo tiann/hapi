@@ -100,13 +100,6 @@ export function useVoicePersonality() {
         }))
     }, [])
 
-    const setGeminiAffectiveDialog = useCallback((affective_dialog: boolean) => {
-        setPrefs((prev) => ({
-            ...prev,
-            gemini: { ...prev.gemini, affective_dialog }
-        }))
-    }, [])
-
     const setResponseLength = useCallback((responseLength: ResponseLengthOption) => {
         setPrefs((prev) => ({ ...prev, responseLength }))
     }, [])
@@ -121,7 +114,6 @@ export function useVoicePersonality() {
         resetVoicePersonalityLayers,
         appendPresetDeliveryToCharacter,
         setElevenLabs,
-        setGeminiAffectiveDialog,
         setResponseLength
     }
 }

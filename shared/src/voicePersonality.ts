@@ -28,10 +28,6 @@ export interface ElevenLabsVoiceSettings {
     use_speaker_boost: boolean
 }
 
-export interface GeminiVoiceOptions {
-    affective_dialog: boolean
-}
-
 export type ResponseLengthOption = 'brief' | 'balanced' | 'detailed'
 
 export const RESPONSE_LENGTH_OPTIONS: readonly ResponseLengthOption[] = ['brief', 'balanced', 'detailed']
@@ -62,7 +58,6 @@ export interface VoicePersonalityPreferences {
     /** How long responses should be. 'balanced' is the default (no extra instruction). */
     responseLength: ResponseLengthOption
     elevenLabs: ElevenLabsVoiceSettings
-    gemini: GeminiVoiceOptions
 }
 
 export const VOICE_IDENTITY_MAX_LENGTH = 8_000
@@ -118,10 +113,6 @@ export const DEFAULT_ELEVENLABS_VOICE_SETTINGS: ElevenLabsVoiceSettings = {
     use_speaker_boost: false
 }
 
-export const DEFAULT_GEMINI_VOICE_OPTIONS: GeminiVoiceOptions = {
-    affective_dialog: true
-}
-
 export const DEFAULT_VOICE_PERSONALITY: VoicePersonalityPreferences = {
     preset: 'balanced',
     identity: '',
@@ -129,8 +120,7 @@ export const DEFAULT_VOICE_PERSONALITY: VoicePersonalityPreferences = {
     systemPrompt: '',
     customPrompt: '',
     responseLength: 'balanced',
-    elevenLabs: { ...DEFAULT_ELEVENLABS_VOICE_SETTINGS },
-    gemini: { ...DEFAULT_GEMINI_VOICE_OPTIONS }
+    elevenLabs: { ...DEFAULT_ELEVENLABS_VOICE_SETTINGS }
 }
 
 export function voicePromptLayersFromPrefs(prefs: VoicePersonalityPreferences): VoicePromptLayerInput {
@@ -327,11 +317,6 @@ export function parseVoicePersonalityPreferences(raw: unknown): VoicePersonality
         ? (elRaw as Record<string, unknown>)
         : {}
 
-    const geminiRaw = record.gemini
-    const gemini = geminiRaw && typeof geminiRaw === 'object'
-        ? (geminiRaw as Record<string, unknown>)
-        : {}
-
     let identity = typeof record.identity === 'string' ? record.identity : ''
     let character = typeof record.character === 'string' ? record.character : ''
     let systemPrompt = typeof record.systemPrompt === 'string' ? record.systemPrompt : ''
@@ -370,9 +355,6 @@ export function parseVoicePersonalityPreferences(raw: unknown): VoicePersonality
             style: clamp01(Number(el.style ?? DEFAULT_ELEVENLABS_VOICE_SETTINGS.style)),
             speed: clampSpeed(Number(el.speed ?? DEFAULT_ELEVENLABS_VOICE_SETTINGS.speed)),
             use_speaker_boost: Boolean(el.use_speaker_boost ?? el.useSpeakerBoost ?? DEFAULT_ELEVENLABS_VOICE_SETTINGS.use_speaker_boost)
-        },
-        gemini: {
-            affective_dialog: gemini.affective_dialog !== false && gemini.affectiveDialog !== false
         }
     }
 }
@@ -407,7 +389,6 @@ export type VoiceControlLeverId =
     | 'stability'
     | 'similarity_boost'
     | 'speaker_boost'
-    | 'affective_dialog'
 
 export interface VoiceControlLever {
     id: VoiceControlLeverId
@@ -424,8 +405,7 @@ export const VOICE_CONTROL_LEVERS: readonly VoiceControlLever[] = [
     { id: 'expressiveness', backends: ['elevenlabs', 'gemini-live', 'qwen-realtime'] },
     { id: 'stability', backends: ['elevenlabs'] },
     { id: 'similarity_boost', backends: ['elevenlabs'] },
-    { id: 'speaker_boost', backends: ['elevenlabs'] },
-    { id: 'affective_dialog', backends: ['gemini-live'] }
+    { id: 'speaker_boost', backends: ['elevenlabs'] }
 ]
 
 export function leverAppliesToBackend(lever: VoiceControlLever, backend: VoiceBackendKind): boolean {

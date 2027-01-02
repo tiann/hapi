@@ -272,6 +272,17 @@ interface ElevenLabsAgent {
     name: string
 }
 
+/** True when a hub-created agent still has the English-only TTS model HAPI used to set. */
+async function usesRetiredTtsModel(apiKey: string, agentId: string): Promise<boolean> {
+    const response = await fetch(`${ELEVENLABS_API_BASE}/convai/agents/${encodeURIComponent(agentId)}`, {
+        method: 'GET',
+        headers: { 'xi-api-key': apiKey, 'Accept': 'application/json' }
+    })
+    if (!response.ok) return false
+    const agent = await response.json() as { conversation_config?: { tts?: { model_id?: string } } }
+    return agent.conversation_config?.tts?.model_id === 'eleven_flash_v2'
+}
+
 /**
  * Ensure an existing ElevenLabs ConvAI agent has the platform_settings.overrides
  * declared by buildVoiceAgentConfig(). Without these overrides, the client-side
@@ -303,6 +314,15 @@ async function ensureAgentOverrides(
     if (!canonical) return
 
     try {
+        const upgradeTts = overridesNeeded
+            && options.reconcileMaxDuration === true
+            && await usesRetiredTtsModel(apiKey, agentId)
+        const conversationConfig = {
+            ...(canonicalConfig.conversation_config.conversation
+                ? { conversation: canonicalConfig.conversation_config.conversation }
+                : {}),
+            ...(upgradeTts ? { tts: { model_id: 'eleven_v4_turbo' } } : {})
+        }
         const response = await fetch(
             `${ELEVENLABS_API_BASE}/convai/agents/${encodeURIComponent(agentId)}`,
             {
@@ -314,9 +334,7 @@ async function ensureAgentOverrides(
                 },
                 body: JSON.stringify({
                     platform_settings: canonical,
-                    ...(canonicalConfig.conversation_config.conversation
-                        ? { conversation_config: { conversation: canonicalConfig.conversation_config.conversation } }
-                        : {})
+                    ...(Object.keys(conversationConfig).length > 0 ? { conversation_config: conversationConfig } : {})
                 })
             }
         )

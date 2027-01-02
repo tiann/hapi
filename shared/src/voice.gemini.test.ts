@@ -5,7 +5,8 @@ import {
     isQwenSafeClientFrame,
     GEMINI_LIVE_MODEL,
     GEMINI_LIVE_VOICE,
-    QWEN_REALTIME_VOICE
+    QWEN_REALTIME_VOICE,
+    QWEN_SHARED_ENDPOINT_REALTIME_MODEL
 } from './voice'
 import { resolveGeminiLiveVoice, resolveQwenRealtimeVoice } from './voicePickerCatalog'
 
@@ -17,6 +18,11 @@ describe('buildGeminiLiveSetupMessage', () => {
             speechConfig?: { voiceConfig?: { prebuiltVoiceConfig?: { voiceName?: string } } }
         }
         expect(speech.speechConfig?.voiceConfig?.prebuiltVoiceConfig?.voiceName).toBe(GEMINI_LIVE_VOICE)
+    })
+
+    test('makes the model wait for tool results', () => {
+        const tools = buildGeminiLiveSetupMessage().setup.tools as Array<{ functionDeclarations: Array<{ behavior: string }> }>
+        expect(tools[0].functionDeclarations.map(fd => fd.behavior)).toEqual(['BLOCKING', 'BLOCKING'])
     })
 
     test('appends Chinese block when language is zh', () => {
@@ -59,9 +65,9 @@ describe('buildQwenSessionUpdateMessage', () => {
     })
 
     test('uses selected prebuilt voice when valid', () => {
-        const msg = buildQwenSessionUpdateMessage(undefined, 'Ethan')
+        const msg = buildQwenSessionUpdateMessage(undefined, 'Aiden')
         const session = msg.session as { voice: string }
-        expect(session.voice).toBe('Ethan')
+        expect(session.voice).toBe('Aiden')
     })
 
     test('falls back to catalog default for unknown voice names', () => {
@@ -72,12 +78,14 @@ describe('buildQwenSessionUpdateMessage', () => {
 
     test('includes both tools', () => {
         const msg = buildQwenSessionUpdateMessage()
-        // Realtime shape: flat {type, name, description, parameters} — NOT chat-completions {function:{...}}
-        const session = msg.session as { tools: Array<{ type: string; name: string }> }
-        const names = session.tools.map(t => t.name)
-        expect(names).toContain('messageCodingAgent')
-        expect(names).toContain('processPermissionRequest')
-        // Ensure no nested function key (would be wrong chat-completions shape)
+        const session = msg.session as { tools: Array<{ function: { name: string } }> }
+        expect(session.tools.map(t => t.function.name)).toEqual(['messageCodingAgent', 'processPermissionRequest'])
+    })
+
+    test('keeps the flat tool shape for 3.5', () => {
+        const msg = buildQwenSessionUpdateMessage(undefined, undefined, undefined, QWEN_SHARED_ENDPOINT_REALTIME_MODEL)
+        const session = msg.session as { tools: Array<{ name: string }> }
+        expect(session.tools.map(t => t.name)).toEqual(['messageCodingAgent', 'processPermissionRequest'])
         session.tools.forEach(t => expect((t as Record<string, unknown>).function).toBeUndefined())
     })
 
