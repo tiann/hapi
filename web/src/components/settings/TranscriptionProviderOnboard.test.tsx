@@ -21,7 +21,7 @@ function status(): TranscriptionCredentialStatus {
             modelEditable: true,
             apiKey: none,
         },
-        voiceBackends: { elevenlabs: none, geminiLive: none, qwenRealtime: none },
+        voiceBackends: { elevenlabs: none, geminiLive: none, qwenRealtime: none, grokVoice: none },
     }
 }
 

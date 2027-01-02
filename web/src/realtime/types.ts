@@ -10,7 +10,7 @@ export interface VoiceSessionConfig {
     language?: ElevenLabsLanguage
     /** ElevenLabs voice id */
     voiceId?: string
-    /** Gemini Live / Qwen Realtime prebuilt voice name */
+    /** Gemini Live / Qwen Realtime / Grok Voice prebuilt voice name */
     voiceName?: string
 }
 

@@ -1,11 +1,11 @@
 import { useEffect, useRef } from 'react'
 import { registerVoiceSession, resetRealtimeSessionState } from './RealtimeSession'
 import { registerSessionStore } from './realtimeClientTools'
-import { fetchQwenToken } from '@/api/voice'
+import { fetchGrokToken, fetchQwenToken, type QwenTokenResponse } from '@/api/voice'
 import { GeminiAudioRecorder } from './gemini/audioRecorder'
 import { GeminiAudioPlayer } from './gemini/audioPlayer'
 import { realtimeClientTools } from './realtimeClientTools'
-import { resolveQwenRealtimeVoice } from '@hapi/protocol/voicePickerCatalog'
+import { resolveGrokVoice, resolveQwenRealtimeVoice } from '@hapi/protocol/voicePickerCatalog'
 import {
     buildResolvedVoiceSystemPrompt,
     encodeVoiceSystemPromptForProxy,
@@ -19,7 +19,39 @@ import type { Session } from '@/types/api'
 
 const DEBUG = import.meta.env.DEV
 
-// Qwen WebSocket connects via Hub proxy (browser can't set Authorization header)
+// Qwen and Grok speak the same realtime protocol, and both connect via the Hub proxy
+// (browser can't set Authorization header). These are the only differences.
+interface RealtimeProvider {
+    backend: 'qwen-realtime' | 'grok-voice'
+    label: string
+    proxyPath: string
+    fetchToken: (api: ApiClient) => Promise<QwenTokenResponse>
+    resolveVoice: (voiceName?: string | null) => string
+    /** Grok: one response.create after every tool call of the turn has its output. */
+    batchToolCalls: boolean
+    /** Grok: most `error` events are recoverable, and a fatal one closes the socket. */
+    errorsAreRecoverable: boolean
+}
+
+const QWEN: RealtimeProvider = {
+    backend: 'qwen-realtime',
+    label: 'Qwen',
+    proxyPath: '/api/voice/qwen-ws',
+    fetchToken: fetchQwenToken,
+    resolveVoice: resolveQwenRealtimeVoice,
+    batchToolCalls: false,
+    errorsAreRecoverable: false
+}
+
+const GROK: RealtimeProvider = {
+    backend: 'grok-voice',
+    label: 'Grok',
+    proxyPath: '/api/voice/grok-ws',
+    fetchToken: fetchGrokToken,
+    resolveVoice: resolveGrokVoice,
+    batchToolCalls: true,
+    errorsAreRecoverable: true
+}
 
 interface QwenState {
     ws: WebSocket | null
@@ -79,13 +111,10 @@ function sendEvent(type: string, payload?: Record<string, unknown>): void {
 }
 
 
-class QwenVoiceSessionImpl implements VoiceSession {
-    private api: ApiClient
+class RealtimeProxyVoiceSession implements VoiceSession {
     private currentInstructions: string | null = null
 
-    constructor(api: ApiClient) {
-        this.api = api
-    }
+    constructor(private api: ApiClient, private provider: RealtimeProvider) {}
 
     private updateInstructions(update: string): void {
         if (this.currentInstructions === null) return
@@ -95,12 +124,14 @@ class QwenVoiceSessionImpl implements VoiceSession {
     }
 
     async startSession(config: VoiceSessionConfig): Promise<void> {
+        const { provider } = this
+        const { label } = provider
         // Mirror the base instructions the hub will send so subsequent updates accumulate correctly.
         // buildResolvedVoiceSystemPrompt returns the user-customised prompt when set; with empty prefs
         // it falls back to VOICE_SYSTEM_PROMPT + buildVoiceLanguageBlock(language) (general language handling).
         this.currentInstructions = buildResolvedVoiceSystemPrompt({
             language: config.language,
-            backend: 'qwen-realtime'
+            backend: provider.backend
         })
         cleanup()
         state.statusCallback?.('connecting')
@@ -111,10 +142,10 @@ class QwenVoiceSessionImpl implements VoiceSession {
         state.playbackContext = new AudioContext({ sampleRate: 24000 })
         await state.playbackContext.resume()
 
-        // Check Qwen availability (hub no longer sends the raw API key)
-        const tokenResp = await fetchQwenToken(this.api)
+        // Check provider availability (hub no longer sends the raw API key)
+        const tokenResp = await provider.fetchToken(this.api)
         if (!tokenResp.allowed) {
-            const msg = tokenResp.error ?? 'DashScope API key not available'
+            const msg = tokenResp.error ?? `${label} API key not available`
             state.statusCallback?.('error', msg)
             cleanup()
             throw new Error(msg)
@@ -134,17 +165,17 @@ class QwenVoiceSessionImpl implements VoiceSession {
             permissionStream?.getTracks().forEach((t) => t.stop())
         }
 
-        // Connect via Hub WebSocket proxy (DashScope requires Authorization header,
+        // Connect via Hub WebSocket proxy (providers require an Authorization header,
         // which browser WebSocket API doesn't support)
         const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
-        const defaultProxyUrl = `${protocol}//${window.location.host}/api/voice/qwen-ws`
+        const defaultProxyUrl = `${protocol}//${window.location.host}${provider.proxyPath}`
         const proxyUrl = state.wsBaseUrl || defaultProxyUrl
         const authToken = this.api.getAuthToken() || ''
         const separator = proxyUrl.includes('?') ? '&' : '?'
         const langParam = config.language ? `&language=${encodeURIComponent(config.language)}` : ''
         // Voice picker selection is forwarded to the hub so the hub-owned session.update uses it.
-        const resolvedVoice = resolveQwenRealtimeVoice(
-            config.voiceName ?? readStoredVoiceSelection('qwen-realtime')
+        const resolvedVoice = provider.resolveVoice(
+            config.voiceName ?? readStoredVoiceSelection(provider.backend)
         )
         const voiceParam = `&voice=${encodeURIComponent(resolvedVoice)}`
         // User's resolved system prompt is forwarded so the hub's session.update applies the override.
@@ -157,9 +188,10 @@ class QwenVoiceSessionImpl implements VoiceSession {
 
         return new Promise<void>((resolve, reject) => {
             let sessionReady = false
+            let pendingToolCalls: Promise<void>[] = []
 
             ws.onopen = () => {
-                if (DEBUG) console.log('[Qwen] WebSocket connected')
+                if (DEBUG) console.log(`[${label}] WebSocket connected`)
             }
 
             ws.onmessage = async (event) => {
@@ -167,7 +199,7 @@ class QwenVoiceSessionImpl implements VoiceSession {
                 try {
                     data = JSON.parse(event.data as string) as Record<string, unknown>
                 } catch {
-                    if (DEBUG) console.warn('[Qwen] Failed to parse message')
+                    if (DEBUG) console.warn(`[${label}] Failed to parse message`)
                     return
                 }
 
@@ -175,7 +207,7 @@ class QwenVoiceSessionImpl implements VoiceSession {
 
                 // Session created — hub sends the initial session.update; browser waits for session.updated.
                 if (eventType === 'session.created') {
-                    if (DEBUG) console.log('[Qwen] Session created (hub owns setup)')
+                    if (DEBUG) console.log(`[${label}] Session created (hub owns setup)`)
                     return
                 }
 
@@ -185,9 +217,9 @@ class QwenVoiceSessionImpl implements VoiceSession {
                 if (eventType === 'session.updated') {
                     if (sessionReady) return
                     sessionReady = true
-                    if (DEBUG) console.log('[Qwen] Session configured')
+                    if (DEBUG) console.log(`[${label}] Session configured`)
                     try {
-                        await startAudioCapture(state.playbackContext!)
+                        await startAudioCapture(state.playbackContext!, label)
                     } catch (error) {
                         const message = error instanceof Error ? error.message : 'Microphone error'
                         cleanup()
@@ -210,7 +242,7 @@ class QwenVoiceSessionImpl implements VoiceSession {
                         )
                     } else {
                         this.sendTextMessage(
-                            '[Greet the user. Say a brief hello and invite them to speak. Do not mention Qwen or any model name.]'
+                            '[Greet the user. Say a brief hello and invite them to speak. Do not mention any model name.]'
                         )
                     }
 
@@ -219,7 +251,7 @@ class QwenVoiceSessionImpl implements VoiceSession {
                 }
 
                 // Audio output streaming
-                if (eventType === 'response.audio.delta') {
+                if (eventType === 'response.audio.delta' || eventType === 'response.output_audio.delta') {
                     const delta = data.delta as string
                     if (delta) {
                         state.player?.enqueue(delta)
@@ -229,7 +261,7 @@ class QwenVoiceSessionImpl implements VoiceSession {
 
                 // Text transcript (for debug)
                 if (eventType === 'response.audio_transcript.delta' && DEBUG) {
-                    console.log('[Qwen] Transcript:', data.delta)
+                    console.log(`[${label}] Transcript:`, data.delta)
                     return
                 }
 
@@ -239,30 +271,35 @@ class QwenVoiceSessionImpl implements VoiceSession {
                     const fnName = data.name as string
                     const argsStr = data.arguments as string
 
-                    if (DEBUG) console.log('[Qwen] Tool call:', fnName, argsStr)
+                    if (DEBUG) console.log(`[${label}] Tool call:`, fnName, argsStr)
 
                     let args: Record<string, unknown> = {}
                     try { args = JSON.parse(argsStr) } catch { /* empty */ }
 
-                    // Execute the tool
                     const handler = fnName === 'messageCodingAgent'
                         ? realtimeClientTools.messageCodingAgent
                         : fnName === 'processPermissionRequest'
                         ? realtimeClientTools.processPermissionRequest
                         : null
 
-                    const result = handler
-                        ? await handler(args)
-                        : `error (unknown tool: ${fnName})`
-
-                    // Send function result back
-                    sendEvent('conversation.item.create', {
-                        item: {
-                            type: 'function_call_output',
-                            call_id: callId,
-                            output: typeof result === 'string' ? result : JSON.stringify(result)
-                        }
-                    })
+                    // Execute the tool and send its result back
+                    const runTool = async () => {
+                        const result = handler
+                            ? await handler(args)
+                            : `error (unknown tool: ${fnName})`
+                        sendEvent('conversation.item.create', {
+                            item: {
+                                type: 'function_call_output',
+                                call_id: callId,
+                                output: typeof result === 'string' ? result : JSON.stringify(result)
+                            }
+                        })
+                    }
+                    if (provider.batchToolCalls) {
+                        pendingToolCalls.push(runTool())
+                        return
+                    }
+                    await runTool()
                     // Trigger model to continue
                     sendEvent('response.create')
                     return
@@ -277,10 +314,18 @@ class QwenVoiceSessionImpl implements VoiceSession {
                 }
 
                 // Response done
+                if (eventType === 'response.done' && pendingToolCalls.length > 0) {
+                    const toolCalls = pendingToolCalls
+                    pendingToolCalls = []
+                    await Promise.all(toolCalls)
+                    sendEvent('response.create')
+                    return
+                }
+
                 if (eventType === 'response.done' && DEBUG) {
                     const resp = data.response as Record<string, unknown> | undefined
                     const usage = resp?.usage as Record<string, unknown> | undefined
-                    if (usage) console.log('[Qwen] Usage:', usage)
+                    if (usage) console.log(`[${label}] Usage:`, usage)
                     return
                 }
 
@@ -288,7 +333,8 @@ class QwenVoiceSessionImpl implements VoiceSession {
                 if (eventType === 'error') {
                     const err = data.error as { message?: string } | undefined
                     const message = err?.message || 'Realtime session setup failed'
-                    console.error('[Qwen] Server error:', message)
+                    console.error(`[${label}] Server error:`, message)
+                    if (sessionReady && provider.errorsAreRecoverable) return
                     state.statusCallback?.('error', message)
                     if (!sessionReady) {
                         reject(new Error(message))
@@ -299,7 +345,7 @@ class QwenVoiceSessionImpl implements VoiceSession {
             }
 
             ws.onerror = (event) => {
-                console.error('[Qwen] WebSocket error:', event)
+                console.error(`[${label}] WebSocket error:`, event)
                 if (!sessionReady) {
                     sessionReady = true
                     cleanup()
@@ -310,7 +356,7 @@ class QwenVoiceSessionImpl implements VoiceSession {
 
             ws.onclose = (event) => {
                 if (state.ws !== ws) return
-                if (DEBUG) console.log('[Qwen] WebSocket closed:', event.code, event.reason)
+                if (DEBUG) console.log(`[${label}] WebSocket closed:`, event.code, event.reason)
                 cleanup()
                 resetRealtimeSessionState()
                 if (!sessionReady) {
@@ -332,7 +378,7 @@ class QwenVoiceSessionImpl implements VoiceSession {
     }
 
     sendTextMessage(message: string): void {
-        // Qwen Realtime requires a user conversation item before response.create.
+        // The realtime protocol requires a user conversation item before response.create.
         sendEvent('conversation.item.create', {
             item: {
                 type: 'message',
@@ -349,7 +395,7 @@ class QwenVoiceSessionImpl implements VoiceSession {
     }
 }
 
-async function startAudioCapture(playbackContext: AudioContext): Promise<void> {
+async function startAudioCapture(playbackContext: AudioContext, label: string): Promise<void> {
     state.player = new GeminiAudioPlayer(playbackContext)
     state.recorder = new GeminiAudioRecorder()
 
@@ -358,7 +404,7 @@ async function startAudioCapture(playbackContext: AudioContext): Promise<void> {
             sendEvent('input_audio_buffer.append', { audio: base64Pcm })
         },
         (error) => {
-            console.error('[Qwen] Audio capture error:', error)
+            console.error(`[${label}] Audio capture error:`, error)
             state.statusCallback?.('error', 'Microphone error')
         }
     )
@@ -369,7 +415,7 @@ async function startAudioCapture(playbackContext: AudioContext): Promise<void> {
 
 // --- React component ---
 
-export interface QwenVoiceSessionProps {
+export interface RealtimeProxySessionProps {
     api: ApiClient
     micMuted?: boolean
     onStatusChange?: StatusCallback
@@ -380,8 +426,17 @@ export interface QwenVoiceSessionProps {
     denyPermission?: (sessionId: string, requestId: string) => Promise<void>
 }
 
-export function QwenVoiceSession({
+export function QwenVoiceSession(props: RealtimeProxySessionProps) {
+    return <RealtimeProxySession {...props} provider={QWEN} />
+}
+
+export function GrokVoiceSession(props: RealtimeProxySessionProps) {
+    return <RealtimeProxySession {...props} provider={GROK} />
+}
+
+function RealtimeProxySession({
     api,
+    provider,
     micMuted = false,
     onStatusChange,
     onRegistered,
@@ -389,7 +444,7 @@ export function QwenVoiceSession({
     sendMessage,
     approvePermission,
     denyPermission
-}: QwenVoiceSessionProps) {
+}: RealtimeProxySessionProps & { provider: RealtimeProvider }) {
     const hasRegistered = useRef(false)
 
     useEffect(() => {
@@ -412,11 +467,11 @@ export function QwenVoiceSession({
     useEffect(() => {
         if (!hasRegistered.current) {
             try {
-                registerVoiceSession(new QwenVoiceSessionImpl(api))
+                registerVoiceSession(new RealtimeProxyVoiceSession(api, provider))
                 hasRegistered.current = true
                 onRegistered?.()
             } catch (error) {
-                console.error('[Qwen] Failed to register voice session:', error)
+                console.error(`[${provider.label}] Failed to register voice session:`, error)
             }
         }
     }, [api]) // eslint-disable-line react-hooks/exhaustive-deps

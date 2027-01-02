@@ -1,4 +1,4 @@
-// Qwen Realtime WebSocket proxy factory — extracted from server.ts so the ack-gate
+// Qwen Realtime and Grok Voice WebSocket proxy factory — extracted from server.ts so the ack-gate
 // behaviour (queue client frames until DashScope acknowledges the hub-owned session.update)
 // can be unit-tested without spinning up Hono + Bun.serve.
 //
@@ -6,7 +6,7 @@
 // a deterministic fake for the upstream connection.
 
 import type { ServerWebSocket } from 'bun'
-import { buildQwenSessionUpdateMessage, isQwenSafeClientFrame } from '@hapi/protocol/voice'
+import { buildGrokSessionUpdateMessage, buildQwenSessionUpdateMessage, isQwenSafeClientFrame } from '@hapi/protocol/voice'
 
 type WebSocketCtor = new (url: string, opts?: unknown) => WebSocketLike
 
@@ -26,6 +26,7 @@ export interface QwenProxyHandler {
 }
 
 const QWEN_WS_BASE = 'wss://dashscope-intl.aliyuncs.com/api-ws/v1/realtime'
+const GROK_WS_BASE = 'wss://api.grok.com/v1/realtime'
 const WS_OPEN = 1
 
 function toClientCloseCode(code: number): number {
@@ -52,8 +53,10 @@ export function createQwenProxyWebSocketHandler(
 
     return {
         open(clientWs) {
-            const data = clientWs.data as { apiKey: string; model: string; language?: string; voiceName?: string; systemInstruction?: string }
-            const upstreamBase = process.env.QWEN_REALTIME_WS_URL || QWEN_WS_BASE
+            const data = clientWs.data as { provider?: 'qwen' | 'grok'; apiKey: string; model: string; language?: string; voiceName?: string; systemInstruction?: string }
+            const isGrok = data.provider === 'grok'
+            const upstreamBase = isGrok ? GROK_WS_BASE : process.env.QWEN_REALTIME_WS_URL || QWEN_WS_BASE
+            const buildSessionUpdate = isGrok ? buildGrokSessionUpdateMessage : buildQwenSessionUpdateMessage
             const upstreamUrl = new URL(upstreamBase)
             upstreamUrl.searchParams.set('model', data.model)
 
@@ -62,7 +65,7 @@ export function createQwenProxyWebSocketHandler(
             })
 
             upstreamMap.set(clientWs, upstream)
-            pendingSetupMap.set(clientWs, JSON.stringify(buildQwenSessionUpdateMessage(data.language, data.voiceName, data.systemInstruction)))
+            pendingSetupMap.set(clientWs, JSON.stringify(buildSessionUpdate(data.language, data.voiceName, data.systemInstruction)))
             setupAckedMap.set(clientWs, false)
             pendingClientBytes.set(clientWs, 0)
 

@@ -568,6 +568,7 @@ describe('ApiClient error mapping', () => {
                 elevenlabs: { configured: false, source: 'none', hint: null, editable: true },
                 geminiLive: { configured: false, source: 'none', hint: null, editable: true },
                 qwenRealtime: { configured: false, source: 'none', hint: null, editable: true },
+                grokVoice: { configured: false, source: 'none', hint: null, editable: true },
             },
         }
         fetchMock

@@ -32,6 +32,7 @@ Dictation and voice-assistant provider keys can also be added from **Settings â†
 - `ELEVENLABS_AGENT_ID` - Custom ElevenLabs agent ID (auto-created if not set).
 - `GEMINI_API_KEY` / `GOOGLE_API_KEY` - Gemini Live voice assistant.
 - `DASHSCOPE_API_KEY` / `QWEN_API_KEY` - Qwen Realtime voice assistant.
+- `XAI_API_KEY` - Grok Voice assistant.
 - `VOICE_BACKEND` - Default assistant backend (`elevenlabs`, `gemini-live`, or `qwen-realtime`).
 - `OPENAI_API_KEY` - OpenAI dictation (`gpt-transcribe` / `gpt-live-transcribe`).
 - `DEEPGRAM_API_KEY` - Deepgram dictation (`nova-3`, standard and realtime).

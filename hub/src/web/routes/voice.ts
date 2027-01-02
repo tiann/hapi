@@ -508,6 +508,7 @@ const transcriptionCredentialsUpdateSchema = z.object({
     }).optional(),
     geminiLive: z.string().nullable().optional(),
     qwenRealtime: z.string().nullable().optional(),
+    grokVoice: z.string().nullable().optional(),
     elevenLabsMaxDurationSeconds: z.number().int().nullable().optional(),
 }).strict()
 
@@ -648,6 +649,15 @@ export function createVoiceRoutes(options: { dataDir?: string } = {}): Hono<WebA
             allowed: true,
             wsUrl: wsProxyUrl // Always proxy — env WS URLs are upstream-only (server-side)
         })
+    })
+
+    // Check xAI availability for Grok Voice sessions; the key stays server-side in the WS proxy.
+    app.post('/voice/grok-token', async (c) => {
+        if (!getProviderEnvironment().XAI_API_KEY) {
+            return c.json({ allowed: false, error: 'xAI API key not configured (set XAI_API_KEY)' }, 400)
+        }
+        const publicUrl = process.env.HAPI_PUBLIC_URL || new URL(c.req.url).origin
+        return c.json({ allowed: true, wsUrl: buildVoiceWsUrl(publicUrl, '/api/voice/grok-ws') })
     })
 
     // Get ElevenLabs ConvAI conversation token

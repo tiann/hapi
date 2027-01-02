@@ -36,9 +36,10 @@ describe('listConfiguredVoiceBackends', () => {
         const backends = listConfiguredVoiceBackends({
             ELEVENLABS_API_KEY: 'el',
             GEMINI_API_KEY: 'gm',
-            DASHSCOPE_API_KEY: 'qw'
+            DASHSCOPE_API_KEY: 'qw',
+            XAI_API_KEY: 'xa'
         })
-        expect(backends).toEqual(['elevenlabs', 'gemini-live', 'qwen-realtime'])
+        expect(backends).toEqual(['elevenlabs', 'gemini-live', 'qwen-realtime', 'grok-voice'])
     })
 
     test('returns empty when no keys configured', () => {

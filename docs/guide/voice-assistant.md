@@ -4,7 +4,7 @@ description: "Talk to your coding agent hands-free with the HAPI voice assistant
 
 # Voice input and assistant
 
-Control your AI coding agent with your voice. The built-in voice assistant supports three backends: **ElevenLabs** Conversational AI, **Gemini Live**, and **Qwen Realtime**. Pick whichever provider you have credentials for — the hub detects what's configured and the web app lets you switch.
+Control your AI coding agent with your voice. The built-in voice assistant supports four backends: **ElevenLabs** Conversational AI, **Gemini Live**, **Qwen Realtime**, and **Grok Voice**. Pick whichever provider you have credentials for — the hub detects what's configured and the web app lets you switch.
 
 In the web app, for speech-to-text without a spoken assistant, open **Settings → Voice**, choose **Dictation**, then select a configured provider. Dictation records until you tap the microphone again, inserts the transcript into the composer, and never sends it automatically. Standard mode is the default. Realtime mode shows a live transcript while you speak and inserts the final result when you stop.
 
@@ -23,9 +23,10 @@ Dictation and voice-assistant provider credentials can be added in **Web Setting
 export ELEVENLABS_API_KEY="..."       # ElevenLabs ConvAI
 export GEMINI_API_KEY="..."           # Gemini Live (GOOGLE_API_KEY also works)
 export DASHSCOPE_API_KEY="..."        # Qwen Realtime (QWEN_API_KEY also works)
+export XAI_API_KEY="..."              # Grok Voice
 
 # Optional: pin the hub's default assistant backend
-export VOICE_BACKEND="elevenlabs"     # elevenlabs | gemini-live | qwen-realtime
+export VOICE_BACKEND="elevenlabs"     # elevenlabs | gemini-live | qwen-realtime | grok-voice
 
 # Dictation transcription providers (pick any you use)
 export OPENAI_API_KEY="..."           # gpt-transcribe / gpt-live-transcribe
@@ -40,7 +41,7 @@ export TRANSCRIPTION_API_KEY="..."    # optional
 ```
 
 Settings-managed keys apply immediately (no hub restart). Restart is only required when you change process environment variables outside the UI. API keys are never returned in full to the browser.
-Realtime OpenAI, ElevenLabs, and Deepgram dictation sessions receive only short-lived credentials minted by the hub. Gemini Live and Qwen Realtime assistant sessions connect through hub-side WebSocket proxies, so those API keys never reach the browser either. Eligible desktop browsers with the on-device `SpeechRecognition` API expose **Browser on-device** as a realtime-only dictation provider. HAPI checks the selected language pack when dictation starts and never falls back from that option to browser-hosted recognition. Mobile and unknown browser environments fail closed because this API is experimental and some Android WebViews expose unsafe partial implementations.
+Realtime OpenAI, ElevenLabs, and Deepgram dictation sessions receive only short-lived credentials minted by the hub. Gemini Live, Qwen Realtime, and Grok Voice assistant sessions connect through hub-side WebSocket proxies, so those API keys never reach the browser either. Eligible desktop browsers with the on-device `SpeechRecognition` API expose **Browser on-device** as a realtime-only dictation provider. HAPI checks the selected language pack when dictation starts and never falls back from that option to browser-hosted recognition. Mobile and unknown browser environments fail closed because this API is experimental and some Android WebViews expose unsafe partial implementations.
 
 ## Overview
 
@@ -59,6 +60,7 @@ You need API credentials for at least one assistant backend:
 - **ElevenLabs** - an [ElevenLabs](https://elevenlabs.io) account with API access
 - **Gemini Live** - a Gemini API key from [Google AI Studio](https://aistudio.google.com/apikey)
 - **Qwen Realtime** - a DashScope API key from [Alibaba Cloud Model Studio](https://www.alibabacloud.com/help/en/model-studio/get-api-key)
+- **Grok Voice** - an API key from the [xAI console](https://console.x.ai)
 
 Dictation needs at least one configured transcription provider from the list above, or an OpenAI-compatible local server. In **Settings → Voice → Dictation**, the credential presets are **ElevenLabs**, **OpenAI**, and **Groq**, plus **OpenAI-compatible / local** for a self-hosted server (base URL and model are required, the API key is optional); an already-configured Deepgram key stays manageable there too. Saving a key updates the provider list without restarting the hub.
 
@@ -112,6 +114,15 @@ export DASHSCOPE_API_KEY="your-api-key"   # or QWEN_API_KEY
 hapi hub --relay
 ```
 
+### Grok Voice
+
+```bash
+export XAI_API_KEY="your-api-key"
+hapi hub --relay
+```
+
+HAPI uses `grok-voice-latest`, which xAI keeps pointed at its newest voice model.
+
 When more than one backend is configured, the hub default is ElevenLabs unless you set `VOICE_BACKEND`. Users can override the backend per browser in **Settings → Voice**.
 
 ## Usage
@@ -140,9 +151,9 @@ While the assistant is connected, a voice pill in the status bar shows its state
 Everything user-facing lives under **Settings → Voice**:
 
 - **Voice mode** - Voice assistant (two-way conversation) or Dictation (speech-to-text only)
-- **Voice backend** - ElevenLabs, Gemini Live, or Qwen Realtime (shown when the hub has more than one configured)
+- **Voice backend** - ElevenLabs, Gemini Live, Qwen Realtime, or Grok Voice (shown when the hub has more than one configured)
 - **Voice Language** - Auto-detect or a specific language; shared by the assistant and dictation
-- **Voice** - Pick the assistant's voice. ElevenLabs lists your account voices (including clones) with audio previews; Gemini Live and Qwen Realtime offer their built-in voice catalogs
+- **Voice** - Pick the assistant's voice. ElevenLabs lists your account voices (including clones) with audio previews; Gemini Live, Qwen Realtime, and Grok Voice offer their built-in voice catalogs
 - **Opening** (assistant) - "Greet me" for a simple hello, or "Brief me" for a spoken summary of recent agent activity when you connect
 - **Response length** (assistant) - Brief, Balanced, or Detailed answers
 
@@ -180,13 +191,13 @@ ElevenLabs sessions stream audio over WebRTC directly to ElevenLabs; the hub onl
 Browser → WebRTC → ElevenLabs ConvAI → Voice Assistant → HAPI Hub → Coding Agent
 ```
 
-Gemini Live and Qwen Realtime sessions connect over WebSocket to a hub-side proxy, which injects the API key and session configuration server-side:
+Gemini Live, Qwen Realtime, and Grok Voice sessions connect over WebSocket to a hub-side proxy, which injects the API key and session configuration server-side:
 
 ```
-Browser → WebSocket → HAPI Hub proxy → Gemini Live / Qwen Realtime → Coding Agent
+Browser → WebSocket → HAPI Hub proxy → Gemini Live / Qwen Realtime / Grok Voice → Coding Agent
 ```
 
-The voice connection uses WebRTC (ElevenLabs) or WebSocket (Gemini Live, Qwen Realtime) for low-latency audio streaming. The HAPI hub provides tokens and proxies and handles authentication; provider API keys never reach the browser.
+The voice connection uses WebRTC (ElevenLabs) or WebSocket (Gemini Live, Qwen Realtime, Grok Voice) for low-latency audio streaming. The HAPI hub provides tokens and proxies and handles authentication; provider API keys never reach the browser.
 
 ## Tips
 
@@ -208,6 +219,10 @@ Set `GEMINI_API_KEY` (or `GOOGLE_API_KEY`) in your environment and restart the h
 ### "DashScope API key not configured"
 
 Set `DASHSCOPE_API_KEY` (or `QWEN_API_KEY`) in your environment and restart the hub.
+
+### "xAI API key not configured"
+
+Set `XAI_API_KEY` in your environment and restart the hub.
 
 ### "Microphone permission denied"
 

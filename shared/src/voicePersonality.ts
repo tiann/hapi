@@ -17,7 +17,7 @@ export type VoicePersonalityPresetId =
     | 'direct'
     | 'custom'
 
-export type VoiceBackendKind = 'elevenlabs' | 'gemini-live' | 'qwen-realtime'
+export type VoiceBackendKind = 'elevenlabs' | 'gemini-live' | 'qwen-realtime' | 'grok-voice'
 
 /** ElevenLabs ConvAI runtime TTS overrides (snake_case for API). */
 export interface ElevenLabsVoiceSettings {
@@ -165,8 +165,8 @@ export function resolveComposedVoiceSystemPrompt(
 ): VoicePromptComposeResult {
     const lang = options?.language
     const isElevenLabs = options?.backend === 'elevenlabs'
-    // ElevenLabs has its own language field; Gemini/Qwen need the block in the prompt.
-    // For Gemini/Qwen, always include it: undefined → auto-detect block, code → explicit block.
+    // ElevenLabs has its own language field; Gemini/Qwen/Grok need the block in the prompt.
+    // For Gemini/Qwen/Grok, always include it: undefined → auto-detect block, code → explicit block.
     let prompt = composeVoiceAgentPrompt(voicePromptLayersFromPrefs(prefs))
         + (isElevenLabs ? (lang ? buildVoiceLanguageBlock(lang) : '') : buildVoiceLanguageBlock(lang))
     prompt += getResponseLengthInstruction(prefs.responseLength ?? 'balanced')
@@ -416,12 +416,12 @@ export interface VoiceControlLever {
 
 /** Levers exposed in Settings → Advanced voice (common vs backend-specific). */
 export const VOICE_CONTROL_LEVERS: readonly VoiceControlLever[] = [
-    { id: 'character_preset', backends: ['elevenlabs', 'gemini-live', 'qwen-realtime'] },
-    { id: 'voice_identity', backends: ['elevenlabs', 'gemini-live', 'qwen-realtime'] },
-    { id: 'voice_character', backends: ['elevenlabs', 'gemini-live', 'qwen-realtime'] },
-    { id: 'voice_fixtures', backends: ['elevenlabs', 'gemini-live', 'qwen-realtime'] },
-    { id: 'speaking_rate', backends: ['elevenlabs', 'gemini-live', 'qwen-realtime'] },
-    { id: 'expressiveness', backends: ['elevenlabs', 'gemini-live', 'qwen-realtime'] },
+    { id: 'character_preset', backends: ['elevenlabs', 'gemini-live', 'qwen-realtime', 'grok-voice'] },
+    { id: 'voice_identity', backends: ['elevenlabs', 'gemini-live', 'qwen-realtime', 'grok-voice'] },
+    { id: 'voice_character', backends: ['elevenlabs', 'gemini-live', 'qwen-realtime', 'grok-voice'] },
+    { id: 'voice_fixtures', backends: ['elevenlabs', 'gemini-live', 'qwen-realtime', 'grok-voice'] },
+    { id: 'speaking_rate', backends: ['elevenlabs', 'gemini-live', 'qwen-realtime', 'grok-voice'] },
+    { id: 'expressiveness', backends: ['elevenlabs', 'gemini-live', 'qwen-realtime', 'grok-voice'] },
     { id: 'stability', backends: ['elevenlabs'] },
     { id: 'similarity_boost', backends: ['elevenlabs'] },
     { id: 'speaker_boost', backends: ['elevenlabs'] },
@@ -451,6 +451,11 @@ export function getVoiceWireBudgetHint(backend: VoiceBackendKind): {
             return {
                 storageMaxChars: VOICE_SYSTEM_PROMPT_MAX_LENGTH,
                 wireNoteKey: 'settings.voice.wireBudget.qwen'
+            }
+        case 'grok-voice':
+            return {
+                storageMaxChars: VOICE_SYSTEM_PROMPT_MAX_LENGTH,
+                wireNoteKey: 'settings.voice.wireBudget.grok'
             }
     }
 }
