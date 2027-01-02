@@ -1,5 +1,5 @@
 import { unwrapRoleWrappedRecordEnvelope } from '@hapi/protocol/messages'
-import { extractUserText, TITLE_SUGGESTION_MAX_TITLE_CHARS } from './titleSuggestion'
+import { cutTitle, extractUserText, TITLE_SUGGESTION_MAX_TITLE_CHARS } from './titleSuggestion'
 
 /**
  * An inline `@path` reference to an upload: an absolute path ending in
@@ -22,5 +22,5 @@ export function createPromptTitle(content: unknown): string | null {
         .trim()
     if (!text || text.startsWith('/')) return null
     if (text.length <= TITLE_SUGGESTION_MAX_TITLE_CHARS) return text
-    return text.slice(0, TITLE_SUGGESTION_MAX_TITLE_CHARS - 1).trimEnd() + '…'
+    return cutTitle(text, TITLE_SUGGESTION_MAX_TITLE_CHARS - 1).trimEnd() + '…'
 }

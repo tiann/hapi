@@ -221,7 +221,13 @@ export function normalizeTitleSuggestion(value: string): string | null {
     }
 
     if (title.length === 0) return null
-    return title.slice(0, TITLE_SUGGESTION_MAX_TITLE_CHARS).trim() || null
+    return cutTitle(title, TITLE_SUGGESTION_MAX_TITLE_CHARS).trim() || null
+}
+
+/** First `limit` UTF-16 units of `text`, backing off one so an emoji is never cut in half. */
+export function cutTitle(text: string, limit: number): string {
+    if (text.length <= limit) return text
+    return text.slice(0, text.codePointAt(limit - 1)! > 0xffff ? limit - 1 : limit)
 }
 
 export function chatCompletionsUrl(baseUrl: string): string {

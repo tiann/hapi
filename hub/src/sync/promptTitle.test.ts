@@ -17,6 +17,10 @@ describe('createPromptTitle', () => {
         expect(title?.endsWith('…')).toBe(true)
     })
 
+    it('does not cut an emoji in half at the length limit', () => {
+        expect(createPromptTitle(userText('a'.repeat(78) + '😀' + 'b'.repeat(20)))).toBe('a'.repeat(78) + '…')
+    })
+
     it('ignores slash commands, empty prompts and agent output', () => {
         expect(createPromptTitle(userText('/compact'))).toBeNull()
         expect(createPromptTitle(userText('   '))).toBeNull()

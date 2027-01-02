@@ -11,7 +11,10 @@ export function createSessionTitleFallback(message: string): string | null {
     if (!normalized) return null
     if (normalized.length <= MAX_FALLBACK_TITLE_LENGTH) return normalized
 
-    return normalized.slice(0, MAX_FALLBACK_TITLE_LENGTH - 1).trimEnd() + '…'
+    let end = MAX_FALLBACK_TITLE_LENGTH - 1
+    // Never keep half of a surrogate pair at the cut.
+    if (normalized.codePointAt(end - 1)! > 0xffff) end -= 1
+    return normalized.slice(0, end).trimEnd() + '…'
 }
 
 /** Drop the @path references prepended for uploads; upload filenames contain no whitespace. */

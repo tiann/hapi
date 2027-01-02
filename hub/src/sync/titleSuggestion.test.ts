@@ -98,6 +98,7 @@ describe('OpenAI-compatible title provider', () => {
         expect(normalizeTitleSuggestion('Title: "A useful title"\nExtra text')).toBe('A useful title')
         expect(normalizeTitleSuggestion('   ')).toBeNull()
         expect(normalizeTitleSuggestion('x'.repeat(100))).toHaveLength(80)
+        expect(normalizeTitleSuggestion('x'.repeat(79) + '😀')).toBe('x'.repeat(79))
     })
 
     it('honors env-tunable max_tokens and timeout', async () => {
