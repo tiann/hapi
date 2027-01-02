@@ -5,6 +5,7 @@ import type { WebAppEnv } from '../middleware/auth'
 import { readOptionalJsonBody } from './guards'
 import {
     DEEPGRAM_TRANSCRIPTION_MODEL,
+    ELEVENLABS_AGENT_LLM,
     ELEVENLABS_REALTIME_TRANSCRIPTION_MODEL,
     ELEVENLABS_TRANSCRIPTION_MODEL,
     ELEVENLABS_API_BASE,
@@ -256,9 +257,9 @@ const agentIdCache = new Map<string, string>()
 // reconciled with the canonical buildVoiceAgentConfig() shape. Reset on process restart.
 const overridesEnsuredAgents = new Set<string>()
 
-// Hub-managed agents whose TTS model was read and, when retired, replaced. Separate from
-// the set above so a failed lookup is retried on the next call.
-const ttsModelCheckedAgents = new Set<string>()
+// Hub-created agents that are known not to use a retired LLM or TTS model.
+const modelsCheckedAgents = new Set<string>()
+const AGENT_MODELS_TIMEOUT_MS = 5_000
 
 // Per-agent max_duration_seconds last confirmed applied. Compared against the live
 // setting on every call (even for agentIdCache hits) so a Settings change reaches
@@ -281,15 +282,41 @@ function isOperatorAgent(agentId: string): boolean {
     return agentId === process.env.ELEVENLABS_AGENT_ID || Object.values(parseVoiceAgentMap()).includes(agentId)
 }
 
-/** True when an agent still has the English-only TTS model HAPI used to set; null when unknown. */
-async function usesRetiredTtsModel(apiKey: string, agentId: string): Promise<boolean | null> {
-    const response = await fetch(`${ELEVENLABS_API_BASE}/convai/agents/${encodeURIComponent(agentId)}`, {
-        method: 'GET',
-        headers: { 'xi-api-key': apiKey, 'Accept': 'application/json' }
-    })
-    if (!response.ok) return null
-    const agent = await response.json() as { conversation_config?: { tts?: { model_id?: string } } }
-    return agent.conversation_config?.tts?.model_id === 'eleven_flash_v2'
+/**
+ * Move a hub-created agent off the LLM and TTS model HAPI used to set. Models the user
+ * picked in the ElevenLabs dashboard are kept. Best-effort: a failure is retried on the
+ * next call and never blocks the conversation.
+ */
+async function upgradeRetiredModels(apiKey: string, agentId: string): Promise<void> {
+    if (modelsCheckedAgents.has(agentId) || isOperatorAgent(agentId)) return
+    const request = async (init: RequestInit) => {
+        const response = await fetch(`${ELEVENLABS_API_BASE}/convai/agents/${encodeURIComponent(agentId)}`, {
+            ...init,
+            headers: { 'xi-api-key': apiKey, 'Content-Type': 'application/json', 'Accept': 'application/json' },
+            signal: AbortSignal.timeout(AGENT_MODELS_TIMEOUT_MS)
+        })
+        if (!response.ok) throw new Error(`API error: ${response.status}`)
+        return response
+    }
+    try {
+        const agent = await (await request({ method: 'GET' })).json() as {
+            conversation_config?: { agent?: { prompt?: { llm?: string } }; tts?: { model_id?: string } }
+        }
+        const current = agent.conversation_config
+        const upgrade = {
+            ...(current?.agent?.prompt?.llm === 'gemini-2.5-flash' ? { agent: { prompt: { llm: ELEVENLABS_AGENT_LLM } } } : {}),
+            ...(current?.tts?.model_id === 'eleven_flash_v2' ? { tts: { model_id: 'eleven_v4_turbo' } } : {})
+        }
+        if (Object.keys(upgrade).length > 0) {
+            await request({ method: 'PATCH', body: JSON.stringify({ conversation_config: upgrade }) })
+        }
+        modelsCheckedAgents.add(agentId)
+    } catch (error) {
+        console.warn('[Voice] Could not upgrade retired agent models (non-fatal)', {
+            agentId,
+            error: error instanceof Error ? error.message : String(error)
+        })
+    }
 }
 
 /**
@@ -314,10 +341,7 @@ async function ensureAgentOverrides(
     const overridesNeeded = !overridesEnsuredAgents.has(agentId)
     const maxDurationNeeded = desiredMaxDuration !== undefined
         && reconciledMaxDurationByAgent.get(agentId) !== desiredMaxDuration
-    const ttsCheckNeeded = options.reconcileMaxDuration === true
-        && !ttsModelCheckedAgents.has(agentId)
-        && !isOperatorAgent(agentId)
-    if (!overridesNeeded && !maxDurationNeeded && !ttsCheckNeeded) return
+    if (!overridesNeeded && !maxDurationNeeded) return
 
     const canonicalConfig = buildVoiceAgentConfig(
         desiredMaxDuration !== undefined ? { maxDurationSeconds: desiredMaxDuration } : {}
@@ -326,13 +350,6 @@ async function ensureAgentOverrides(
     if (!canonical) return
 
     try {
-        const upgradeTts = ttsCheckNeeded ? await usesRetiredTtsModel(apiKey, agentId) : null
-        const conversationConfig = {
-            ...(canonicalConfig.conversation_config.conversation
-                ? { conversation: canonicalConfig.conversation_config.conversation }
-                : {}),
-            ...(upgradeTts ? { tts: { model_id: 'eleven_v4_turbo' } } : {})
-        }
         const response = await fetch(
             `${ELEVENLABS_API_BASE}/convai/agents/${encodeURIComponent(agentId)}`,
             {
@@ -344,7 +361,9 @@ async function ensureAgentOverrides(
                 },
                 body: JSON.stringify({
                     platform_settings: canonical,
-                    ...(Object.keys(conversationConfig).length > 0 ? { conversation_config: conversationConfig } : {})
+                    ...(canonicalConfig.conversation_config.conversation
+                        ? { conversation_config: { conversation: canonicalConfig.conversation_config.conversation } }
+                        : {})
                 })
             }
         )
@@ -368,7 +387,6 @@ async function ensureAgentOverrides(
         // Only mark state once the PATCH actually succeeds, so a failed attempt
         // retries on the next call instead of being silently assumed current.
         overridesEnsuredAgents.add(agentId)
-        if (upgradeTts !== null) ttsModelCheckedAgents.add(agentId)
         if (desiredMaxDuration !== undefined) reconciledMaxDurationByAgent.set(agentId, desiredMaxDuration)
         console.log('[Voice] Reconciled platform_settings.overrides and max duration on agent', { agentId })
     } catch (error) {
@@ -485,6 +503,7 @@ async function getOrCreateAgentIdForVoice(apiKey: string, voiceId?: string): Pro
         // Settings change must reach it on the next request, not wait for a
         // process restart to clear this cache.
         await ensureAgentOverrides(apiKey, cached, { reconcileMaxDuration: true })
+        await upgradeRetiredModels(apiKey, cached)
         return cached
     }
 
@@ -502,6 +521,7 @@ async function getOrCreateAgentIdForVoice(apiKey: string, voiceId?: string): Pro
         // Existing agents may predate the platform_settings.overrides we declare
         // in buildVoiceAgentConfig() — reconcile so client overrides are accepted.
         await ensureAgentOverrides(apiKey, agentId, { reconcileMaxDuration: true })
+        await upgradeRetiredModels(apiKey, agentId)
     } else {
         // Create new agent
         console.log('[Voice] No existing agent found, creating new one...')
@@ -513,7 +533,7 @@ async function getOrCreateAgentIdForVoice(apiKey: string, voiceId?: string): Pro
             // cap in effect at creation time; record both so a later Settings
             // change is detected as drift instead of assumed current forever.
             overridesEnsuredAgents.add(agentId)
-            ttsModelCheckedAgents.add(agentId)
+            modelsCheckedAgents.add(agentId)
             reconciledMaxDurationByAgent.set(agentId, maxDurationAtCreation)
         }
     }

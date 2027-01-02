@@ -55,6 +55,7 @@ describe('buildElevenLabsSessionOverridesFromPrefs', () => {
         )
         expect(overrides.agent?.language).toBe('en')
         expect(overrides.agent?.prompt?.prompt).toContain('You are a pirate')
+        expect(overrides.agent?.prompt).not.toHaveProperty('llm')
         expect(overrides.agent?.prompt?.prompt).toContain('# CRITICAL RULE')
         expect(overrides.agent?.prompt?.tools?.length).toBeGreaterThan(0)
     })

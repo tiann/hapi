@@ -426,18 +426,21 @@ describe('POST /api/voice/token', () => {
     })
 
     it.each([
-        ['moves its own agent off the retired TTS model even when the first lookup fails', false, [undefined, { model_id: 'eleven_v4_turbo' }]],
-        ['leaves the TTS model of an agent named in ELEVENLABS_AGENT_ID alone', true, [undefined]]
+        ['moves its own agent off the retired models even when the first lookup fails', false, [{
+            agent: { prompt: { llm: 'gemini-helium' } },
+            tts: { model_id: 'eleven_v4_turbo' }
+        }]],
+        ['leaves the models of an agent named in ELEVENLABS_AGENT_ID alone', true, []]
     ])('%s', async (_name, operatorOwned, expected) => {
-        const agentId = `agent_tts_${operatorOwned}`
-        const voiceId = `tts-${operatorOwned}`
+        const agentId = `agent_models_${operatorOwned}`
+        const voiceId = `models-${operatorOwned}`
         const headers = { ...(await authHeaders()), 'content-type': 'application/json' }
         const prevKey = process.env.ELEVENLABS_API_KEY
         const prevAgent = process.env.ELEVENLABS_AGENT_ID
-        process.env.ELEVENLABS_API_KEY = 'test-key-tts-retry'
+        process.env.ELEVENLABS_API_KEY = 'test-key-models-retry'
         if (operatorOwned) process.env.ELEVENLABS_AGENT_ID = agentId
         else delete process.env.ELEVENLABS_AGENT_ID
-        const ttsPatches: unknown[] = []
+        const modelPatches: unknown[] = []
         let lookups = 0
         const originalFetch = global.fetch
         // @ts-expect-error test override
@@ -447,12 +450,17 @@ describe('POST /api/voice/token', () => {
                 return Response.json({ agents: [{ agent_id: agentId, name: `Hapi Voice Assistant [voice:${voiceId}]` }] })
             }
             if (url.endsWith(`/convai/agents/${agentId}`) && init?.method === 'GET') {
-                return ++lookups === 1
-                    ? new Response('unavailable', { status: 503 })
-                    : Response.json({ conversation_config: { tts: { model_id: 'eleven_flash_v2' } } })
+                if (++lookups === 1) throw new Error('network down')
+                return Response.json({
+                    conversation_config: {
+                        agent: { prompt: { llm: 'gemini-2.5-flash', prompt: 'mine' } },
+                        tts: { model_id: 'eleven_flash_v2', voice_id: 'v' }
+                    }
+                })
             }
             if (init?.method === 'PATCH') {
-                ttsPatches.push(JSON.parse(String(init.body)).conversation_config?.tts)
+                const body = JSON.parse(String(init.body))
+                if (!body.platform_settings) modelPatches.push(body.conversation_config)
                 return Response.json({})
             }
             return Response.json({ token: 'tok' })
@@ -470,7 +478,7 @@ describe('POST /api/voice/token', () => {
             if (prevAgent) process.env.ELEVENLABS_AGENT_ID = prevAgent
             else delete process.env.ELEVENLABS_AGENT_ID
         }
-        expect(ttsPatches).toEqual(expected)
+        expect(modelPatches).toEqual(expected)
     })
 
     it('reconciles platform_settings.overrides on existing agents (one PATCH per process)', async () => {
@@ -498,11 +506,6 @@ describe('POST /api/voice/token', () => {
             if (url.endsWith('/convai/agents') && init?.method === 'GET') {
                 return new Response(JSON.stringify({
                     agents: [{ agent_id: existingAgentId, name: existingAgentName }]
-                }), { status: 200 })
-            }
-            if (url.endsWith(`/convai/agents/${existingAgentId}`) && init?.method === 'GET') {
-                return new Response(JSON.stringify({
-                    conversation_config: { tts: { model_id: 'eleven_flash_v2' } }
                 }), { status: 200 })
             }
             if (
@@ -533,7 +536,6 @@ describe('POST /api/voice/token', () => {
 
         expect(patchCalls.length).toBeGreaterThanOrEqual(1)
         const patchedBody = patchCalls[0]?.body as {
-            conversation_config?: { tts?: unknown }
             platform_settings?: {
                 overrides?: {
                     conversation_config_override?: {
@@ -557,7 +559,6 @@ describe('POST /api/voice/token', () => {
         expect(overrides?.tts?.similarity_boost).toBe(true)
         expect(overrides?.tts?.style).toBe(true)
         expect(overrides?.tts?.speed).toBe(true)
-        expect(patchedBody.conversation_config?.tts).toEqual({ model_id: 'eleven_v4_turbo' })
 
         // Second call within the same process must NOT re-issue the PATCH.
         const before = patchCalls.length

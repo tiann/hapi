@@ -62,7 +62,6 @@ function buildElevenLabsAgentPromptOverride(
     })
     return {
         prompt: composed.prompt,
-        llm: base.llm,
         temperature: base.temperature,
         max_tokens: base.max_tokens,
         tools: VOICE_TOOLS
