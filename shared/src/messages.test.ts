@@ -66,6 +66,8 @@ describe('extractAssistantPlainText', () => {
             expect(extractAssistantPlainText(row(`It printed ${warning}`))).toBe(`It printed ${warning}`)
         }
         // Quoted as code, it is something the agent said.
+        expect(extractAssistantPlainText(output(`    ${warning}`))).toBe(`    ${warning}`)
+        expect(extractSearchableMessageText({ role: 'agent', content: output(`    ${warning}`) })?.text).toContain(warning)
         expect(extractSearchableMessageText({ role: 'agent', content: output(`\`${warning}\``) })?.text).toBe(warning)
     })
 

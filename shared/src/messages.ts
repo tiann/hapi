@@ -242,7 +242,7 @@ export function extractAssistantPlainText(content: unknown): string | null {
  * agent stopped.
  */
 function isUsageLimitWarningText(text: string): boolean {
-    return /^Claude AI usage limit warning\|\d+\|\d+\|[^|\n]*$/.test(text.trim())
+    return /^Claude AI usage limit warning\|\d+\|\d+\|[^|\n]*$/.test(text)
 }
 
 function readAssistantPlainText(content: unknown): string | null {

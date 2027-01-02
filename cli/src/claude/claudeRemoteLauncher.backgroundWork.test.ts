@@ -57,7 +57,7 @@ function createClientStub() {
         sendClaudeSessionMessage: (payload: any) => {
             wireEvents.push({ channel: 'claude', payload })
         },
-        sendSessionEvent: (_event: unknown) => {},
+        sendSessionEvent: (_event: unknown, _id?: string, _options?: { createdAt?: number }) => {},
         sendAgentMessage: (payload: any) => {
             wireEvents.push({ channel: 'agent', payload })
         },
@@ -173,8 +173,10 @@ describe('claudeRemoteLauncher background work', () => {
     it('sends a usage-limit warning as an event after the answer, not as more assistant text', async () => {
         const client = createClientStub()
         const sent: unknown[] = []
+        let arrivedBy = 0
         client.sendClaudeSessionMessage = (payload) => { sent.push(payload.message?.content?.[0]?.text) }
-        client.sendSessionEvent = (event) => { sent.push(event) }
+        let warnedAt: number | undefined
+        client.sendSessionEvent = (event, _id, options) => { sent.push(event); warnedAt ??= options?.createdAt }
         const queue = new MessageQueue2<EnhancedMode>((mode) => JSON.stringify(mode))
         const session = createSession(client, queue)
         queue.push('Question', DEFAULT_MODE, 'u-1')
@@ -187,6 +189,8 @@ describe('claudeRemoteLauncher background work', () => {
                 type: 'rate_limit_event',
                 rate_limit_info: { status: 'allowed_warning', resetsAt: 1799168400, utilization: 0.84, rateLimitType: 'seven_day' }
             })
+            // Sent later, it still belongs where it arrived.
+            arrivedBy = Date.now()
             await opts.onReady()
             client.rpcHandlers.get(RPC_METHODS.Switch)?.()
         }
@@ -199,6 +203,7 @@ describe('claudeRemoteLauncher background work', () => {
             { type: 'limit-warning', utilization: 0.84, endsAt: 1799168400, limitType: 'seven_day' },
             { type: 'ready' }
         ])
+        expect(warnedAt).toBeLessThanOrEqual(arrivedBy)
     })
 
     it('reports that background tasks are gone when the Claude process holding them exits', async () => {

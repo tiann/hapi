@@ -1330,7 +1330,7 @@ if (isReconnect) {
         kind: string
         auto: boolean
         eventId: string
-    }, id?: string, options?: { localId: string }): void {
+    }, id?: string, options?: { localId?: string; createdAt?: number }): void {
         const content = {
             role: 'agent',
             content: {
@@ -1344,7 +1344,8 @@ if (isReconnect) {
             this.socket.emit('message', {
                 sid: this.sessionId,
                 message: content,
-                ...(options?.localId ? { localId: options.localId } : {})
+                ...(options?.localId ? { localId: options.localId } : {}),
+                ...(options?.createdAt !== undefined ? { createdAt: options.createdAt } : {})
             })
         }, event.type === 'message' || event.type === 'error' || event.type === 'compact-summary' || event.type === 'limit-warning' ? 'lossless' : 'droppable')
     }

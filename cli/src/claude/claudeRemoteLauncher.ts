@@ -408,7 +408,8 @@ class ClaudeRemoteLauncher extends RemoteLauncherBase {
 
             const limitWarning = usageLimitWarningEvent(msg);
             if (limitWarning) {
-                messageQueue.enqueueAction(() => session.client.sendSessionEvent(limitWarning));
+                const createdAt = Date.now();
+                messageQueue.enqueueAction(() => session.client.sendSessionEvent(limitWarning, undefined, { createdAt }));
             }
 
             let logMessage = sdkToLogConverter.convert(msg);
