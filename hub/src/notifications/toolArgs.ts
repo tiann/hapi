@@ -24,10 +24,16 @@ import { formatInputRequestPreview, isInputRequestTool } from './inputRequest'
 
 const DEFAULT_DETAIL_MAX_ARG_LENGTH = 150
 
+/** First `limit` UTF-16 units, backing off one so an emoji is never cut in half. */
+export function cutAtCodePoint(text: string, limit: number): string {
+    if (limit <= 0) return ''
+    return text.slice(0, text.codePointAt(limit - 1)! > 0xffff ? limit - 1 : limit)
+}
+
 function truncate(text: string, maxLen: number): string {
     if (!text) return ''
     if (text.length <= maxLen) return text
-    return text.slice(0, Math.max(0, maxLen - 3)) + '...'
+    return cutAtCodePoint(text, maxLen - 3) + '...'
 }
 
 function shortPath(file: string): string {

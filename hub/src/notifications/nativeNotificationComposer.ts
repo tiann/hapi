@@ -1,6 +1,6 @@
 import type { Session } from '../sync/syncEngine'
 import { getAgentName, getSessionName } from './sessionInfo'
-import { formatToolArgumentsCompact, formatToolArgumentsDetailed } from './toolArgs'
+import { cutAtCodePoint, formatToolArgumentsCompact, formatToolArgumentsDetailed } from './toolArgs'
 import { extractAssistantPlainText, extractNotifySummary, unwrapRoleWrappedRecordEnvelope } from '@hapi/protocol/messages'
 import type { Store } from '../store'
 import { composeInputRequestNotification, getFirstPendingRequest } from './inputRequest'
@@ -171,7 +171,7 @@ export class NativeNotificationComposer {
         // -3 leaves room for the '...' suffix so the body still fits the
         // glance limit. Without this it would tip over by 2 characters.
         const body = trimmed.length > READY_BODY_GLANCE_LIMIT
-            ? trimmed.slice(0, READY_BODY_GLANCE_LIMIT - 3).trimEnd() + '...'
+            ? cutAtCodePoint(trimmed, READY_BODY_GLANCE_LIMIT - 3).trimEnd() + '...'
             : trimmed
 
         return { title: headerTitle, body }
@@ -188,7 +188,7 @@ export class NativeNotificationComposer {
         if (limit <= 3) {
             return '.'.repeat(limit)
         }
-        return trimmed.slice(0, limit - 3).trimEnd() + '...'
+        return cutAtCodePoint(trimmed, limit - 3).trimEnd() + '...'
     }
 
     /**
