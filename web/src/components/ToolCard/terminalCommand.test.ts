@@ -27,6 +27,16 @@ describe('terminal command titles', () => {
         expect(format(script + '\nls')).toBe("python <<'END' …; ls")
     })
 
+    it('handles quotes inside substitutions and a heredoc ending at EOF', () => {
+        const step = 'sed -n "$(rg -n "route(\'/fruit\'" api.ts | cut -d: -f1),+3p" api.ts'
+        expect(format(step + '; cat <<END\n# notes\nmore')).toBe(step + '; cat <<END …')
+    })
+
+    it('keeps commit and push ahead of staging when only two steps fit', () => {
+        expect(format('git add -A && git commit -m "Fruit" && git push; ' + setup, true))
+            .toBe('git commit -m "Fruit" && git push +1')
+    })
+
     it('falls back to the original prefix for broken quotes', () => {
         const script = 'ls && "unterminated; ' + setup
         expect(format(script)).toBe(script.slice(0, 144))

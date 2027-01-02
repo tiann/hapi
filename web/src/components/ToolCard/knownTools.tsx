@@ -54,7 +54,7 @@ function terminalPresentation(opts: ToolOpts): ToolPresentation {
     const read = action?.type === 'read' ? action.name : null
     const title = getTerminalTitle(opts, raw) ?? read
     let command = action?.type === 'unknown' && action.command !== raw ? action.command : unwrapShell(raw)
-    let directory = getInputStringAny(opts.input, ['workdir'])
+    let directory = getInputStringAny(opts.input, ['workdir', 'working_directory', 'cwd'])
     // Only peel a simple, literal leading cd. Keep conditional fallbacks and expansions intact.
     const cd = /^cd\s+(?:'([^']+)'|"([^"$`\\]+)"|([\w./~-]+))[ \t]*(?:&&|;|\n)\s*(?=\S)/.exec(command)
     if (cd) {

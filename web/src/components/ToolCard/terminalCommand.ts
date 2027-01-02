@@ -19,7 +19,7 @@ function rank(command: string): number {
         if (paths.every(path => /^["']?(?:\/tmp\/|\/var\/tmp\/|\$\{?\w*(?:TMP|tmp))/.test(path))) return 3
     }
     if (/^(?:rm|kill|pkill|sudo|git(?: -C \S+)? (?:push|reset|clean)|gh pr (?:merge|comment|create|close)|gh issue (?:create|close|comment))(?=\s|$)/.test(x)) return 0
-    if (/^(?:cp|mv|tee|git(?: -C \S+)? (?:add|commit|merge|rebase|cherry-pick|worktree)|sed -i|python3?|node|bash|sh|bunx?|npm|npx|pnpm|yarn|make|cargo|go|pytest|docker|\.\/\S+)(?=\s|$)/.test(x)) return 1
+    if (/^(?:cp|mv|tee|git(?: -C \S+)? (?:commit|merge|rebase|cherry-pick|worktree)|sed -i|python3?|node|bash|sh|bunx?|npm|npx|pnpm|yarn|make|cargo|go|pytest|docker|\.\/\S+)(?=\s|$)/.test(x)) return 1
     const unquoted = x.replace(/'[^']*'|"[^"]*"/g, 'Q')
     if (/(?<![\d&=>])>+\s*(?![&\s]|\/dev\/null)\S/.test(unquoted)) return 1
     const setup = /^(?:cd|set|export|sleep|true|pwd|echo|printf|mkdir -p|exit|wait)(?:\s|$)|^\w+=\S+$/
@@ -30,8 +30,11 @@ function scan(source: string): Step[] | null {
     const steps: Step[] = []
     const stack: string[] = []
     const docs: string[] = []
-    // Sticky matching never searches ahead past unrecognized syntax. Group quoted text as one token.
-    const token = /\\[\s\S]|'[^']*'|"(?:\\[\s\S]|[^"\\])*"|`(?:\\[\s\S]|[^`\\])*`|<<<|<<-?\s*(['"]?)([\w.-]+)\1|;;|&&|\|\||[^\s;&|()<>"'`\\]+|[^\S\n]+|[\s\S]/y
+    // Sticky matches advance one cursor, including inside quoted substitutions.
+    const token = /\\[\s\S]|'[^']*'|`(?:\\[\s\S]|[^`\\])*`|\$\(|<<<|<<-?\s*(['"]?)([\w.-]+)\1|;;|&&|\|\||[^\s;&|()<>"'`\\$]+|[^\S\n]+|[\s\S]/y
+    const quoted = /\\[\s\S]|\$\(|[^"\\$]+|[\s\S]/y
+    const nesting: string[] = []
+    let nestedStart = 0
     let parens = 0
     let start = true
     let previous = ''
@@ -61,10 +64,14 @@ function scan(source: string): Step[] | null {
     }
 
     while (token.lastIndex < source.length) {
-        const match = token.exec(source)!
+        const inQuotes = nesting.at(-1) === '"'
+        const pattern = inQuotes ? quoted : token
+        pattern.lastIndex = token.lastIndex
+        const match = pattern.exec(source)!
+        token.lastIndex = pattern.lastIndex
         let word = match[0]
-        if (/^['"`]$/.test(word)) return null
-        if (word.startsWith('#') && (!match.index || /\s/.test(source[match.index - 1]))) {
+        if (!inQuotes && /^['`]$/.test(word)) return null
+        if (!inQuotes && word.startsWith('#') && (!match.index || /\s/.test(source[match.index - 1]))) {
             const end = source.indexOf('\n', match.index)
             token.lastIndex = end < 0 ? source.length : end
             continue
@@ -83,13 +90,29 @@ function scan(source: string): Step[] | null {
                         token.lastIndex = newline < 0 ? end : end + 1
                         break
                     }
-                    if (newline < 0) return null
+                    if (newline < 0) {
+                        hint ||= tellingLine(source.slice(body))
+                        token.lastIndex = end
+                        break
+                    }
                     token.lastIndex = end + 1
                 }
             }
             docs.length = 0
+            if (nesting.length) continue
             hinted += hint ? ' ' + hint + ' …' : ' …'
             text += ' …'
+        }
+
+        // A $(...) starts its own quoting context even within double quotes.
+        // Consume the entire region once, never retry from an unmatched opener.
+        if (nesting.length || word === '"' || word === '$(') {
+            if (!nesting.length) nestedStart = match.index
+            if (word === nesting.at(-1)) nesting.pop()
+            else if (word === '$(' || word === '(' && !inQuotes) nesting.push(')')
+            else if (word === '"') nesting.push('"')
+            if (nesting.length) continue
+            word = source.slice(nestedStart, token.lastIndex)
         }
 
         const background = word === '&' && source[match.index - 1] !== '>' && source[token.lastIndex] !== '>'
@@ -140,7 +163,7 @@ function scan(source: string): Step[] | null {
         hinted += word
         if (include) inner += word
     }
-    if (stack.length || parens || docs.length) return null
+    if (stack.length || parens || docs.length || nesting.length) return null
     flush('')
     return steps
 }
