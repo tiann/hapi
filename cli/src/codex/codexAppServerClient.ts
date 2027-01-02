@@ -10,41 +10,14 @@ import { resolveSelectedCodexCommand } from './utils/codexExecutable';
 import type {
     AccountRateLimitsReadResponse,
     AccountReadResponse,
-    CollaborationModeListResponse,
     InitializeParams,
     InitializeResponse,
     ModelListParams,
     ModelListResponse,
     SkillsListParams,
     SkillsListResponse,
-    ThreadStartParams,
-    ThreadStartResponse,
-    ThreadResumeParams,
-    ThreadResumeResponse,
-    ThreadForkParams,
-    ThreadForkResponse,
     ThreadReadParams,
-    ThreadReadResponse,
-    TurnStartParams,
-    TurnStartResponse,
-    TurnInterruptParams,
-    TurnInterruptResponse,
-    ThreadRollbackParams,
-    ThreadRollbackResponse,
-    TurnSteerParams,
-    TurnSteerResponse,
-    ThreadCompactStartParams,
-    ThreadCompactStartResponse,
-    ConfigReadParams,
-    ConfigReadResponse,
-    ThreadGoalSetParams,
-    ThreadGoalSetResponse,
-    ThreadGoalGetParams,
-    ThreadGoalGetResponse,
-    ThreadGoalClearParams,
-    ThreadGoalClearResponse,
-    ExperimentalFeatureEnablementSetParams,
-    ExperimentalFeatureEnablementSetResponse
+    ThreadReadResponse
 } from './appServerTypes';
 
 type JsonRpcLiteRequest = {
@@ -205,17 +178,12 @@ export class CodexAppServerClient extends JsonLineParser {
     private readonly requestHandlers = new Map<string, RequestHandler>();
     private notificationHandler: ((method: string, params: unknown) => void) | null = null;
     private transportAbandonedHandler: (() => void) | null = null;
-    private stderrHandler: ((text: string) => void) | null = null;
     private protocolError: Error | null = null;
 
     static readonly DEFAULT_TIMEOUT_MS = 14 * 24 * 60 * 60 * 1000;
 
     constructor(private readonly options: CodexAppServerClientOptions = {}) {
         super();
-    }
-
-    setStderrHandler(handler: ((text: string) => void) | null): void {
-        this.stderrHandler = handler;
     }
 
     async connect(): Promise<void> {
@@ -291,7 +259,6 @@ export class CodexAppServerClient extends JsonLineParser {
             const text = chunk.toString().trim();
             if (text.length > 0) {
                 logger.debug(`[CodexAppServer][stderr] ${text}`);
-                this.stderrHandler?.(text);
             }
         });
 
@@ -356,11 +323,6 @@ export class CodexAppServerClient extends JsonLineParser {
         return response as InitializeResponse;
     }
 
-    async readConfig(params: ConfigReadParams): Promise<ConfigReadResponse> {
-        const response = await this.sendRequest('config/read', params, { timeoutMs: 30_000 });
-        return response as ConfigReadResponse;
-    }
-
     async listModels(params?: ModelListParams): Promise<ModelListResponse> {
         const response = await this.sendRequest('model/list', params ?? {}, {
             timeoutMs: 30_000
@@ -389,46 +351,6 @@ export class CodexAppServerClient extends JsonLineParser {
         return response as SkillsListResponse;
     }
 
-    async listCollaborationModes(): Promise<CollaborationModeListResponse> {
-        const response = await this.sendRequest('collaborationMode/list', {}, {
-            timeoutMs: 30_000
-        });
-        return response as CollaborationModeListResponse;
-    }
-
-    async setExperimentalFeatureEnablement(
-        params: ExperimentalFeatureEnablementSetParams
-    ): Promise<ExperimentalFeatureEnablementSetResponse> {
-        const response = await this.sendRequest('experimentalFeature/enablement/set', params, {
-            timeoutMs: 30_000
-        });
-        return response as ExperimentalFeatureEnablementSetResponse;
-    }
-
-    async startThread(params: ThreadStartParams, options?: { signal?: AbortSignal }): Promise<ThreadStartResponse> {
-        const response = await this.sendRequest('thread/start', params, {
-            signal: options?.signal,
-            timeoutMs: CodexAppServerClient.DEFAULT_TIMEOUT_MS
-        });
-        return response as ThreadStartResponse;
-    }
-
-    async resumeThread(params: ThreadResumeParams, options?: { signal?: AbortSignal }): Promise<ThreadResumeResponse> {
-        const response = await this.sendRequest('thread/resume', params, {
-            signal: options?.signal,
-            timeoutMs: CodexAppServerClient.DEFAULT_TIMEOUT_MS
-        });
-        return response as ThreadResumeResponse;
-    }
-
-    async forkThread(params: ThreadForkParams, options?: { signal?: AbortSignal }): Promise<ThreadForkResponse> {
-        const response = await this.sendRequest('thread/fork', params, {
-            signal: options?.signal,
-            timeoutMs: CodexAppServerClient.DEFAULT_TIMEOUT_MS
-        });
-        return response as ThreadForkResponse;
-    }
-
     async supportsMethod(method: string): Promise<boolean> {
         try {
             await this.sendRequest(method, { threadId: '__hapi_capability_probe__' }, { timeoutMs: 30_000 });
@@ -447,95 +369,6 @@ export class CodexAppServerClient extends JsonLineParser {
             timeoutMs: CodexAppServerClient.DEFAULT_TIMEOUT_MS
         });
         return response as ThreadReadResponse;
-    }
-
-    async startTurn(params: TurnStartParams, options?: { signal?: AbortSignal }): Promise<TurnStartResponse> {
-        const response = await this.sendRequest('turn/start', params, {
-            signal: options?.signal,
-            timeoutMs: CodexAppServerClient.DEFAULT_TIMEOUT_MS
-        });
-        return response as TurnStartResponse;
-    }
-
-    async interruptTurn(params: TurnInterruptParams): Promise<TurnInterruptResponse> {
-        const response = await this.sendRequest('turn/interrupt', params, {
-            timeoutMs: 30_000
-        });
-        return response as TurnInterruptResponse;
-    }
-
-    /**
-     * Deprecated upstream, but still required to match Codex's native
-     * safety-buffering retry flow. Keep the protocol call isolated here so it
-     * can be replaced when app-server exposes a successor.
-     */
-    async rollbackThread(params: ThreadRollbackParams): Promise<ThreadRollbackResponse> {
-        const response = await this.sendRequest('thread/rollback', params, {
-            timeoutMs: 30_000
-        });
-        return response as ThreadRollbackResponse;
-    }
-
-    async steerTurn(
-        params: TurnSteerParams,
-        options?: { signal?: AbortSignal }
-    ): Promise<{ dispatched: Promise<void>; completed: Promise<TurnSteerResponse> }> {
-        // Dispatch/complete split: the caller awaits acceptance before
-        // reporting success. Bound the wait below the hub's 30s RPC timeout so
-        // a lost response cannot strand the row in dispatching — a timeout is
-        // indeterminate and funnels into thread reconciliation.
-        const request = await this.sendRequestWithDispatch('turn/steer', params, {
-            signal: options?.signal,
-            timeoutMs: 20_000
-        });
-        return {
-            dispatched: request.dispatched,
-            completed: request.completed.then((response) => response as TurnSteerResponse)
-        };
-    }
-
-    async compactThread(
-        params: ThreadCompactStartParams,
-        options?: { signal?: AbortSignal }
-    ): Promise<ThreadCompactStartResponse> {
-        const response = await this.sendRequest('thread/compact/start', params, {
-            signal: options?.signal,
-            timeoutMs: CodexAppServerClient.DEFAULT_TIMEOUT_MS
-        });
-        return response as ThreadCompactStartResponse;
-    }
-
-    async setThreadGoal(
-        params: ThreadGoalSetParams,
-        options?: { signal?: AbortSignal }
-    ): Promise<ThreadGoalSetResponse> {
-        const response = await this.sendRequest('thread/goal/set', params, {
-            signal: options?.signal,
-            timeoutMs: 30_000
-        });
-        return response as ThreadGoalSetResponse;
-    }
-
-    async getThreadGoal(
-        params: ThreadGoalGetParams,
-        options?: { signal?: AbortSignal }
-    ): Promise<ThreadGoalGetResponse> {
-        const response = await this.sendRequest('thread/goal/get', params, {
-            signal: options?.signal,
-            timeoutMs: 30_000
-        });
-        return response as ThreadGoalGetResponse;
-    }
-
-    async clearThreadGoal(
-        params: ThreadGoalClearParams,
-        options?: { signal?: AbortSignal }
-    ): Promise<ThreadGoalClearResponse> {
-        const response = await this.sendRequest('thread/goal/clear', params, {
-            signal: options?.signal,
-            timeoutMs: 30_000
-        });
-        return response as ThreadGoalClearResponse;
     }
 
     async disconnect(options?: { gracefulTimeoutMs?: number }): Promise<void> {

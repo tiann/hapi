@@ -47,6 +47,3 @@ function buildCodexTitleInstruction(env: NodeJS.ProcessEnv): string {
 export function getCodexSystemPrompt(env: NodeJS.ProcessEnv = process.env): string {
     return withSessionSummaryInstruction(withSessionJobInstruction(buildCodexTitleInstruction(env)), env)
 }
-
-/** Alias kept for existing call sites / tests that expect a string constant name. */
-export const codexSystemPrompt = TITLE_INSTRUCTION

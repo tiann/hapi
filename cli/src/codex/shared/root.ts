@@ -16,7 +16,7 @@ import { ImplementCodexPlanRequestSchema, type ImplementCodexPlanResult } from '
 import { CodexAppServerClient, isIndeterminateError } from '../codexAppServerClient';
 import type { SkillMetadata } from '../appServerTypes';
 import { buildHapiMcpBridge, type HapiMcpBridge } from '../utils/buildHapiMcpBridge';
-import { buildUserInputFromMessage } from '../utils/appServerConfig';
+import { buildUserInputFromMessage } from '../utils/userInput';
 import { resolveCodexPermissionModeConfig } from '../utils/permissionModeConfig';
 import { resolveCodexSlashCommand } from '../utils/slashCommands';
 import { parseReasoningEffortValue } from '../utils/reasoningEffort';

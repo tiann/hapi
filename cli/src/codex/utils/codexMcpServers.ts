@@ -9,7 +9,3 @@
 export interface CodexMcpServerConfig {
     [key: string]: unknown;
 }
-
-export type CodexMcpServersConfig = Record<string, CodexMcpServerConfig>;
-
-export const HAPI_MCP_SERVER_NAME = 'hapi';
