@@ -1,3 +1,4 @@
+import { compareSessionsByOrderKeyDesc } from '@hapi/protocol'
 import type { SessionSummary } from '@/types/api'
 import { hasAgentForegroundWork, hasInProgressJobSession } from '@/lib/sessionInProgress'
 
@@ -120,4 +121,28 @@ export function summarizeGroupMembers(
         if (isUnread(member)) status.unread += 1
     }
     return status
+}
+
+export type GroupTarget = {
+    session: SessionSummary
+    memberCount: number
+}
+
+/**
+ * Where a session can move: sessions that already lead a group first, newest
+ * first within each part.
+ */
+export function listGroupTargets(
+    sessions: readonly SessionSummary[],
+    session: SessionSummary
+): GroupTarget[] {
+    const membersByLeader = collectGroupMembers(sessions)
+    return sessions
+        .filter(entry => entry.id !== session.id
+            && entry.id !== session.metadata?.groupLeaderId
+            && entry.metadata?.lifecycleState !== 'archived'
+            && !entry.metadata?.groupLeaderId)
+        .map(entry => ({ session: entry, memberCount: membersByLeader.get(entry.id)?.length ?? 0 }))
+        .sort((a, b) => Number(b.memberCount > 0) - Number(a.memberCount > 0)
+            || compareSessionsByOrderKeyDesc(a.session, b.session))
 }

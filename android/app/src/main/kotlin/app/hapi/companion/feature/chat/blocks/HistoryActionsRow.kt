@@ -1,15 +1,23 @@
 package app.hapi.companion.feature.chat.blocks
 
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.wrapContentHeight
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import app.hapi.companion.R
 import app.hapi.companion.feature.chat.ChatHistoryGate
@@ -66,6 +74,22 @@ fun HistoryActionsRow(
                 onClick = { localId?.let(interactions.requestForkAtMessage) },
             )
             null -> Unit
+        }
+        if (actions.forkBefore) {
+            // Spelled out: next to the fork glyph an icon alone would not say
+            // which of the two leaves this message out.
+            Text(
+                text = stringResource(R.string.chat_history_fork_before),
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.hapi.textSecondary,
+                modifier = Modifier
+                    .clip(CircleShape)
+                    .clickable(role = Role.Button) { localId?.let(interactions.requestForkAtMessage) }
+                    .heightIn(min = 28.dp)
+                    .wrapContentHeight()
+                    .padding(horizontal = 8.dp)
+                    .testTag("chat-message-fork-before"),
+            )
         }
         if (actions.rewind) {
             HistoryActionGlyph(
