@@ -508,7 +508,7 @@ process.exit(2)
                 remainingPercent: 0,
                 resetsAt: null
             },
-            expect.objectContaining({ id: 'claude-seven_day_fable', label: 'Weekly (7d, fable)', window: 'weekly', usedPercent: 50 })
+            expect.objectContaining({ id: 'claude-seven_day_fable', label: 'Weekly (7d, fable)', group: 'fable', window: 'weekly', usedPercent: 50 })
         ])
         expect(extractClaudeUsageBuckets(null)).toEqual([])
         expect(extractClaudeUsageBuckets({ five_hour: { utilization: null, resets_at: null }, seven_day: null })).toEqual([])

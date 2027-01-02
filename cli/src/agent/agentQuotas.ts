@@ -425,8 +425,10 @@ export function recordCodexRateLimitsUpdate(params: unknown, env: NodeJS.Process
     }
 }
 
-function describeClaudeRateLimitWindow(rateLimitType: string): { window: string; label: string } {
+function describeClaudeRateLimitWindow(rateLimitType: string): { window: string; label: string; group: string | null } {
     const lowerType = rateLimitType.toLowerCase()
+    // The model of a single-model weekly limit, which keeps it apart from the account-wide windows.
+    const group = lowerType.startsWith('seven_day_') ? lowerType.slice('seven_day_'.length) : null
     const window = lowerType.includes('5h') || lowerType.includes('five_hour')
         ? '5h'
         : lowerType.includes('7d') || lowerType.includes('seven_day') || lowerType.includes('week')
@@ -435,9 +437,9 @@ function describeClaudeRateLimitWindow(rateLimitType: string): { window: string;
     const label = window === '5h'
         ? '5h window'
         : window === 'weekly'
-            ? `Weekly (7d${lowerType.startsWith('seven_day_') ? `, ${lowerType.slice('seven_day_'.length)}` : ''})`
+            ? `Weekly (7d${group ? `, ${group}` : ''})`
             : `Limit (${rateLimitType})`
-    return { window, label }
+    return { window, label, group }
 }
 
 export function recordClaudeRateLimitEvent(
@@ -476,12 +478,12 @@ export function recordClaudeRateLimitEvent(
         ? 100
         : clampPercent(effectiveUtilization <= 1 ? effectiveUtilization * 100 : effectiveUtilization)
     const remainingPercent = clampPercent(100 - usedPercent)
-    const { window, label } = describeClaudeRateLimitWindow(rateLimitType)
+    const { window, label, group } = describeClaudeRateLimitWindow(rateLimitType)
 
     const bucketRecord: LiveClaudeBucketRecord = {
         id: `claude-${rateLimitType}`,
         label,
-        group: null,
+        group,
         window,
         usedPercent,
         remainingPercent,
@@ -974,11 +976,11 @@ export function extractClaudeUsageBuckets(rateLimits: unknown): AgentQuotaBucket
         const utilization = asFiniteNumber(entry?.utilization)
         if (!entry || utilization === null) continue
         const usedPercent = clampPercent(utilization)
-        const { window, label } = describeClaudeRateLimitWindow(key)
+        const { window, label, group } = describeClaudeRateLimitWindow(key)
         buckets.push({
             id: `claude-${key}`,
             label,
-            group: null,
+            group,
             window,
             usedPercent,
             remainingPercent: clampPercent(100 - usedPercent),

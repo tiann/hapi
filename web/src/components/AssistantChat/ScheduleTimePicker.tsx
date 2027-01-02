@@ -48,17 +48,12 @@ function defaultCustomTime(now: number): string {
 
 /** Validate a specific datetime (epoch ms) against now.
  * Returns null if valid, or a translation key string if invalid.
- *
- * A 30-second grace period is allowed for values slightly in the past:
- * datetime-local inputs have minute resolution, so the selected minute can
- * become "in the past" by the time the user clicks Submit.  This avoids a
- * frustrating stale-invalid UX with no visible error cause. */
+ * A time that has passed is rejected, because the composer drops it and would send at once. */
 export function validateSpecificDatetime(
     value: number,
     now: number
 ): 'scheduleErrorPast' | 'scheduleErrorTooFar' | null {
-    const GRACE_MS = 30_000 // 30 seconds
-    if (value < now - GRACE_MS) return 'scheduleErrorPast'
+    if (value <= now) return 'scheduleErrorPast'
     const maxFuture = now + 7 * 24 * 60 * 60 * 1000
     if (value > maxFuture) return 'scheduleErrorTooFar'
     return null
@@ -147,8 +142,7 @@ function selectResetBuckets(response: AgentQuotasResponse, { agentFlavor, model 
     const account = response.accounts.find((entry) => entry.agent === 'claude' && entry.status === 'ok')
     return account?.buckets.filter((bucket) => {
         if (bucket.window !== '5h' && bucket.window !== 'weekly') return false
-        const limitModel = bucket.id.split('claude-seven_day_')[1]
-        return !limitModel || model?.includes(limitModel)
+        return !bucket.group || bucket.group.split(/[^a-z0-9]+/).every((word) => model?.toLowerCase().includes(word))
     }) ?? []
 }
 

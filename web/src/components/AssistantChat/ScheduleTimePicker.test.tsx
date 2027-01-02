@@ -54,8 +54,8 @@ describe('ScheduleTimePicker interactions', () => {
     it("waits for the reading, then schedules 1 to 5 minutes after the model's own limit resets", async () => {
         const hour = 60 * 60_000
         const resetsAt = Date.now() + 50 * hour
-        const bucket = (id: string, window: string, usedPercent: number, reset: number) =>
-            ({ id: `claude-${id}`, label: id, window, usedPercent, remainingPercent: 100 - usedPercent, resetsAt: reset })
+        const bucket = (id: string, window: string, usedPercent: number, reset: number, group: string | null = null) =>
+            ({ id: `claude-${id}`, label: id, group, window, usedPercent, remainingPercent: 100 - usedPercent, resetsAt: reset })
         let finishReading = (_reading: unknown) => {}
         getMachineAgentQuotas.mockReturnValue(new Promise((resolve) => { finishReading = resolve }))
         const { onSchedule } = renderPicker({ machineId: 'm1', agentFlavor: 'claude', model: 'claude-opus-5-6' })
@@ -70,10 +70,10 @@ describe('ScheduleTimePicker interactions', () => {
                 status: 'ok',
                 updatedAt: 0,
                 buckets: [
-                    bucket('seven_day_sonnet', 'weekly', 100, resetsAt + 9 * hour),
+                    bucket('seven_day_sonnet', 'weekly', 100, resetsAt + 9 * hour, 'sonnet'),
                     bucket('five_hour', '5h', 100, Date.now() + 2 * hour),
                     bucket('seven_day', 'weekly', 60, resetsAt - hour),
-                    bucket('seven_day_opus', 'weekly', 100, resetsAt),
+                    bucket('seven_day_opus', 'weekly', 100, resetsAt, 'opus'),
                 ],
             }],
         })
@@ -85,7 +85,7 @@ describe('ScheduleTimePicker interactions', () => {
         expect(ms - resetsAt).toBeLessThanOrEqual(5 * 60_000)
 
         // The panel stayed open until that time passed: nothing is scheduled and the option goes away.
-        vi.spyOn(Date, 'now').mockReturnValue(resetsAt + 10 * 60_000)
+        vi.spyOn(Date, 'now').mockReturnValue(ms + 1000)
         fireEvent.click(option)
         expect(onSchedule).toHaveBeenCalledTimes(1)
         expect(screen.queryByText('After limit reset')).toBeNull()

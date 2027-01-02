@@ -32,7 +32,7 @@ describe('validateSpecificDatetime', () => {
 
     it('returns error key for a past datetime', () => {
         const now = Date.now()
-        const past = now - 60 * 1000
+        const past = now - 1000
         expect(validateSpecificDatetime(past, now)).toBe('scheduleErrorPast')
     })
 
@@ -46,20 +46,6 @@ describe('validateSpecificDatetime', () => {
         const now = Date.now()
         const boundary = now + 1000
         expect(validateSpecificDatetime(boundary, now)).toBeNull()
-    })
-
-    // #9: 30-second grace period — datetime-local minute resolution means the
-    // selected minute can become "in the past" by the time the user clicks.
-    it('#9 grace period: returns null for datetime up to 30s in the past (click delay)', () => {
-        const now = Date.now()
-        const slightlyPast = now - 29_000 // 29 seconds ago — within grace
-        expect(validateSpecificDatetime(slightlyPast, now)).toBeNull()
-    })
-
-    it('#9 grace period: returns error for datetime more than 30s in the past', () => {
-        const now = Date.now()
-        const tooOld = now - 31_000 // 31 seconds ago — beyond grace
-        expect(validateSpecificDatetime(tooOld, now)).toBe('scheduleErrorPast')
     })
 })
 
