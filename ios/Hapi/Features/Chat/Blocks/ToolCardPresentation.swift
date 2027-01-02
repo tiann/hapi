@@ -85,7 +85,7 @@ func codexAction(_ input: JSONValue?) -> JSONValue? {
 private func terminalPresentation(_ tool: ChatToolCall, basePath: String?, width: TerminalWidth) -> ToolCardPresentation {
     let input = tool.input
     let raw = chatTerminalCommand(input) ?? ""
-    let action = tool.name == "CodexBash" ? codexAction(input) : nil
+    let action = toolPresentationName(tool.name) == "CodexBash" ? codexAction(input) : nil
     let type = field(action, "type")
     let read = type == "read" ? field(action, "name") : nil
     let title = [field(input, "description"), tool.description]

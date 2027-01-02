@@ -30,15 +30,18 @@ struct ToolCallBlockView: View {
             if block.tool.permission?.status == .pending, let line = presentation.line,
                let command = chatTerminalCommand(block.tool.input) {
                 // Never rely on a clipped summary to approve a command.
-                ViewThatFits(in: .horizontal) {
-                    if line.text == command && (presentation.commandTitle || presentation.subtitle != nil) {
+                let fullInput = VStack(alignment: .leading, spacing: 0) {
+                    headerRow(presentation)
+                    ToolTextContent(language: "bash", code: command)
+                        .padding(.horizontal, 12)
+                }
+                if line.text == command && (presentation.commandTitle || presentation.subtitle != nil) {
+                    ViewThatFits(in: .horizontal) {
                         headerRow(presentation).fixedSize(horizontal: true, vertical: true)
+                        fullInput
                     }
-                    VStack(alignment: .leading, spacing: 0) {
-                        headerRow(presentation)
-                        ToolTextContent(language: "bash", code: command)
-                            .padding(.horizontal, 12)
-                    }
+                } else {
+                    fullInput
                 }
             } else {
                 headerRow(presentation)

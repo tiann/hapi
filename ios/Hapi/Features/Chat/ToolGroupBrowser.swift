@@ -12,13 +12,14 @@ struct ToolGroupBrowser: View {
     let selectTool: (String) -> Void
     let close: () -> Void
     @State private var positionedInitially = false
+    @Environment(\.horizontalSizeClass) private var sizeClass
     @Environment(\.hapiTheme) private var theme
 
     var body: some View {
         ScrollViewReader { proxy in
             List {
                 ForEach(group.tools, id: \.id) { block in
-                    ToolSummaryRow(presentation: toolSummaryPresentation(block.tool, basePath: basePath, width: .row),
+                    ToolSummaryRow(presentation: toolSummaryPresentation(block.tool, basePath: basePath, width: sizeClass == .regular ? .wide : .row),
                                    state: block.tool.state) {
                         selectTool(block.id)
                     }

@@ -94,7 +94,7 @@ private val cd = Regex("""^cd[ \t]+(?:'([^']+)'|"([^"$`\\]+)"|([\w./~][\w./~-]*)
 internal fun terminalPresentation(tool: ChatToolCall, basePath: String?, width: TerminalWidth, fallback: String): ToolCardPresentation {
     val input = tool.input
     val raw = terminalCommand(input).orEmpty()
-    val action = if (tool.name == "CodexBash") codexAction(input) else null
+    val action = if (toolPresentationName(tool.name) == "CodexBash") codexAction(input) else null
     val type = action?.get("type").asStringOrNull()
     val read = if (type == "read") action?.get("name").asStringOrNull() else null
     val title = listOfNotNull(getInputStringAny(input, listOf("description")), tool.description)
@@ -420,7 +420,10 @@ private fun toolCardPresentation(
 
 
 /** Transcript labels have a layout budget independent of recorded input size. */
-internal fun toolSummaryPresentation(tool: ChatToolCall, basePath: String?, res: Resources, width: TerminalWidth = TerminalWidth.Phone): ToolCardPresentation {
+internal fun toolSummaryPresentation(
+    tool: ChatToolCall, basePath: String?, res: Resources, width: TerminalWidth,
+    previewOnly: Boolean = false,
+): ToolCardPresentation {
     val name = toolPresentationName(tool.name)
     val fileAction = when (name) {
         "Read", "NotebookRead" -> R.string.tool_read_file
@@ -439,13 +442,23 @@ internal fun toolSummaryPresentation(tool: ChatToolCall, basePath: String?, res:
     // the original tail and bounds retained steps and displayed text instead.
     fun bounded(value: JsonElement?, depth: Int = 0): JsonElement? = when {
         depth > 3 -> null
-        value is JsonPrimitive && value.isString -> JsonPrimitive(value.content.take(240))
+        value is JsonPrimitive && value.isString -> JsonPrimitive(value.content.take(240).dropLastWhile { it.isHighSurrogate() })
         value is JsonObject -> JsonObject(value.entries.take(32).mapNotNull { (key, item) -> bounded(item, depth + 1)?.let { key to it } }.toMap())
         value is JsonArray -> JsonArray(value.take(8).mapNotNull { bounded(it, depth + 1) })
         else -> value
     }
-    val presentation = toolCardPresentation(tool, width, tool.copy(input = bounded(tool.input), description = tool.description?.take(240), result = null), basePath, res)
+    val preview = tool.copy(input = bounded(tool.input), description = tool.description?.take(240), result = null)
+    val presentation = toolCardPresentation(if (previewOnly) preview else tool, width, preview, basePath, res)
     if (presentation.line != null) return presentation
     return presentation.copy(title = presentation.title.take(240),
         subtitle = presentation.subtitle?.take(240)?.split(Regex("\\s+"))?.joinToString(" ")?.takeIf { it != presentation.title })
+}
+
+// Avoid copying or joining unbounded argv just to decide where to scan.
+internal fun hasLargeCommand(input: JsonElement?): Boolean {
+    val limit = 4096
+    if ((getInputStringAny(input, listOf("command", "cmd"))?.length ?: 0) > limit) return true
+    if ((getInputStringAny(codexAction(input), listOf("command"))?.length ?: 0) > limit) return true
+    val args = input.asObjectOrNull()?.get("command") as? JsonArray ?: return false
+    return args.size > 128 || args.sumOf { it.asStringOrNull()?.length?.toLong() ?: 0L } > limit
 }

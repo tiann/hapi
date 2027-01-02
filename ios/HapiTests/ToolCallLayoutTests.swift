@@ -79,6 +79,14 @@ final class ToolCallLayoutTests: XCTestCase {
         XCTAssertNotEqual(original, .group(ToolGroupPresentation(group)))
     }
 
+    func testPendingApprovalIncludesTheUnabridgedScript() {
+        var pending = block(name: "Bash", command: script)
+        let collapsed = height(of: pending, size: .large)
+        pending.tool.state = .pending
+        pending.tool.permission = ToolPermission(id: "approval", status: .pending)
+        XCTAssertGreaterThan(height(of: pending, size: .large), collapsed + 1000)
+    }
+
     func testInspectorCommandKeepsTheCompleteScript() {
         for name in ["Bash", "CodexBash", "exec_command", "functions.exec_command"] {
             let longBlock = block(name: name, command: script)

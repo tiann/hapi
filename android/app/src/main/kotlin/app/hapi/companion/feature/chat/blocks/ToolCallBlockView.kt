@@ -1,5 +1,12 @@
 package app.hapi.companion.feature.chat.blocks
 
+import androidx.compose.runtime.key
+import androidx.compose.runtime.produceState
+import app.hapi.companion.feature.chat.ToolCardPresentation
+import app.hapi.companion.feature.chat.hasLargeCommand
+import app.hapi.companion.feature.chat.toolSummaryPresentation
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import app.hapi.companion.feature.chat.TerminalWidth
 import app.hapi.companion.feature.chat.TerminalLine
 import androidx.compose.ui.platform.LocalWindowInfo
@@ -74,13 +81,28 @@ fun ToolCallBlockView(block: ToolCallBlock, basePath: String?, modifier: Modifie
 }
 
 @Composable
+internal fun rememberToolSummary(tool: ChatToolCall, basePath: String?, grouped: Boolean = false): ToolCardPresentation {
+    val resources = LocalContext.current.resources
+    val wide = LocalWindowInfo.current.containerSize.width > with(LocalDensity.current) { 640.dp.roundToPx() }
+    val width = when {
+        wide -> TerminalWidth.Wide
+        grouped -> TerminalWidth.Row
+        else -> TerminalWidth.Phone
+    }
+    // Recycled rows must not keep the previous call's label while scanning.
+    return key(tool.name, tool.input, tool.description, basePath, resources, width) {
+        val large = remember { hasLargeCommand(tool.input) }
+        val preview = remember { toolSummaryPresentation(tool, basePath, resources, width, previewOnly = large) }
+        if (!large) preview else produceState(preview) {
+            value = withContext(Dispatchers.Default) { toolSummaryPresentation(tool, basePath, resources, width) }
+        }.value
+    }
+}
+
+@Composable
 private fun ActivityToolCard(block: ToolCallBlock, basePath: String?, modifier: Modifier, processSteps: Int?) {
     val tool = block.tool
-    val resources = LocalContext.current.resources
-    val width = if (LocalWindowInfo.current.containerSize.width >= with(LocalDensity.current) { 600.dp.roundToPx() }) TerminalWidth.Wide else TerminalWidth.Phone
-    val presentation = remember(tool.name, tool.input, tool.description, basePath, resources, width) {
-        app.hapi.companion.feature.chat.toolSummaryPresentation(tool, basePath, resources, width)
-    }
+    val presentation = rememberToolSummary(tool, basePath)
     val inspection = app.hapi.companion.feature.chat.LocalChatInspection.current
     val steps = processSteps ?: block.children.size.takeIf { app.hapi.companion.feature.chat.opensToolProcess(block) }
     val planProposal = isPlanProposalTool(tool.name)
