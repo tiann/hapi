@@ -3059,12 +3059,10 @@ export class SessionCache {
                     }
                 }
 
-                const groupSessionIds = this.transferSessionMetadataAndGroup(
-                    oldSessionId,
-                    newSessionId,
-                    namespace,
-                    options.deleteOldSession
-                )
+                this.transferSessionMetadata(oldSessionId, newSessionId, namespace, options.deleteOldSession)
+                const groupSessionIds = options.deleteOldSession
+                    ? this.transferGroupMembership(oldSessionId, newSessionId, namespace)
+                    : []
                 const applyNotifyCacheUpdate = this.transferMergedSessionFields(
                     oldSessionId,
                     newSessionId,
@@ -3215,12 +3213,12 @@ export class SessionCache {
         }
     }
 
-    private transferSessionMetadataAndGroup(
+    private transferSessionMetadata(
         oldSessionId: string,
         newSessionId: string,
         namespace: string,
         deleteOldSession: boolean
-    ): string[] {
+    ): void {
         let metadataTransferred = false
         for (let attempt = 0; attempt < METADATA_RETRY_ATTEMPTS; attempt += 1) {
             const source = this.store.sessions.getSessionByNamespace(oldSessionId, namespace)
@@ -3237,9 +3235,6 @@ export class SessionCache {
             if (result.result === 'error') break
         }
         if (!metadataTransferred) throw new Error('Failed to preserve session metadata during merge')
-        return deleteOldSession
-            ? this.transferGroupMembership(oldSessionId, newSessionId, namespace)
-            : []
     }
 
     /** Preserve the incremental merge ordering for callers without an identity guard. */
@@ -3259,14 +3254,7 @@ export class SessionCache {
             throw new Error('Session not found for merge')
         }
 
-        for (const sessionId of this.transferSessionMetadataAndGroup(
-            oldSessionId,
-            newSessionId,
-            namespace,
-            options.deleteOldSession
-        )) {
-            this.refreshSession(sessionId)
-        }
+        this.transferSessionMetadata(oldSessionId, newSessionId, namespace, options.deleteOldSession)
 
         const movedMessages = this.store.messages.mergeSessionMessages(oldSessionId, newSessionId)
         this.syncReadState(newSessionId)
@@ -3378,6 +3366,10 @@ export class SessionCache {
         )?.()
 
         if (options.deleteOldSession) {
+            // After the last await: a group change on the old id during the merge is carried over.
+            for (const sessionId of this.transferGroupMembership(oldSessionId, newSessionId, namespace)) {
+                this.refreshSession(sessionId)
+            }
             // Deleting the row cascades to its turns; they're the new row's history now.
             this.store.turns.transferSession(oldSessionId, newSessionId)
             // Write the redirect before the row disappears so a concurrent

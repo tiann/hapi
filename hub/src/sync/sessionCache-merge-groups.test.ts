@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'bun:test'
+import { describe, expect, it, spyOn } from 'bun:test'
 import { Store } from '../store'
 import type { EventPublisher } from './eventPublisher'
 import { SessionCache } from './sessionCache'
@@ -20,7 +20,7 @@ function setup() {
     const leaderOf = (sessionId: string) =>
         (store.sessions.getSessionByNamespace(sessionId, 'default')?.metadata as { groupLeaderId?: string } | null)
             ?.groupLeaderId
-    return { cache, make, leaderOf }
+    return { store, cache, make, leaderOf }
 }
 
 describe('mergeSessions keeps session groups together', () => {
@@ -87,5 +87,47 @@ describe('mergeSessions keeps session groups together', () => {
 
         expect(leaderOf(member.id)).toBe(leader.id)
         expect(leaderOf(other.id)).toBeUndefined()
+    })
+
+    it.each(['leave', 'move', 'join under it'] as const)('carries over a group change made during the merge: %s', async (change) => {
+        const { store, cache, make, leaderOf } = setup()
+        const leader = make('leader')
+        const other = make('other')
+        const old = make('old', change === 'join under it' ? undefined : leader.id)
+        const resumed = make('resumed')
+        store.scratchlist.create(old.id, 'note', {
+            entryId: 'note-1',
+            attachments: [{ id: 'att-1', filename: 'a.png', mimeType: 'image/png', size: 4, path: `hub://scratchlist/${old.id}/att-1-a.png` }]
+        })
+        const storage = await import('../scratchlistAttachments/storage')
+        let release!: () => void
+        const gate = new Promise<void>((resolve) => { release = resolve })
+        const move = spyOn(storage, 'moveScratchlistAttachmentFilesForSession').mockImplementation(async (_home, _ns, _from, _to, attachments) => {
+            await gate
+            return attachments
+        })
+        const remove = spyOn(storage, 'deleteScratchlistSessionAttachmentDir').mockResolvedValue(undefined)
+        try {
+            const merge = cache.mergeSessions(old.id, resumed.id, 'default')
+            for (let i = 0; i < 50 && move.mock.calls.length === 0; i += 1) await Bun.sleep(1)
+            expect(move).toHaveBeenCalled()
+
+            const result = change === 'leave' ? cache.changeGroup(old.id, { action: 'leave' }, 'default')
+                : change === 'move' ? cache.changeGroup(old.id, { action: 'join', leaderId: other.id }, 'default')
+                    : cache.changeGroup(other.id, { action: 'join', leaderId: old.id }, 'default')
+            expect(result.ok).toBe(true)
+            release()
+            await merge
+        } finally {
+            move.mockRestore()
+            remove.mockRestore()
+        }
+
+        if (change === 'join under it') {
+            expect(leaderOf(other.id)).toBe(resumed.id)
+            expect(cache.getSession(other.id)?.metadata?.groupLeaderId).toBe(resumed.id)
+        } else {
+            expect(leaderOf(resumed.id)).toBe(change === 'leave' ? undefined : other.id)
+        }
     })
 })
