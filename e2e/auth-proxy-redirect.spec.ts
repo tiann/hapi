@@ -259,19 +259,26 @@ test('the chat resumes after signing in from another tab once its expired token 
     await expect(page.getByText('Message behind the gateway').last()).toBeVisible()
 })
 
-test('a page without requests of its own notices that the sign-in is back', async ({ page }) => {
-    await openChat(page)
-    await page.goto(`${origin}/settings/chat`)
-    await expect(page.getByRole('heading').first()).toBeVisible()
-    signedIn = false
-    for (const open of streams) open.end()
-    await advance(page, 60)
-    await expect(banner(page)).toBeVisible()
+for (const stalls of [false, true]) {
+    test(`a page without requests of its own notices the redirects and their end ${stalls ? 'when the provider does not answer' : 'by itself'}`, async ({ page }) => {
+        await openChat(page)
+        await page.goto(`${origin}/settings/chat`)
+        await expect(page.getByRole('heading').first()).toBeVisible()
+        providerStalls = stalls
+        signedIn = false
+        for (const open of streams) open.end()
+        await advance(page, 60)
+        await expect(banner(page)).toBeVisible()
 
-    signedIn = true
-    await advance(page, 35)
-    await expect(banner(page)).toBeHidden()
-})
+        redirects = []
+        await advance(page, 300)
+        expect(redirects.length).toBeLessThanOrEqual(12)
+
+        signedIn = true
+        await advance(page, 35)
+        await expect(banner(page)).toBeHidden({ timeout: 20_000 })
+    })
+}
 
 for (const status of [200, 401]) {
     test(`a readable sign-in page that answers ${status} pauses requests and does not resume them`, async ({ page }) => {

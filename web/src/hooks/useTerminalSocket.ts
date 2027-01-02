@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Manager, type Socket } from 'socket.io-client'
-import type { AuthProxyGate } from '@/api/authProxy'
+import type { ApiClient } from '@/api/client'
 import { pauseSocketWhileRedirected } from '@/lib/redirectPausedSocket'
 
 type TerminalConnectionState =
@@ -14,7 +14,7 @@ type UseTerminalSocketOptions = {
     token: string
     sessionId: string
     terminalId: string
-    redirectGate?: AuthProxyGate
+    api?: ApiClient | null
 }
 
 type TerminalReadyPayload = {
@@ -49,8 +49,8 @@ export function useTerminalSocket(options: UseTerminalSocketOptions): {
     const [state, setState] = useState<TerminalConnectionState>({ status: 'idle' })
     const socketRef = useRef<Socket | null>(null)
     const connectionRef = useRef<ReturnType<typeof pauseSocketWhileRedirected> | null>(null)
-    const redirectGateRef = useRef(options.redirectGate)
-    redirectGateRef.current = options.redirectGate
+    const apiRef = useRef(options.api)
+    apiRef.current = options.api
     const outputHandlerRef = useRef<(data: string) => void>(() => {})
     const exitHandlerRef = useRef<(code: number | null, signal: string | null) => void>(() => {})
     const sessionIdRef = useRef(options.sessionId)
@@ -77,7 +77,6 @@ export function useTerminalSocket(options: UseTerminalSocketOptions): {
             }
             return
         }
-        socket.auth = { token: options.token }
         // The hub may have rejected an inactive socket because of the old token.
         if (socket.connected || !socket.active) {
             socket.disconnect()
@@ -113,7 +112,6 @@ export function useTerminalSocket(options: UseTerminalSocketOptions): {
 
         if (socketRef.current) {
             const socket = socketRef.current
-            socket.auth = { token }
             if (socket.connected) {
                 emitCreate(socket, { cols, rows })
             } else {
@@ -136,11 +134,12 @@ export function useTerminalSocket(options: UseTerminalSocketOptions): {
             autoConnect: false
         })
         const socket = manager.socket('/terminal', {
-            auth: { token }
+            // Read for each handshake: after redirects, the socket connects before React passes on a renewed token.
+            auth: (send) => send({ token: apiRef.current?.getAuthToken() || tokenRef.current })
         })
 
         socketRef.current = socket
-        connectionRef.current = pauseSocketWhileRedirected(socket, redirectGateRef.current)
+        connectionRef.current = pauseSocketWhileRedirected(socket, apiRef.current?.redirectGate)
         setState({ status: 'connecting' })
 
         socket.on('connect', () => {

@@ -347,6 +347,9 @@ function AppInner() {
         return invalidationKeys
     }, [api, queryClient, refreshHubHealth, selectedSessionId, startSync, endSync, reportSseConnect])
 
+    // A stream doesn't say whether it failed because of a redirect.
+    const checkForRedirect = useCallback(() => { void api?.redirectGate?.check() }, [api])
+
     const handleSseDisconnect = useCallback((reason: string) => {
         // Only show reconnecting banner if we've already connected once
         if (!isFirstConnectRef.current) {
@@ -354,8 +357,10 @@ function AppInner() {
         }
         if (reason === 'closed') {
             handleSseClosed()
+        } else {
+            checkForRedirect()
         }
-    }, [handleSseClosed, reportSseDisconnect])
+    }, [checkForRedirect, handleSseClosed, reportSseDisconnect])
 
     const handleSseEvent = useCallback((event: SyncEvent) => {
         if (event.type !== 'messages-invalidated') {
@@ -492,6 +497,7 @@ function AppInner() {
         scope: 'full',
         paused: isRedirected,
         onConnect: handleSessionSseConnect,
+        onDisconnect: checkForRedirect,
         onEvent: handleSseEvent
     })
 

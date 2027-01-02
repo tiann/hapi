@@ -44,7 +44,7 @@ export function AgentTerminalView(props: AgentTerminalViewProps) {
         baseUrl,
         token,
         sessionId,
-        redirectGate: api?.redirectGate,
+        api,
     })
 
     // Raw keystrokes (terminal typing AND quick keys) share one sticky-modifier
