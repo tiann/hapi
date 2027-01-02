@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type CSSProperties } from 'react'
+import { flushSync } from 'react-dom'
 import type { ToolCallMessagePartProps } from '@assistant-ui/react'
 import type { ChatBlock } from '@/chat/types'
 import type { DisplayLinksBlock, GeneratedImageBlock, ToolCallBlock } from '@/chat/types'
@@ -12,12 +13,14 @@ import { MarkdownRenderer } from '@/components/MarkdownRenderer'
 import { MessageStatusIndicator } from '@/components/AssistantChat/messages/MessageStatusIndicator'
 import { ToolCard } from '@/components/ToolCard/ToolCard'
 import { useHappyChatContext } from '@/components/AssistantChat/context'
+import { useChatCodeWrapScroll } from '@/components/AssistantChat/code-wrap-scroll-context'
 import { CliOutputBlock } from '@/components/CliOutputBlock'
 import { UserBubbleContent, getUserBubbleClassName, shouldShowMessageStatus } from '@/components/AssistantChat/messages/user-bubble'
 import { ImagePreview } from '@/components/ImagePreview'
 import { FileIcon } from '@/components/FileIcon'
 import { useTranslation } from '@/lib/use-translation'
 import { useOpenExternalLinksInNewTab } from '@/hooks/useOpenExternalLinksInNewTab'
+import { restoreCodeWrapScroll } from '@/lib/code-wrap-scroll'
 import { inlineMediaLabelKey, isInlineAudioMimeType, isInlineImageMimeType, isInlineVideoMimeType } from '@/lib/generatedInlineMedia'
 
 function isToolCallBlock(value: unknown): value is ToolCallBlock {
@@ -129,13 +132,47 @@ export function computeTinyImageScale(width: number, height: number): number {
     return Math.min(MIN_INLINE_IMAGE_DIMENSION / maxDim, 16)
 }
 
+/** Resolves once the browser knows the size of a picture. An <img> with the
+ *  same source then takes up its full size from the start. */
+function loadPicture(src: string): Promise<HTMLImageElement> {
+    return new Promise((resolve, reject) => {
+        const picture = new Image()
+        picture.onload = () => resolve(picture)
+        picture.onerror = () => reject(new Error('The browser cannot decode this picture'))
+        picture.src = src
+    })
+}
+
+/** What the cards of the pictures fetched so far show, by session and image id:
+ *  the size of the picture, or null for the error. When an older page joins the
+ *  reply that holds a picture, its card is mounted again and has to keep its
+ *  height. A fork has the image ids of its parent, but not always the files. */
+const fetchedPictures = new Map<string, { width: number; height: number } | null>()
+
+/** Keeps the size of the "Load video" button until the video has its own. */
+function InlineVideo(props: { src: string; resizeCard: (change: () => void) => void }) {
+    const [hasSize, setHasSize] = useState(false)
+    return (
+        <video
+            src={props.src}
+            controls
+            playsInline
+            onLoadedMetadata={() => props.resizeCard(() => setHasSize(true))}
+            className={hasSize ? 'max-h-[min(28rem,60vh)] max-w-full rounded-xl' : 'h-48 w-72 max-w-full rounded-xl'}
+        />
+    )
+}
+
 /** Exported for generated-media fetch and renderer tests. */
 export function GeneratedImageCard(props: { block: GeneratedImageBlock }) {
     const ctx = useHappyChatContext()
+    const chatScroll = useChatCodeWrapScroll()
     const { t } = useTranslation()
     const [objectUrl, setObjectUrl] = useState<string | null>(null)
     const [fileSize, setFileSize] = useState<number | undefined>(undefined)
-    const [hasError, setHasError] = useState(false)
+    const pictureKey = `${ctx.sessionId}:${props.block.imageId}`
+    const knownPicture = fetchedPictures.get(pictureKey)
+    const [hasError, setHasError] = useState(knownPicture === null)
     const [imageStyle, setImageStyle] = useState<CSSProperties | undefined>(undefined)
     const [loadMedia, setLoadMedia] = useState(false)
     const [loadRetryCount, setLoadRetryCount] = useState(0)
@@ -154,14 +191,30 @@ export function GeneratedImageCard(props: { block: GeneratedImageBlock }) {
     // Non-image media can be tens of MB; wait for explicit user intent before downloading.
     const shouldFetch = isImage || loadMedia
 
-    useEffect(() => {
-        return () => {
-            if (objectUrlRef.current) {
-                URL.revokeObjectURL(objectUrlRef.current)
-                objectUrlRef.current = null
-            }
+    /** Apply a change that resizes the card. If the reader has scrolled past its
+     *  top, the messages below it stay where they are on the screen. */
+    const resizeCard = useCallback((change: () => void) => {
+        const card = cardRef.current
+        const viewport = card?.closest('.happy-thread-messages')?.closest<HTMLElement>('.chat-scroll-y')
+        if (!card || !viewport) {
+            change()
+            return
         }
+        const isFollowingTail = chatScroll?.isFollowingTail()
+        const previousTop = viewport.scrollTop
+        const before = card.getBoundingClientRect()
+        const isPassed = !isFollowingTail && before.top < viewport.getBoundingClientRect().top
+        flushSync(change)
+        restoreCodeWrapScroll(viewport, previousTop, isPassed ? card.getBoundingClientRect().bottom - before.bottom : 0)
+        if (!isFollowingTail) chatScroll?.onReflow()
+    }, [chatScroll])
+
+    const releaseObjectUrl = useCallback(() => {
+        if (objectUrlRef.current) URL.revokeObjectURL(objectUrlRef.current)
+        objectUrlRef.current = null
     }, [])
+
+    useEffect(() => releaseObjectUrl, [releaseObjectUrl])
 
     useEffect(() => {
         if (!shouldFetch) {
@@ -170,10 +223,7 @@ export function GeneratedImageCard(props: { block: GeneratedImageBlock }) {
 
         let disposed = false
 
-        if (objectUrlRef.current) {
-            URL.revokeObjectURL(objectUrlRef.current)
-            objectUrlRef.current = null
-        }
+        releaseObjectUrl()
         setObjectUrl(null)
         setFileSize(undefined)
         setImageStyle(undefined)
@@ -187,41 +237,41 @@ export function GeneratedImageCard(props: { block: GeneratedImageBlock }) {
         }
 
         void ctx.api.getGeneratedImageBlob(ctx.sessionId, props.block.imageId)
-            .then((blob) => {
+            .then(async (blob) => {
                 if (disposed) return
+                releaseObjectUrl()
                 const nextObjectUrl = URL.createObjectURL(blob)
-                if (objectUrlRef.current) {
-                    URL.revokeObjectURL(objectUrlRef.current)
-                }
                 objectUrlRef.current = nextObjectUrl
+                // Replacing the placeholder with a picture that has no size yet would
+                // shrink the card for a moment. At the end of the chat that moves the
+                // scroll position, which looks as if the reader was scrolling up.
+                const picture = isImage ? await loadPicture(nextObjectUrl) : null
+                if (disposed) return
+                const scale = picture ? computeTinyImageScale(picture.naturalWidth, picture.naturalHeight) : 1
+                const size = picture?.naturalWidth
+                    ? { width: picture.naturalWidth * scale, height: picture.naturalHeight * scale }
+                    : undefined
+                if (size) fetchedPictures.set(pictureKey, size)
                 // Revalidate while the Retry button is still mounted: focus may have
                 // moved to another control, or been blurred, while the request ran.
                 // Both land on document.body once the error branch is replaced, so
                 // decide here instead of guessing afterwards.
                 restoreFocusRef.current = restoreFocusRef.current
                     && document.activeElement === retryButtonRef.current
-                setObjectUrl(nextObjectUrl)
-                setFileSize(blob.size)
-                if (isImage) {
-                    setImageStyle(undefined)
-                    const probe = new Image()
-                    probe.onload = () => {
-                        if (disposed) return
-                        const scale = computeTinyImageScale(probe.naturalWidth, probe.naturalHeight)
-                        setImageStyle(scale === 1 ? undefined : {
-                            // Keep the enlarged preview inside normal layout flow. CSS transforms
-                            // only change painting, so a w-fit card would reserve the tiny source
-                            // dimensions and could overlap adjacent chat content.
-                            width: probe.naturalWidth * scale,
-                            height: probe.naturalHeight * scale,
-                        })
-                    }
-                    probe.src = nextObjectUrl
-                }
+                resizeCard(() => {
+                    setObjectUrl(nextObjectUrl)
+                    setFileSize(blob.size)
+                    // Keep the enlarged preview inside normal layout flow. CSS transforms
+                    // only change painting, so a w-fit card would reserve the tiny source
+                    // dimensions and could overlap adjacent chat content.
+                    setImageStyle(scale === 1 ? undefined : size)
+                })
             })
             .catch(() => {
                 if (disposed) return
-                setHasError(true)
+                releaseObjectUrl()
+                if (isImage) fetchedPictures.set(pictureKey, null)
+                resizeCard(() => setHasError(true))
             })
             .finally(() => {
                 if (disposed) return
@@ -231,7 +281,7 @@ export function GeneratedImageCard(props: { block: GeneratedImageBlock }) {
         return () => {
             disposed = true
         }
-    }, [ctx.api, ctx.sessionId, props.block.imageId, isImage, shouldFetch, loadRetryCount])
+    }, [ctx.api, ctx.sessionId, props.block.imageId, pictureKey, isImage, shouldFetch, loadRetryCount, resizeCard, releaseObjectUrl])
 
     useEffect(() => {
         if (!objectUrl || !restoreFocusRef.current) return
@@ -264,12 +314,7 @@ export function GeneratedImageCard(props: { block: GeneratedImageBlock }) {
             {objectUrl ? (
                 isVideo ? (
                     <div className="flex min-h-32 min-w-[12rem] items-center justify-center rounded-xl bg-[var(--app-subtle-bg)]">
-                        <video
-                            src={objectUrl}
-                            controls
-                            playsInline
-                            className="max-h-[min(28rem,60vh)] max-w-full rounded-xl"
-                        />
+                        <InlineVideo src={objectUrl} resizeCard={resizeCard} />
                     </div>
                 ) : isAudio ? (
                     <audio
@@ -331,6 +376,11 @@ export function GeneratedImageCard(props: { block: GeneratedImageBlock }) {
                 >
                     {isVideo ? 'Load video' : isAudio ? 'Load audio' : 'Prepare download'}
                 </button>
+            ) : knownPicture ? (
+                <canvas
+                    {...knownPicture}
+                    className="max-h-[min(28rem,60vh)] max-w-full animate-pulse rounded-xl bg-[var(--app-subtle-bg)]"
+                />
             ) : (
                 <div className="h-48 w-72 max-w-full animate-pulse rounded-xl bg-[var(--app-subtle-bg)]" />
             )}

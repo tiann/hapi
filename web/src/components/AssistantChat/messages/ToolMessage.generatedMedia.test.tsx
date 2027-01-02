@@ -1,15 +1,56 @@
-import { describe, expect, it, vi } from 'vitest'
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { HappyChatProvider } from '@/components/AssistantChat/context'
 import { computeTinyImageScale, GeneratedImageCard } from '@/components/AssistantChat/messages/ToolMessage'
+import { consumeCodeWrapScroll } from '@/lib/code-wrap-scroll'
 import { I18nProvider } from '@/lib/i18n-context'
 import type { ApiClient } from '@/api/client'
 import type { HappyChatContextValue } from '@/components/AssistantChat/context'
+
+// jsdom loads no pictures, so tests decide when one has its size.
+class MockImage {
+    static instances: MockImage[] = []
+    static autoLoad = true
+    naturalWidth = 800
+    naturalHeight = 600
+    onload: (() => void) | null = null
+    onerror: (() => void) | null = null
+
+    constructor() {
+        MockImage.instances.push(this)
+    }
+
+    set src(_value: string) {
+        if (MockImage.autoLoad) queueMicrotask(() => this.onload?.())
+    }
+}
+
+class BrokenImage extends MockImage {
+    set src(_value: string) {
+        queueMicrotask(() => this.onerror?.())
+    }
+}
+
+beforeEach(() => {
+    MockImage.instances = []
+    MockImage.autoLoad = true
+    vi.stubGlobal('Image', MockImage)
+})
+
+afterEach(() => {
+    vi.unstubAllGlobals()
+    vi.restoreAllMocks()
+})
 
 function renderCard(options: {
     mimeType: string | null
     locale?: 'en' | 'zh-CN' | 'ru'
     getGeneratedImageBlob?: ReturnType<typeof vi.fn>
+    sessionId?: string
+    imageId?: string
+    container?: HTMLElement
+    isFollowingTail?: boolean
+    onReflow?: () => void
 }) {
     if (options.locale) {
         localStorage.setItem('hapi-lang', options.locale)
@@ -21,7 +62,7 @@ function renderCard(options: {
     const api = { getGeneratedImageBlob } as unknown as ApiClient
     const value: HappyChatContextValue = {
         api,
-        sessionId: 'session-1',
+        sessionId: options.sessionId ?? 'session-1',
         metadata: null,
         terminalToolDisplayMode: 'compact',
         showSessionSummaryInChat: false,
@@ -35,20 +76,27 @@ function renderCard(options: {
 
     render(
         <I18nProvider>
-            <HappyChatProvider value={value}>
+            <HappyChatProvider
+                value={value}
+                codeWrapScroll={{
+                    isFollowingTail: () => options.isFollowingTail ?? false,
+                    onReflow: options.onReflow ?? (() => {})
+                }}
+            >
                 <GeneratedImageCard
                     block={{
                         kind: 'generated-image',
                         id: 'block-1',
                         localId: null,
                         createdAt: 1,
-                        imageId: 'img-1',
+                        imageId: options.imageId ?? crypto.randomUUID(),
                         fileName: 'clip.mp4',
                         mimeType: options.mimeType,
                     }}
                 />
             </HappyChatProvider>
-        </I18nProvider>
+        </I18nProvider>,
+        { container: options.container }
     )
 
     return { getGeneratedImageBlob }
@@ -78,7 +126,7 @@ describe('GeneratedImageCard media fetch', () => {
     })
 
     it('fetches the blob after the user clicks Load video', async () => {
-        const { getGeneratedImageBlob } = renderCard({ mimeType: 'video/mp4' })
+        const { getGeneratedImageBlob } = renderCard({ imageId: 'img-1', mimeType: 'video/mp4' })
 
         fireEvent.click(screen.getByRole('button', { name: 'Load video' }))
 
@@ -88,7 +136,7 @@ describe('GeneratedImageCard media fetch', () => {
     })
 
     it('still fetches images on mount', async () => {
-        const { getGeneratedImageBlob } = renderCard({ mimeType: 'image/png' })
+        const { getGeneratedImageBlob } = renderCard({ imageId: 'img-1', mimeType: 'image/png' })
 
         await waitFor(() => {
             expect(getGeneratedImageBlob).toHaveBeenCalledWith('session-1', 'img-1')
@@ -112,28 +160,123 @@ describe('GeneratedImageCard media fetch', () => {
     it('reserves layout space when scaling a skinny tiny image', async () => {
         expect(computeTinyImageScale(16, 32)).toBe(2)
 
-        class MockImage {
+        vi.stubGlobal('Image', class extends MockImage {
             naturalWidth = 16
             naturalHeight = 32
-            onload: (() => void) | null = null
+        })
+        renderCard({ mimeType: 'image/png' })
+        const image = await screen.findByRole('img', { name: 'clip.mp4' })
 
-            set src(_value: string) {
-                queueMicrotask(() => this.onload?.())
-            }
-        }
+        expect(image).toHaveStyle({ width: '32px', height: '64px' })
+        expect(image).not.toHaveStyle({ transform: 'scale(2)' })
+    })
 
+    it('keeps the placeholder until the picture has its size', async () => {
+        MockImage.autoLoad = false
+        renderCard({ mimeType: 'image/png' })
+
+        await waitFor(() => expect(MockImage.instances).toHaveLength(1))
+        expect(screen.queryByRole('img')).not.toBeInTheDocument()
+        expect(document.querySelector('.animate-pulse')).toBeInTheDocument()
+
+        MockImage.instances[0]!.onload?.()
+        expect(await screen.findByRole('img', { name: 'clip.mp4' })).toBeInTheDocument()
+        expect(document.querySelector('.animate-pulse')).not.toBeInTheDocument()
+    })
+
+    it.each([
+        ['a picture', { natural: [800, 600], shown: [800, 600] }],
+        ['an enlarged icon', { natural: [16, 32], shown: [32, 64] }]
+    ])('keeps the size of %s when its card is mounted again', async (_name, { natural, shown }) => {
+        vi.stubGlobal('Image', class extends MockImage {
+            naturalWidth = natural[0]!
+            naturalHeight = natural[1]!
+        })
+        const imageId = crypto.randomUUID()
+        renderCard({ mimeType: 'image/png', imageId })
+        await screen.findByRole('img', { name: 'clip.mp4' })
+        cleanup()
+
+        renderCard({ mimeType: 'image/png', imageId })
+        const placeholder = document.querySelector('canvas')
+        expect(placeholder).toHaveAttribute('width', String(shown[0]))
+        expect(placeholder).toHaveAttribute('height', String(shown[1]))
+        expect(await screen.findByRole('img', { name: 'clip.mp4' })).toBeInTheDocument()
+        expect(placeholder).not.toBeInTheDocument()
+    })
+
+    it.each([
+        ['is gone', { getGeneratedImageBlob: vi.fn().mockRejectedValue(new Error('HTTP 404')) }],
+        ['cannot be decoded', { isBroken: true }]
+    ] as Array<[string, { getGeneratedImageBlob?: ReturnType<typeof vi.fn>; isBroken?: boolean }]>)('keeps the error of a picture that %s when its card is mounted again', async (_name, props) => {
+        const imageId = crypto.randomUUID()
+        if (props.isBroken) vi.stubGlobal('Image', BrokenImage)
+        renderCard({ mimeType: 'image/png', imageId, getGeneratedImageBlob: props.getGeneratedImageBlob })
+        await screen.findByRole('button', { name: 'Retry' })
+        cleanup()
         vi.stubGlobal('Image', MockImage)
-        try {
-            renderCard({ mimeType: 'image/png' })
-            const image = await screen.findByRole('img', { name: 'clip.mp4' })
 
-            await waitFor(() => {
-                expect(image).toHaveStyle({ width: '32px', height: '64px' })
-            })
-            expect(image).not.toHaveStyle({ transform: 'scale(2)' })
-        } finally {
-            vi.unstubAllGlobals()
-        }
+        renderCard({ mimeType: 'image/png', imageId })
+        expect(screen.getByRole('button', { name: 'Retry' })).toBeInTheDocument()
+        expect(await screen.findByRole('img', { name: 'clip.mp4' })).toBeInTheDocument()
+        expect(screen.queryByRole('button', { name: 'Retry' })).not.toBeInTheDocument()
+    })
+
+    it('releases a picture that cannot be decoded while its card shows the error', async () => {
+        vi.stubGlobal('Image', BrokenImage)
+        const create = vi.spyOn(URL, 'createObjectURL')
+        const revoke = vi.spyOn(URL, 'revokeObjectURL')
+        renderCard({ mimeType: 'image/png', imageId: crypto.randomUUID() })
+
+        await screen.findByRole('button', { name: 'Retry' })
+
+        expect(revoke.mock.calls).toEqual([[create.mock.results[0]?.value]])
+    })
+
+    it('releases a picture once its card is gone', async () => {
+        const create = vi.spyOn(URL, 'createObjectURL')
+        const revoke = vi.spyOn(URL, 'revokeObjectURL')
+        renderCard({ mimeType: 'image/png', imageId: crypto.randomUUID() })
+        await screen.findByRole('img', { name: 'clip.mp4' })
+        expect(revoke).not.toHaveBeenCalled()
+
+        cleanup()
+
+        expect(revoke.mock.calls).toEqual([[create.mock.results[0]?.value]])
+    })
+
+    it('keeps the size of a picture that another session cannot load', async () => {
+        const imageId = crypto.randomUUID()
+        renderCard({ mimeType: 'image/png', imageId })
+        await screen.findByRole('img', { name: 'clip.mp4' })
+        cleanup()
+        renderCard({
+            mimeType: 'image/png',
+            imageId,
+            sessionId: 'fork',
+            getGeneratedImageBlob: vi.fn().mockRejectedValue(new Error('HTTP 404'))
+        })
+        await screen.findByRole('button', { name: 'Retry' })
+        cleanup()
+
+        renderCard({ mimeType: 'image/png', imageId })
+        expect(document.querySelector('canvas')).toHaveAttribute('width', '800')
+        expect(screen.queryByRole('button', { name: 'Retry' })).not.toBeInTheDocument()
+    })
+
+    it('offers a failed video again when its card is mounted again', async () => {
+        const imageId = crypto.randomUUID()
+        renderCard({
+            mimeType: 'video/mp4',
+            imageId,
+            getGeneratedImageBlob: vi.fn().mockRejectedValue(new Error('HTTP 404'))
+        })
+        fireEvent.click(screen.getByRole('button', { name: 'Load video' }))
+        await screen.findByRole('button', { name: 'Retry' })
+        cleanup()
+
+        renderCard({ mimeType: 'video/mp4', imageId })
+        expect(screen.getByRole('button', { name: 'Load video' })).toBeInTheDocument()
     })
 
     it('shows a friendly error and retries a failed image load', async () => {
@@ -354,7 +497,7 @@ describe('GeneratedImageCard media fetch', () => {
     })
 
     it('loads unknown files on demand and renders a download link', async () => {
-        renderCard({ mimeType: 'application/octet-stream' })
+        renderCard({ imageId: 'img-1', mimeType: 'application/octet-stream' })
 
         const prepareButton = screen.getByRole('button', { name: 'Prepare download' })
         expect(prepareButton.closest('[data-hapi-generated-media-id]')).toHaveAttribute('data-hapi-generated-media-id', 'img-1')
@@ -366,5 +509,84 @@ describe('GeneratedImageCard media fetch', () => {
         })
         expect(screen.getByRole('link', { name: /Download clip\.mp4/ }).closest('[data-hapi-generated-media-id]')).toHaveAttribute('data-hapi-generated-media-loaded', 'true')
         expect(screen.getByRole('link', { name: /Download clip\.mp4/ })).toHaveAttribute('data-hapi-generated-media-download', 'true')
+    })
+})
+
+describe('GeneratedImageCard in a scrolled chat', () => {
+    const VIEWPORT_HEIGHT = 600
+    const CARD_TOP = 1_000
+    const HEIGHT_BELOW = 900
+    const PLACEHOLDER_HEIGHT = 240
+    const PICTURE_HEIGHT = 500
+    const ERROR_HEIGHT = 180
+    const END = CARD_TOP + PLACEHOLDER_HEIGHT + HEIGHT_BELOW - VIEWPORT_HEIGHT
+
+    /** A chat whose card is as high as what it shows, and that clamps its
+     *  scroll position to its height like a browser. */
+    function createChat(scrollTop: number) {
+        const viewport = document.createElement('div')
+        viewport.className = 'chat-scroll-y'
+        const messages = viewport.appendChild(document.createElement('div'))
+        messages.className = 'happy-thread-messages'
+        document.body.appendChild(viewport)
+
+        const cardHeight = () => {
+            if (messages.querySelector('img, video:not(.h-48)')) return PICTURE_HEIGHT
+            return messages.querySelector('[data-hapi-share-action]') ? ERROR_HEIGHT : PLACEHOLDER_HEIGHT
+        }
+        let top = scrollTop
+        Object.defineProperty(viewport, 'scrollTop', {
+            get: () => (top = Math.min(top, CARD_TOP + cardHeight() + HEIGHT_BELOW - VIEWPORT_HEIGHT)),
+            set: (value: number) => { top = value }
+        })
+        viewport.scrollTo = ((options: ScrollToOptions) => { viewport.scrollTop = options.top ?? 0 }) as typeof viewport.scrollTo
+        vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
+            const rect = (y: number, height: number) => ({ top: y, bottom: y + height, height }) as DOMRect
+            if (this === viewport) return rect(0, VIEWPORT_HEIGHT)
+            return this.hasAttribute('data-hapi-generated-media-id')
+                ? rect(CARD_TOP - viewport.scrollTop, cardHeight())
+                : rect(0, 0)
+        })
+        return { viewport, messages }
+    }
+
+    afterEach(() => {
+        vi.restoreAllMocks()
+        document.querySelector('.chat-scroll-y')?.remove()
+    })
+
+    it.each([
+        ['keeps the text below in place when a picture above it loads', { from: 1_100, to: 1_360 }],
+        ['keeps the text below in place when a picture above it fails', { from: 1_100, to: 1_040, fails: true }],
+        ['does not scroll for a picture whose top is visible', { from: 900, to: 900 }],
+        ['leaves following the end to the thread', { from: END, to: END, isFollowingTail: true }],
+        ['does not pass off a clamp at the end as scrolling', { from: END, to: END - 60, isFollowingTail: true, fails: true }]
+    ] as Array<[string, { from: number; to: number; fails?: boolean; isFollowingTail?: boolean }]>)('%s', async (_name, props) => {
+        const { from, to, fails, isFollowingTail } = props
+        const { viewport, messages } = createChat(from)
+        const onReflow = vi.fn()
+        renderCard({
+            mimeType: 'image/png',
+            container: messages,
+            isFollowingTail,
+            onReflow,
+            getGeneratedImageBlob: fails ? vi.fn().mockRejectedValue(new Error('HTTP 404')) : undefined
+        })
+
+        await waitFor(() => expect(messages.querySelector(fails ? '[data-hapi-share-action]' : 'img')).not.toBeNull())
+        expect(viewport.scrollTop).toBe(to)
+        expect(consumeCodeWrapScroll(viewport)).toBe(from !== to)
+        expect(onReflow).toHaveBeenCalledTimes(isFollowingTail ? 0 : 1)
+    })
+
+    it('keeps the text below in place when a video above it gets its size', async () => {
+        const { viewport, messages } = createChat(1_100)
+        renderCard({ mimeType: 'video/mp4', container: messages })
+        fireEvent.click(screen.getByRole('button', { name: 'Load video' }))
+        await waitFor(() => expect(messages.querySelector('video')).not.toBeNull())
+        expect(viewport.scrollTop).toBe(1_100)
+
+        fireEvent.loadedMetadata(messages.querySelector('video')!)
+        expect(viewport.scrollTop).toBe(1_360)
     })
 })
