@@ -42,7 +42,7 @@ const CLAUDE_INIT_REQ_ID = 'hapi-claude-quota-init'
 const CLAUDE_STATUS_REQ_ID = 'hapi-claude-quota-status'
 const CLAUDE_USAGE_REQ_ID = 'hapi-claude-quota-usage'
 // Plan windows read from the CLI `get_usage` control request, in display order.
-const CLAUDE_USAGE_WINDOW_KEYS = ['five_hour', 'seven_day'] as const
+const CLAUDE_USAGE_WINDOW_KEYS = ['five_hour', 'seven_day', 'seven_day_opus', 'seven_day_sonnet'] as const
 
 type RecordValue = Record<string, unknown>
 
@@ -435,7 +435,7 @@ function describeClaudeRateLimitWindow(rateLimitType: string): { window: string;
     const label = window === '5h'
         ? '5h window'
         : window === 'weekly'
-            ? 'Weekly (7d)'
+            ? `Weekly (7d${lowerType.startsWith('seven_day_') ? `, ${lowerType.slice('seven_day_'.length)}` : ''})`
             : `Limit (${rateLimitType})`
     return { window, label }
 }
@@ -963,8 +963,14 @@ export function extractClaudeUsageBuckets(rateLimits: unknown): AgentQuotaBucket
     const record = asRecord(rateLimits)
     if (!record) return []
     const buckets: AgentQuotaBucket[] = []
-    for (const key of CLAUDE_USAGE_WINDOW_KEYS) {
-        const entry = asRecord(record[key])
+    const windows = new Map<string, unknown>(CLAUDE_USAGE_WINDOW_KEYS.map((key) => [key, record[key]]))
+    // Newer models list their weekly limit here, e.g. { display_name: 'Fable', utilization, resets_at }.
+    for (const item of Array.isArray(record.model_scoped) ? record.model_scoped : []) {
+        const model = asNonEmptyString(asRecord(item)?.display_name)
+        if (model) windows.set(`seven_day_${model.toLowerCase()}`, item)
+    }
+    for (const [key, value] of windows) {
+        const entry = asRecord(value)
         const utilization = asFiniteNumber(entry?.utilization)
         if (!entry || utilization === null) continue
         const usedPercent = clampPercent(utilization)

@@ -486,7 +486,8 @@ process.exit(2)
         expect(extractClaudeUsageBuckets({
             five_hour: { utilization: 37.5, resets_at: '2026-11-16T18:49:59.838Z' },
             seven_day: { utilization: 120, resets_at: null },
-            seven_day_opus: { utilization: 50, resets_at: null },
+            seven_day_opus: null,
+            model_scoped: [{ display_name: 'Fable', utilization: 50, resets_at: null }],
             extra_usage: { is_enabled: false, utilization: null }
         })).toEqual([
             {
@@ -506,7 +507,8 @@ process.exit(2)
                 usedPercent: 100,
                 remainingPercent: 0,
                 resetsAt: null
-            }
+            },
+            expect.objectContaining({ id: 'claude-seven_day_fable', label: 'Weekly (7d, fable)', window: 'weekly', usedPercent: 50 })
         ])
         expect(extractClaudeUsageBuckets(null)).toEqual([])
         expect(extractClaudeUsageBuckets({ five_hour: { utilization: null, resets_at: null }, seven_day: null })).toEqual([])

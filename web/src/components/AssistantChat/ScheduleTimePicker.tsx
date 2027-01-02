@@ -1,6 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react'
 import type { AgentQuotaBucket, AgentQuotasResponse } from '@hapi/protocol/apiTypes'
-import { useQuery } from '@tanstack/react-query'
 import { useAppContext } from '@/lib/app-context'
 import { formatShortScheduledTime } from '@/lib/scheduledTime'
 import { useTranslation } from '@/lib/use-translation'
@@ -157,21 +156,23 @@ function LimitResetOption(props: { source: ScheduleQuotaSource; onPick: (ms: num
     const { api } = useAppContext()
     const { t } = useTranslation()
     const { machineId } = props.source
-    // Read on every opening, apart from the quota chip's query: its reading, even one
-    // still loading, may be from before a limit was hit.
-    const query = useQuery({
-        queryKey: ['schedule-limit-reset', machineId],
-        queryFn: async () => await api.getMachineAgentQuotas(machineId),
-        gcTime: 0,
-        retry: false
-    })
+    // Each opening reads for itself. A shared query could return a reading from before a limit was hit.
+    const [reading, setReading] = useState<AgentQuotasResponse | 'loading' | 'failed'>('loading')
+    useEffect(() => {
+        let current = true
+        api.getMachineAgentQuotas(machineId).then(
+            (response) => { if (current) setReading(response) },
+            () => { if (current) setReading('failed') }
+        )
+        return () => { current = false }
+    }, [api, machineId])
     // Drawn once per opening, so the time on the button is the time that gets scheduled.
     const [delay] = useState(randomResetDelay)
 
     const now = Date.now()
-    const resetAt = query.data ? nextLimitResetAt(selectResetBuckets(query.data, props.source), now) : null
+    const resetAt = typeof reading === 'string' ? null : nextLimitResetAt(selectResetBuckets(reading, props.source), now)
     const sendAt = resetAt === null ? null : Math.round(resetAt + delay)
-    if (!query.isPending && (sendAt === null || validateSpecificDatetime(sendAt, now) !== null)) return null
+    if (reading !== 'loading' && (sendAt === null || validateSpecificDatetime(sendAt, now) !== null)) return null
 
     return (
         <button

@@ -30,10 +30,9 @@ function isPendingSchedule(value: unknown): value is PendingSchedule {
     return record.type === 'absolute' && typeof record.ms === 'number' && Number.isFinite(record.ms)
 }
 
-function parsePendingSchedule(value: unknown): PendingSchedule | null | undefined {
-    if (value === null) return null
-    if (!isPendingSchedule(value)) return undefined
-    return clonePendingSchedule(value)
+// An unreadable schedule becomes "none", so it never costs the queued text.
+function parsePendingSchedule(value: unknown): PendingSchedule | null {
+    return isPendingSchedule(value) ? clonePendingSchedule(value) : null
 }
 
 function hydrate(): RecoveryMap {
@@ -62,14 +61,12 @@ function hydrate(): RecoveryMap {
             }
             const record = value as Record<string, unknown>
             const pendingSchedule = parsePendingSchedule(record.pendingSchedule)
-            // Restoring does not need this value, so an unreadable one must not cost the queued text.
-            const pendingScheduleAtEdit = parsePendingSchedule(record.pendingScheduleAtEdit) ?? null
+            const pendingScheduleAtEdit = parsePendingSchedule(record.pendingScheduleAtEdit)
             if (
                 typeof record.id !== 'string'
                 ||
                 typeof record.text !== 'string'
                 || typeof record.composerTextAtEdit !== 'string'
-                || pendingSchedule === undefined
             ) {
                 sanitized = true
                 continue

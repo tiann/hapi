@@ -12,47 +12,24 @@ beforeEach(() => {
 })
 
 describe('queued-edit-recovery', () => {
-    it('drops invalid persisted schedules and rewrites the sanitized cache', async () => {
-        sessionStorage.setItem(STORAGE_KEY, JSON.stringify({
-            badPreset: {
-                id: 'bad-preset',
-                text: 'text',
-                pendingSchedule: { type: 'preset', preset: '+99m' },
-                composerTextAtEdit: '',
-                pendingScheduleAtEdit: null,
-            },
-            badAbsolute: {
-                id: 'bad-absolute',
-                text: 'text',
-                pendingSchedule: { type: 'absolute', ms: Infinity },
-                composerTextAtEdit: '',
-                pendingScheduleAtEdit: null,
-            },
-        }))
-
-        const store = await loadStore()
-        expect(store.getQueuedEditRecovery('badPreset')).toBeNull()
-        expect(store.getQueuedEditRecovery('badAbsolute')).toBeNull()
-        expect(sessionStorage.getItem(STORAGE_KEY)).toBe('{}')
-    })
-
-    it('keeps the queued text when only the comparison schedule is unreadable', async () => {
-        sessionStorage.setItem(STORAGE_KEY, JSON.stringify({
-            'session-1': {
-                id: 'old',
-                text: 'queued edit',
-                pendingSchedule: { type: 'absolute', ms: 1_700_000_000_000 },
-                composerTextAtEdit: '',
-                pendingScheduleAtEdit: { type: 'preset', preset: '+30m' },
-            },
-        }))
-
-        const store = await loadStore()
-        expect(store.getQueuedEditRecovery('session-1')).toMatchObject({
+    it('drops records without text and keeps the text when a schedule is unreadable', async () => {
+        const record = {
+            id: 'old',
             text: 'queued edit',
-            pendingSchedule: { type: 'absolute', ms: 1_700_000_000_000 },
-            pendingScheduleAtEdit: null,
-        })
+            pendingSchedule: { type: 'preset', preset: '+30m' },
+            composerTextAtEdit: '',
+            pendingScheduleAtEdit: { type: 'absolute', ms: null },
+        }
+        sessionStorage.setItem(STORAGE_KEY, JSON.stringify({
+            'session-1': record,
+            noText: { ...record, text: null },
+        }))
+
+        const store = await loadStore()
+        const kept = { ...record, pendingSchedule: null, pendingScheduleAtEdit: null }
+        expect(store.getQueuedEditRecovery('session-1')).toEqual(kept)
+        expect(store.getQueuedEditRecovery('noText')).toBeNull()
+        expect(JSON.parse(sessionStorage.getItem(STORAGE_KEY)!)).toEqual({ 'session-1': kept })
     })
 
     it('notifies session listeners and returns isolated recovery copies', async () => {
