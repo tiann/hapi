@@ -1,6 +1,7 @@
 package app.hapi.protocol.catalog
 
 import app.hapi.protocol.wire.HapiJson
+import app.hapi.protocol.wire.NativeIdDedup
 import java.io.File
 import kotlinx.serialization.Serializable
 import kotlin.test.Test
@@ -52,6 +53,11 @@ class GeneratedModesCatalogTest {
             AgentFlavor.KNOWN.map { it.id }.sorted(),
             catalog.permissionModesByFlavor.keys.sorted(),
             "flavor key set mismatch between generated catalog and AgentFlavor.KNOWN"
+        )
+        assertEquals(
+            catalog.permissionModesByFlavor.keys,
+            NativeIdDedup.KNOWN_FLAVORS,
+            "flavor key set mismatch between generated catalog and NativeIdDedup.KNOWN_FLAVORS"
         )
 
         for ((flavor, expected) in catalog.permissionModesByFlavor.toSortedMap()) {

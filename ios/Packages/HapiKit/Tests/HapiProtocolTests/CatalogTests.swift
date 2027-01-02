@@ -1,5 +1,5 @@
 import Foundation
-import HapiProtocol
+@testable import HapiProtocol
 import Testing
 
 /// Checks of the mode/flavor catalogs: exhaustively against the generated
@@ -49,6 +49,7 @@ struct CatalogTests {
             catalog.permissionModesByFlavor.keys.sorted()
                 == AgentFlavor.knownFlavors.map(\.rawValue).sorted()
         )
+        #expect(Set(catalog.permissionModesByFlavor.keys) == NativeIdDedup.knownFlavors)
 
         for (flavor, expected) in catalog.permissionModesByFlavor.sorted(by: { $0.key < $1.key }) {
             let actual = permissionModeOptions(forFlavor: flavor)

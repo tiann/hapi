@@ -41,7 +41,7 @@ object NativeIdDedup {
     )
 
     /** Every known flavor, including those never merged by raw id. */
-    private val KNOWN_FLAVORS: Set<String> = DEDUP_FIELD_BY_FLAVOR.keys + setOf("kimi", "dsh")
+    internal val KNOWN_FLAVORS: Set<String> = DEDUP_FIELD_BY_FLAVOR.keys + setOf("kimi", "dsh")
 
     /**
      * `isKnownFlavor` (`shared/src/flavors.ts`): the flavor declares its own
