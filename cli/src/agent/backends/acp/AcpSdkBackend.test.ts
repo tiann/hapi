@@ -316,9 +316,11 @@ describe('AcpSdkBackend', () => {
     it('allows the permission handler to resolve requests immediately', async () => {
         const backend = new AcpSdkBackend({ command: 'opencode' });
         let capturedRequestId: string | null = null;
+        let capturedPaths: string[] | undefined;
 
         backend.onPermissionRequest((request) => {
             capturedRequestId = request.id;
+            capturedPaths = request.paths;
             void backend.respondToPermission(request.sessionId, request, {
                 outcome: 'selected',
                 optionId: 'allow-once'
@@ -334,7 +336,9 @@ describe('AcpSdkBackend', () => {
             toolCall: {
                 toolCallId: 'tool-approve',
                 title: 'hapi_change_title',
-                rawInput: { title: 'Rename chat' }
+                rawInput: { title: 'Rename chat' },
+                locations: [{ path: '/repo/a.txt', line: 3 }],
+                content: [{ type: 'diff', path: '/repo/b.txt', newText: 'b' }, { type: 'content', content: { type: 'text', text: 'why' } }]
             },
             options: [
                 {
@@ -350,6 +354,7 @@ describe('AcpSdkBackend', () => {
             }
         });
 
+        expect(capturedPaths).toEqual(['/repo/a.txt', '/repo/b.txt']);
         expect(capturedRequestId).toMatch(/^tool-approve_[0-9a-f-]{36}$/);
     });
 

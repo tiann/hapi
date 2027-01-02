@@ -1993,6 +1993,14 @@ export class AcpSdkBackend implements AgentBackend {
         const kind = asString(toolCall.kind) ?? undefined;
         const rawInput = 'rawInput' in toolCall ? toolCall.rawInput : undefined;
         const rawOutput = 'rawOutput' in toolCall ? toolCall.rawOutput : undefined;
+        const locations = Array.isArray(toolCall.locations) ? toolCall.locations : [];
+        const diffs = Array.isArray(toolCall.content)
+            ? toolCall.content.filter((entry) => isObject(entry) && entry.type === 'diff')
+            : [];
+        const paths = [...locations, ...diffs].flatMap((entry) => {
+            const path = isObject(entry) ? asString(entry.path) : null;
+            return path ? [path] : [];
+        });
         const options = Array.isArray(params.options)
             ? params.options
                 .filter((option) => isObject(option))
@@ -2011,6 +2019,7 @@ export class AcpSdkBackend implements AgentBackend {
             kind,
             rawInput,
             rawOutput,
+            ...(paths.length > 0 ? { paths } : {}),
             options
         };
 

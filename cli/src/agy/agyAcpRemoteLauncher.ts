@@ -20,6 +20,7 @@ import { toAcpMcpServers } from '@/agent/backends/acp/toAcpMcpServers';
 import { buildHapiMcpBridge, type HapiMcpBridge } from '@/codex/utils/buildHapiMcpBridge';
 import type { HapiMcpToolName } from '@/claude/utils/startHappyServer';
 import { AcpPermissionHandler } from '@/modules/common/permission/AcpPermissionHandler';
+import { AcpSessionGrants } from '@/modules/common/permission/acpSessionGrants';
 import type { AutoApprovalDecision } from '@/modules/common/permission/BasePermissionHandler';
 import {
     listSlashCommands,
@@ -655,6 +656,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
     private permissionHandler: AcpPermissionHandler | null = null;
     // agy's own tool name by call id, to map results of the calls it started.
     private readonly nativeToolNames = new Map<string, string>();
+    private readonly sessionGrants: AcpSessionGrants;
     // Maps native ACP toolCallIds to synthetic `agy-wakeup-*` IDs when a command
     // backgrounded in a reactive wakeup completes during a later live ACP turn.
     private readonly syntheticCallAliases = new Map<string, string>();
@@ -766,6 +768,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
     } = {}) {
         super(process.env.DEBUG ? session.logPath : undefined);
         this.session = session;
+        this.sessionGrants = new AcpSessionGrants(session.path);
         this.createBackend = opts.createBackend ?? createAgyAcpBackend;
         this.buildMcpBridge = opts.buildMcpBridge ?? buildHapiMcpBridge;
         this.steerCancelGraceMs = opts.steerCancelGraceMs ?? STEER_CANCEL_GRACE_MS;
@@ -1669,6 +1672,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
                 this.deferredTruncatedSystemSteps.clear();
                 this.retainedAmbiguousCompletions.length = 0;
                 this.nativeToolNames.clear();
+                this.sessionGrants.clear();
                 this.syntheticCallAliases.clear();
                 this.clearBackgroundTasksSnapshot();
                 this.settledFromTranscript.length = 0;
@@ -1728,6 +1732,8 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
                     // safe HAPI MCP tools auto-approve outside always-proceed.
                     autoApprovalRules: { alwaysToolNameHints: [], alwaysToolIdHints: [], exactToolNames: [] },
                     autoApproveOnce: true,
+                    sessionGrants: this.sessionGrants,
+                    sessionPermissionMode: () => session.getPermissionMode(),
                     requiresUser: isAgyQuestionRequest,
                     resolveAutoApproval: (request, mode) =>
                         resolveAgyHapiMcpAutoApproval(request, mode, this.nativeToolNames.get(request.toolCallId)),

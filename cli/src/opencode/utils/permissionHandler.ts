@@ -14,6 +14,8 @@ import {
     toAskUserQuestionInput,
     type ElicitedQuestion
 } from './opencodeQuestion';
+import { acpPermissionOptions, chosenAcpOption, isAcpChoiceRequest } from '@/modules/common/permission/acpPermissionOptions';
+import type { AcpSessionGrants } from '@/modules/common/permission/acpSessionGrants';
 import {
     BasePermissionHandler,
     type AutoApprovalDecision,
@@ -26,6 +28,7 @@ interface PermissionResponseMessage {
     approved: boolean;
     decision?: 'approved' | 'approved_for_session' | 'denied' | 'abort';
     reason?: string;
+    optionId?: string;
     answers?: Record<string, string[]> | Record<string, { answers: string[] }>;
 }
 
@@ -94,7 +97,8 @@ export class OpencodePermissionHandler extends BasePermissionHandler<PermissionR
     constructor(
         session: ApiSessionClient,
         private readonly backend: AgentBackend,
-        private readonly getPermissionMode: () => PermissionModeOf<typeof Flavors.opencode> | undefined
+        private readonly getPermissionMode: () => PermissionModeOf<typeof Flavors.opencode> | undefined,
+        private readonly sessionGrants?: AcpSessionGrants
     ) {
         super(session);
         settleRequestsOfPreviousAgentProcess(this.backend, session);
@@ -183,7 +187,9 @@ export class OpencodePermissionHandler extends BasePermissionHandler<PermissionR
         const toolInput = deriveToolInput(request);
         const mode = this.getPermissionMode() ?? 'default';
 
-        const autoDecision = this.resolveAutoApprovalDecision(mode, toolName, request.toolCallId);
+        const autoDecision = isAcpChoiceRequest(request)
+            ? null
+            : this.resolveAutoApprovalDecision(mode, toolName, request.toolCallId);
         if (autoDecision) {
             void this.autoApprove(request, toolName, toolInput, autoDecision);
             return;
@@ -194,11 +200,18 @@ export class OpencodePermissionHandler extends BasePermissionHandler<PermissionR
             return;
         }
 
+        if (this.sessionGrants?.covers(request)) {
+            void this.autoApprove(request, toolName, toolInput, 'approved');
+            return;
+        }
+
         this.pendingBackendRequests.set(request.id, request);
         this.addPendingRequest(request.id, toolName, toolInput, {
             resolve: () => {},
             reject: () => {}
-        }, request.toolCallId);
+        }, request.toolCallId, {
+            choices: acpPermissionOptions(request, { lastingScope: 'permanent', abort: true }, this.sessionGrants)
+        });
 
         logger.debug(`[Opencode] Permission request queued for ${toolName} (${request.id})`);
     }
@@ -278,14 +291,15 @@ export class OpencodePermissionHandler extends BasePermissionHandler<PermissionR
             logger.debug('[Opencode] Permission response missing backend request', response.id);
         }
 
-        const decision = response.decision ?? (response.approved ? 'approved' : 'denied');
+        const chosen = pendingRequest ? chosenAcpOption(pendingRequest, response.optionId, this.getPermissionMode() === 'plan' ? undefined : this.sessionGrants) : null;
+        const decision = chosen?.decision ?? response.decision ?? (response.approved ? 'approved' : 'denied');
 
         if (decision === 'abort' && pendingRequest) {
             await this.backend.cancelPrompt(pendingRequest.sessionId);
         }
 
         if (pendingRequest) {
-            const outcome = mapDecisionToOutcome(pendingRequest, decision);
+            const outcome = chosen?.outcome ?? mapDecisionToOutcome(pendingRequest, decision);
             await this.backend.respondToPermission(pendingRequest.sessionId, pendingRequest, outcome);
         }
 
@@ -294,9 +308,9 @@ export class OpencodePermissionHandler extends BasePermissionHandler<PermissionR
         logger.debug(`[Opencode] Permission ${response.approved ? 'approved' : 'denied'} for ${pending.toolName}`);
 
         return {
-            status: response.approved ? 'approved' : 'denied',
+            status: decision.startsWith('approved') ? 'approved' : 'denied',
             decision,
-            reason: response.reason
+            reason: chosen?.reason ?? response.reason
         };
     }
 

@@ -20,6 +20,7 @@ import {
     isGrokBuildAuxiliaryQuotaError,
     isGrokToolErrorDiagnostic
 } from './utils/grokBackend'
+import { AcpSessionGrants } from '@/modules/common/permission/acpSessionGrants'
 import { GrokPermissionHandler } from './utils/permissionHandler'
 import { RPC_METHODS } from '@hapi/protocol/rpcMethods'
 import { getGrokTitleInstruction } from './utils/systemPrompt'
@@ -285,7 +286,8 @@ export class GrokRemoteLauncher extends RemoteLauncherBase {
         this.permissionHandler = new GrokPermissionHandler(
             session.client,
             backend,
-            () => session.getPermissionMode() as PermissionMode | undefined
+            () => session.getPermissionMode() as PermissionMode | undefined,
+            new AcpSessionGrants(session.path)
         )
         session.client.rpcHandlerManager.registerHandler(
             RPC_METHODS.SteerQueuedMessage,

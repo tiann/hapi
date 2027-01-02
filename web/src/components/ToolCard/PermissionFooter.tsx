@@ -5,6 +5,7 @@ import type { ChatToolCall, ToolPermission } from '@/chat/types'
 import { usePlatform } from '@/hooks/usePlatform'
 import { Spinner } from '@/components/Spinner'
 import { getPermissionReplyStyle } from '@hapi/protocol'
+import type { PermissionOption, PermissionOptionAction } from '@hapi/protocol/schemas'
 import { getInputStringAny } from '@/lib/toolInputUtils'
 import { useTranslation } from '@/lib/use-translation'
 import { isAsyncRequestUserInput } from '@/components/ToolCard/requestUserInput'
@@ -67,8 +68,31 @@ export function permissionFooterContent(permission: ToolPermission | undefined, 
     return null
 }
 
+const OPTION_LABEL_KEYS: Record<PermissionOptionAction, string> = {
+    allow: 'tool.allow',
+    allow_rules: 'tool.option.allowRules',
+    allow_same_request: 'tool.option.allowSameRequest',
+    allow_edits: 'tool.option.allowEdits',
+    deny: 'tool.deny',
+    abort: 'tool.abortLabel'
+}
+
+function optionLabel(option: PermissionOption, t: (key: string, params?: Record<string, string>) => string): string {
+    if (!option.action || !Object.hasOwn(OPTION_LABEL_KEYS, option.action)) return option.label
+    const key = option.action === 'allow_rules' && option.scope === 'session'
+        ? 'tool.option.allowRulesSession'
+        : OPTION_LABEL_KEYS[option.action as PermissionOptionAction]
+    return t(key, { rules: option.rules?.join(', ') ?? '' })
+}
+
+function optionTone(option: PermissionOption): 'allow' | 'deny' | 'neutral' {
+    if (option.kind !== 'allow') return 'deny'
+    return option.scope === 'session' || option.scope === 'permanent' ? 'neutral' : 'allow'
+}
+
 function PermissionRowButton(props: {
     label: string
+    hint?: string
     tone: 'allow' | 'deny' | 'neutral' | 'muted'
     loading?: boolean
     disabled: boolean
@@ -92,6 +116,9 @@ function PermissionRowButton(props: {
         >
             <span className="tracking-tight min-w-0 flex-1 text-sm font-medium leading-tight break-words">
                 {props.label}
+                {props.hint ? (
+                    <span className="mt-0.5 block text-xs font-normal text-[var(--app-hint)]">{props.hint}</span>
+                ) : null}
             </span>
             {props.loading ? (
                 <span className="shrink-0">
@@ -116,6 +143,7 @@ export function PermissionFooter(props: {
     const [loading, setLoading] = useState<'allow' | 'deny' | 'abort' | null>(null)
     const [loadingAllEdits, setLoadingAllEdits] = useState(false)
     const [loadingForSession, setLoadingForSession] = useState(false)
+    const [loadingOption, setLoadingOption] = useState<string | null>(null)
     const [error, setError] = useState<string | null>(null)
 
     const replyStyle = useMemo(
@@ -213,6 +241,16 @@ export function PermissionFooter(props: {
         setLoading(null)
     }
 
+    const chooseOption = async (option: PermissionOption) => {
+        if (!isPending || loadingOption !== null) return
+        setLoadingOption(option.id)
+        const reply = { optionId: option.id }
+        await run(() => option.kind === 'allow'
+            ? props.api.approvePermission(props.sessionId, permission.id, reply)
+            : props.api.denyPermission(props.sessionId, permission.id, reply), 'success')
+        setLoadingOption(null)
+    }
+
     const content = permissionFooterContent(permission, toolName, props.tool.input)
     if (content === null) return null
     if (content === 'status') return <div className="mt-2 text-xs text-[var(--app-hint)]">{summary}</div>
@@ -235,7 +273,17 @@ export function PermissionFooter(props: {
             ) : null}
 
             <div className="mt-3 flex flex-col gap-1.5">
-                {decision ? (
+                {permission.options ? permission.options.map((option) => (
+                    <PermissionRowButton
+                        key={option.id}
+                        label={optionLabel(option, t)}
+                        hint={option.scope === 'permanent' ? t('tool.option.permanentHint') : undefined}
+                        tone={optionTone(option)}
+                        loading={loadingOption === option.id}
+                        disabled={props.disabled || loadingOption !== null}
+                        onClick={() => chooseOption(option)}
+                    />
+                )) : decision ? (
                     <>
                         <PermissionRowButton
                             label={t('tool.yes')}

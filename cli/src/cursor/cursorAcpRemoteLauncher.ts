@@ -8,6 +8,7 @@ import { buildHapiMcpBridge } from '@/codex/utils/buildHapiMcpBridge';
 import { exportCursorOriginSessionEnv } from '@/agent/hapiSessionEnv';
 import { convertAgentMessage } from '@/agent/messageConverter';
 import { PermissionAdapter } from '@/agent/permissionAdapter';
+import { AcpSessionGrants } from '@/modules/common/permission/acpSessionGrants';
 import type { AgentMessage, McpServerStdio, PromptContent } from '@/agent/types';
 import {
     RemoteLauncherBase,
@@ -112,6 +113,7 @@ class CursorAcpRemoteLauncher extends RemoteLauncherBase {
     private readonly backendDisconnects = new WeakMap<AcpSdkBackend, Promise<void>>();
     private acpSessionId: string | null = null;
     private permissionAdapter: PermissionAdapter | null = null;
+    private readonly sessionGrants: AcpSessionGrants;
     private extensionAdapter: CursorExtensionAdapter | null = null;
     private happyServer: { stop: () => void } | null = null;
     private abortController = new AbortController();
@@ -218,6 +220,7 @@ class CursorAcpRemoteLauncher extends RemoteLauncherBase {
     constructor(session: CursorSession, options?: CursorAcpRemoteLauncherOptions) {
         super(process.env.DEBUG ? session.logPath : undefined);
         this.session = session;
+        this.sessionGrants = new AcpSessionGrants(session.path);
         this.titleSync = createAcpSessionTitleSync(session.client);
         this.exhaustedRetrySteerWaitTimeoutMs =
             options?.exhaustedRetrySteerWaitTimeoutMs ?? CURSOR_EXHAUSTED_RETRY_STEER_WAIT_TIMEOUT_MS;
@@ -1634,6 +1637,8 @@ class CursorAcpRemoteLauncher extends RemoteLauncherBase {
             backend,
             () => this.session.getPermissionMode(),
             (response) => this.handlePermissionResponse(extensionAdapter, response),
+            undefined,
+            this.sessionGrants
         );
     }
 

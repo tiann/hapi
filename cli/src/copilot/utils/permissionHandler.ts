@@ -4,6 +4,7 @@ import type { PermissionModeOf, Flavors } from '@hapi/protocol/types';
 import { deriveToolInput, deriveToolName } from '@/agent/utils';
 import { logger } from '@/ui/logger';
 import { settleRequestsOfPreviousAgentProcess } from '@/modules/common/permission/settleStaleRequests';
+import { acpPermissionOptions, chosenAcpOption, isAcpChoiceRequest } from '@/modules/common/permission/acpPermissionOptions';
 import {
     BasePermissionHandler,
     type AutoApprovalDecision,
@@ -16,6 +17,7 @@ interface PermissionResponseMessage {
     approved: boolean;
     decision?: 'approved' | 'approved_for_session' | 'denied' | 'abort';
     reason?: string;
+    optionId?: string;
 }
 
 const READ_ONLY_TOOL_NAMES = new Set([
@@ -87,7 +89,9 @@ export class CopilotPermissionHandler extends BasePermissionHandler<PermissionRe
         const toolInput = deriveToolInput(request);
         const mode = this.getPermissionMode() ?? 'default';
 
-        const autoDecision = mode === 'read-only'
+        const autoDecision = isAcpChoiceRequest(request)
+            ? null
+            : mode === 'read-only'
             ? (READ_ONLY_TOOL_NAMES.has(toolName.trim().toLowerCase()) ? 'approved' : null)
             : this.resolveAutoApprovalDecision(mode, toolName, request.toolCallId);
         if (autoDecision) {
@@ -99,7 +103,9 @@ export class CopilotPermissionHandler extends BasePermissionHandler<PermissionRe
         this.addPendingRequest(request.id, toolName, toolInput, {
             resolve: () => {},
             reject: () => {}
-        }, request.toolCallId);
+        }, request.toolCallId, {
+            choices: acpPermissionOptions(request, { lastingScope: 'session', abort: true })
+        });
 
         logger.debug(`[Copilot] Permission request queued for ${toolName} (${request.id})`);
     }
@@ -143,14 +149,15 @@ export class CopilotPermissionHandler extends BasePermissionHandler<PermissionRe
             logger.debug('[Copilot] Permission response missing backend request', response.id);
         }
 
-        const decision = response.decision ?? (response.approved ? 'approved' : 'denied');
+        const chosen = pendingRequest ? chosenAcpOption(pendingRequest, response.optionId, undefined, 'session') : null;
+        const decision = chosen?.decision ?? response.decision ?? (response.approved ? 'approved' : 'denied');
 
         if (decision === 'abort' && pendingRequest) {
             await this.backend.cancelPrompt(pendingRequest.sessionId);
         }
 
         if (pendingRequest) {
-            const outcome = mapCopilotPermissionDecision(pendingRequest, decision);
+            const outcome = chosen?.outcome ?? mapCopilotPermissionDecision(pendingRequest, decision);
             await this.backend.respondToPermission(pendingRequest.sessionId, pendingRequest, outcome);
         }
 

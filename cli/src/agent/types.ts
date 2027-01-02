@@ -114,6 +114,8 @@ export type PermissionRequest = {
     kind?: string;
     rawInput?: unknown;
     rawOutput?: unknown;
+    /** Files the request names in its locations and diffs. */
+    paths?: string[];
     options: PermissionOption[];
 };
 

@@ -251,7 +251,7 @@ Pending tool approvals never appear in the message stream. They live on the sess
 
 ```ts
 session.agentState = {
-  requests?:          Record<requestId, { tool: string, toolCallId?: string, arguments: unknown, createdAt?: number | null }>
+  requests?:          Record<requestId, { tool: string, toolCallId?: string, arguments: unknown, options?: PermissionOption[], createdAt?: number | null }>
   completedRequests?: Record<requestId, {
     tool, toolCallId?: string, arguments, createdAt?, completedAt?,
     status: 'canceled' | 'denied' | 'approved' | 'resolved',
@@ -268,6 +268,24 @@ session.agentState = {
 `resolved` means native completion is known, but the winning answer/decision
 is not. Render it neutrally; never infer approval or fill answers from an
 unconfirmed local draft.
+
+When a pending request has `options`, show exactly those buttons in that order and
+reply with `{optionId: option.id}`, on `/approve` for `kind: 'allow'` and on `/deny`
+for `'deny'` and `'abort'`:
+
+```ts
+type PermissionOption = {
+  id: string
+  kind: 'allow' | 'deny' | 'abort'
+  label: string       // the agent's own wording; show it verbatim
+  action?: 'allow' | 'allow_rules' | 'allow_same_request' | 'allow_edits' | 'deny' | 'abort'
+                      // HAPI's wording: translate it, or show `label` if unknown
+  scope?: 'once' | 'session' | 'permanent'   // 'permanent' outlives the session: say so
+  rules?: string[]    // what `allow_rules` covers
+}
+```
+
+Without `options` (older CLIs, questions), show the built-in buttons.
 
 Correlate a permission with the transcript using **`entry.toolCallId ?? requestId`**,
 but always submit approval/denial using **`requestId`**. Claude local-mode requests

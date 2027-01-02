@@ -4,6 +4,8 @@ import type { PermissionModeOf, Flavors } from '@hapi/protocol/types'
 import { deriveToolInput, deriveToolName } from '@/agent/utils'
 import { logger } from '@/ui/logger'
 import { settleRequestsOfPreviousAgentProcess } from '@/modules/common/permission/settleStaleRequests'
+import { acpPermissionOptions, chosenAcpOption, isAcpChoiceRequest } from '@/modules/common/permission/acpPermissionOptions'
+import type { AcpSessionGrants } from '@/modules/common/permission/acpSessionGrants'
 import {
     BasePermissionHandler,
     type AutoApprovalDecision,
@@ -16,6 +18,7 @@ interface PermissionResponseMessage {
     approved: boolean
     decision?: 'approved' | 'approved_for_session' | 'denied' | 'abort'
     reason?: string
+    optionId?: string
 }
 
 function pickOptionId(
@@ -58,7 +61,8 @@ export class GrokPermissionHandler extends BasePermissionHandler<PermissionRespo
     constructor(
         session: ApiSessionClient,
         private readonly backend: AgentBackend,
-        private readonly getPermissionMode: () => PermissionModeOf<typeof Flavors.grok> | undefined
+        private readonly getPermissionMode: () => PermissionModeOf<typeof Flavors.grok> | undefined,
+        private readonly sessionGrants?: AcpSessionGrants
     ) {
         super(session)
         settleRequestsOfPreviousAgentProcess(this.backend, session)
@@ -74,7 +78,9 @@ export class GrokPermissionHandler extends BasePermissionHandler<PermissionRespo
         const toolInput = deriveToolInput(request)
         const mode = this.getPermissionMode() ?? 'default'
 
-        const autoDecision: AutoApprovalDecision | null = mode === 'bypassPermissions'
+        const autoDecision: AutoApprovalDecision | null = isAcpChoiceRequest(request)
+            ? null
+            : mode === 'bypassPermissions'
             ? 'approved_for_session'
             : this.resolveAutoApprovalDecision(mode, toolName, request.toolCallId)
         if (autoDecision) {
@@ -85,12 +91,18 @@ export class GrokPermissionHandler extends BasePermissionHandler<PermissionRespo
             void this.denyForPlanMode(request, toolName, toolInput)
             return
         }
+        if (this.sessionGrants?.covers(request)) {
+            void this.autoApprove(request, toolName, toolInput, 'approved')
+            return
+        }
 
         this.pendingBackendRequests.set(request.id, request)
         this.addPendingRequest(request.id, toolName, toolInput, {
             resolve: () => {},
             reject: () => {}
-        }, request.toolCallId)
+        }, request.toolCallId, {
+            choices: acpPermissionOptions(request, { lastingScope: 'permanent', abort: true }, this.sessionGrants)
+        })
         logger.debug(`[Grok] Permission request queued for ${toolName} (${request.id})`)
     }
 
@@ -151,20 +163,25 @@ export class GrokPermissionHandler extends BasePermissionHandler<PermissionRespo
     ): Promise<PermissionCompletion> {
         const request = this.pendingBackendRequests.get(response.id)
         this.pendingBackendRequests.delete(response.id)
-        const decision = response.decision ?? (response.approved ? 'approved' : 'denied')
+        const chosen = request ? chosenAcpOption(request, response.optionId, this.getPermissionMode() === 'plan' ? undefined : this.sessionGrants) : null
+        const decision = chosen?.decision ?? response.decision ?? (response.approved ? 'approved' : 'denied')
 
         if (decision === 'abort' && request) {
             await this.backend.cancelPrompt(request.sessionId)
         }
         if (request) {
-            await this.backend.respondToPermission(request.sessionId, request, mapDecisionToOutcome(request, decision))
+            await this.backend.respondToPermission(
+                request.sessionId,
+                request,
+                chosen?.outcome ?? mapDecisionToOutcome(request, decision)
+            )
         }
         pending.resolve()
 
         return {
-            status: response.approved ? 'approved' : 'denied',
+            status: decision.startsWith('approved') ? 'approved' : 'denied',
             decision,
-            reason: response.reason
+            reason: chosen?.reason ?? response.reason
         }
     }
 
