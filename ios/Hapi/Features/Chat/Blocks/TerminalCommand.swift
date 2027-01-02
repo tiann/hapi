@@ -52,7 +52,7 @@ private struct Step {
 
 private func rank(_ command: String) -> Int {
     var x = command[...]
-    let wrapper = #/(?:\w+=\S*|timeout(?: -[ks] \S+| -\S+)* \S+|env|time|nohup)\s+(?=\S)/#
+    let wrapper = #/(?:\w+=\S*|timeout(?: -[ks] \S+| -(?![ks] )\S+)* [^-\s]\S*|env|time|nohup)\s+(?=\S)/#
     while let match = x.prefixMatch(of: wrapper) { x = x[match.range.upperBound...] }
     if x.hasPrefix("rm ") {
         let paths = x.replacing(#/\d?>\S+/#, with: "").split(whereSeparator: \.isWhitespace)
@@ -94,8 +94,10 @@ private func scan(_ source: String, emit: (Step) -> Void) -> Bool {
     var best = 3
 
     func finishInner() {
-        let value = inner.trimmed
-        if !value.isEmpty { best = min(best, rank(String(value.drop(while: { $0 == "(" })))) }
+        let value = inner.trimmed.drop(while: { $0 == "(" })
+        if !value.isEmpty, value.prefixMatch(of: #/(?:for|select)\s/#) == nil {
+            best = min(best, rank(String(value)))
+        }
         inner = ""
     }
     func flush(_ next: String) {
@@ -192,6 +194,8 @@ private func scan(_ source: String, emit: (Step) -> Void) -> Bool {
             } else if start && word == stack.last {
                 stack.removeLast()
                 start = false
+                finishInner()
+                include = false
             } else if start && ["do", "then", "else", "elif", "!", "time"].contains(word) {
                 continued = true
                 finishInner()
@@ -273,9 +277,7 @@ func terminalLine(_ command: String, limit: Int) -> TerminalLine {
     let suffix = hidden > 0 ? " +\(hidden)" : ""
     var texts = visible.map { i in
         labels[i].replacing(#/^(for \w+ in )([^;]{25,}?)(; do)/#) { match in
-            var prefix = Array(match.2.utf16.prefix(20))
-            if let end = prefix.last, (0xD800...0xDBFF).contains(end) { prefix.removeLast() }
-            let list = String(decoding: prefix, as: UTF16.self)
+            let list = String(match.2.unicodeScalars.prefix(20))
             return String(match.1) + list.replacing(#/\s+$/#, with: "") + "…" + String(match.3)
         }
     }
