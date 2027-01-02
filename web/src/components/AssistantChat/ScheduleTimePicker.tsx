@@ -139,31 +139,30 @@ export type ScheduleQuotaSource = {
 
 function LimitResetOption(props: { source: ScheduleQuotaSource; onPick: (ms: number) => void }) {
     const { t } = useTranslation()
-    // The last reading may be from just before the limit was hit.
+    // The last reading may be from just before a limit was hit, so wait for a new one.
     const query = useMachineAgentQuotas(props.source.machineId, { refetchOnMount: 'always' })
     // Drawn once per opening, so the time on the button is the time that gets scheduled.
     const [delay] = useState(randomResetDelay)
     if (query.isError) return null
 
     const now = Date.now()
-    const buckets = selectComposerQuotaBuckets(query.data, props.source.agentFlavor, props.source.model)
-    const resetAt = nextLimitResetAt(buckets, now)
+    const resetAt = nextLimitResetAt(
+        selectComposerQuotaBuckets(query.data, props.source.agentFlavor, props.source.model),
+        now
+    )
     if (resetAt === null) return null
     const sendAt = Math.round(resetAt + delay)
     if (validateSpecificDatetime(sendAt, now) !== null) return null
-    // A reading takes seconds. Wait for it only when it can change which limit matters.
-    const usedUp = buckets.some((bucket) => bucket.remainingPercent <= 0 && (bucket.resetsAt ?? 0) > now)
-    const waiting = query.isFetching && !usedUp
 
     return (
         <button
             type="button"
-            disabled={waiting}
+            disabled={query.isFetching}
             onClick={() => props.onPick(sendAt)}
             className="flex w-full items-center justify-between gap-3 rounded-lg border border-[var(--app-border)] px-3 py-2 text-sm font-medium text-[var(--app-fg)] transition-colors hover:border-[var(--app-link)] hover:bg-[var(--app-secondary-bg)] disabled:pointer-events-none disabled:opacity-50"
         >
             <span>{t('composer.scheduleAfterReset')}</span>
-            <span className="whitespace-nowrap text-[var(--app-hint)]">{waiting ? '…' : formatShortScheduledTime(sendAt)}</span>
+            <span className="whitespace-nowrap text-[var(--app-hint)]">{query.isFetching ? '…' : formatShortScheduledTime(sendAt)}</span>
         </button>
     )
 }
