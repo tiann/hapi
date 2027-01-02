@@ -17,7 +17,6 @@ import {
     getPermissionModesForSession,
     isObject,
     isSteeringSupportedForSession,
-    isUsageLimitWarningText,
     hasActiveSteeringTurn,
     type MessageDeliveryMode,
 } from '@hapi/protocol'
@@ -1142,7 +1141,6 @@ export function extractInspectMessageSnippet(content: unknown, full = false): In
     } else {
         text = extractAssistantPlainText(inner)
         if (!text) text = extractUserPlainText(inner)
-        if (text && isUsageLimitWarningText(text)) return null
     }
     if (!text?.trim()) return null
     const trimmed = full ? text.trim() : text.replace(/\s+/g, ' ').trim()

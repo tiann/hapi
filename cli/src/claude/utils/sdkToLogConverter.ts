@@ -119,6 +119,19 @@ function getGitBranch(cwd: string): string | undefined {
     }
 }
 
+/** The chat event for a rate_limit_event that warns of a nearby limit; null for any other message. */
+export function usageLimitWarningEvent(message: SDKMessage) {
+    if (message.type !== 'rate_limit_event') return null
+    const info = (message as any).rate_limit_info
+    if (info?.status !== 'allowed_warning' || typeof info.resetsAt !== 'number') return null
+    return {
+        type: 'limit-warning' as const,
+        utilization: typeof info.utilization === 'number' ? Math.round(info.utilization * 100) / 100 : 0,
+        endsAt: Math.round(info.resetsAt),
+        limitType: typeof info.rateLimitType === 'string' ? info.rateLimitType : ''
+    }
+}
+
 /**
  * SDK to Log converter class
  * Maintains state for parent-child relationships between messages
@@ -313,8 +326,9 @@ export class SDKToLogConverter {
     }
 
     /**
-     * Convert rate_limit_event to pipe-delimited text matching the ACP path format,
-     * or suppress if the status does not need display (e.g. 'allowed').
+     * Convert a rejected rate_limit_event to pipe-delimited text matching the ACP path
+     * format. 'allowed' needs no display, and the launcher sends 'allowed_warning' as an
+     * event (see usageLimitWarningEvent): as assistant text it passes for the reply.
      * Must not mutate converter state (UUID chain) so dropped events are invisible.
      */
     private convertRateLimitEvent(sdkMessage: SDKMessage): RawJSONLines | null {
@@ -323,24 +337,14 @@ export class SDKToLogConverter {
 
         recordClaudeRateLimitEvent(info, process.env, this.accountIdentity)
 
-        const { status, resetsAt, utilization, rateLimitType } = info
+        const { status, resetsAt, rateLimitType } = info
 
-        if (status === 'allowed') return null
+        if (status !== 'rejected') return null
         if (typeof resetsAt !== 'number') return null
 
         const resetsAtInt = Math.round(resetsAt)
-        let text: string
-
-        if (status === 'allowed_warning') {
-            const pct = typeof utilization === 'number' ? Math.round(utilization * 100) : 0
-            const limitType = typeof rateLimitType === 'string' ? rateLimitType : ''
-            text = `Claude AI usage limit warning|${resetsAtInt}|${pct}|${limitType}`
-        } else if (status === 'rejected') {
-            const limitType = typeof rateLimitType === 'string' ? rateLimitType : ''
-            text = `Claude AI usage limit reached|${resetsAtInt}|${limitType}`
-        } else {
-            return null
-        }
+        const limitType = typeof rateLimitType === 'string' ? rateLimitType : ''
+        const text = `Claude AI usage limit reached|${resetsAtInt}|${limitType}`
 
         const parentUuid = this.lastUuid
         const uuid = randomUUID()

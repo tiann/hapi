@@ -9,7 +9,7 @@ import {
     type SessionReceipt,
     type SessionReceiptOutcome
 } from '@hapi/protocol'
-import { extractAssistantMarkdown, isUsageLimitWarningText } from '@hapi/protocol/messages'
+import { extractAssistantMarkdown } from '@hapi/protocol/messages'
 import { createHash } from 'node:crypto'
 import type { Store, StoredMessage } from '../store'
 import { toPublicSessionReceipt, type StoredSessionReceipt } from '../store/sessionReceipts'
@@ -278,7 +278,7 @@ function findSessionReceiptReply(
             }
             continue
         }
-        if (!extracted || isUsageLimitWarningText(extracted.text)) continue
+        if (!extracted) continue
         reply = extractAssistantMarkdown(row.content) ?? extracted.text
         replyId = row.id
     }

@@ -9,7 +9,7 @@ import { hashObject } from "@/utils/deterministicJson";
 import { SDKAssistantMessage, SDKMessage, SDKUserMessage } from "./sdk";
 import { formatClaudeMessageForInk } from "@/ui/messageFormatterInk";
 import { logger } from "@/ui/logger";
-import { SDKToLogConverter } from "./utils/sdkToLogConverter";
+import { SDKToLogConverter, usageLimitWarningEvent } from "./utils/sdkToLogConverter";
 import { ClaudeBackgroundWorkTracker } from "./utils/backgroundWork";
 import { PLAN_FAKE_REJECT } from "./sdk/prompts";
 import { claudeProcessModeKey, claudeBatchModeHash, EnhancedMode } from "./loop";
@@ -404,6 +404,11 @@ class ClaudeRemoteLauncher extends RemoteLauncherBase {
                     if (notice?.uuid) handledNoticeUuids.add(notice.uuid);
                     return;
                 }
+            }
+
+            const limitWarning = usageLimitWarningEvent(msg);
+            if (limitWarning) {
+                messageQueue.enqueueAction(() => session.client.sendSessionEvent(limitWarning));
             }
 
             let logMessage = sdkToLogConverter.convert(msg);

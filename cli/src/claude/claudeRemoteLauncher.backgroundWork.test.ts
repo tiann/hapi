@@ -170,6 +170,37 @@ describe('claudeRemoteLauncher background work', () => {
         expect(client.wireEvents[3]!.payload.message.content).toContain('Monitor "CLI test run finish" stream ended')
     })
 
+    it('sends a usage-limit warning as an event after the answer, not as more assistant text', async () => {
+        const client = createClientStub()
+        const sent: unknown[] = []
+        client.sendClaudeSessionMessage = (payload) => { sent.push(payload.message?.content?.[0]?.text) }
+        client.sendSessionEvent = (event) => { sent.push(event) }
+        const queue = new MessageQueue2<EnhancedMode>((mode) => JSON.stringify(mode))
+        const session = createSession(client, queue)
+        queue.push('Question', DEFAULT_MODE, 'u-1')
+
+        harness.runScript = async (opts) => {
+            await opts.nextMessage()
+            opts.onSessionFound('sess-1')
+            opts.onMessage({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text: 'the answer' }] } })
+            opts.onMessage({
+                type: 'rate_limit_event',
+                rate_limit_info: { status: 'allowed_warning', resetsAt: 1799168400, utilization: 0.84, rateLimitType: 'seven_day' }
+            })
+            await opts.onReady()
+            client.rpcHandlers.get(RPC_METHODS.Switch)?.()
+        }
+
+        await claudeRemoteLauncher(session as any)
+        session.stopKeepAlive()
+
+        expect(sent.slice(0, 3)).toEqual([
+            'the answer',
+            { type: 'limit-warning', utilization: 0.84, endsAt: 1799168400, limitType: 'seven_day' },
+            { type: 'ready' }
+        ])
+    })
+
     it('reports that background tasks are gone when the Claude process holding them exits', async () => {
         const client = createClientStub()
         const queue = new MessageQueue2<EnhancedMode>((mode) => JSON.stringify(mode))

@@ -231,6 +231,21 @@ export function isRedundantGoalStatusEventContent(value: unknown): boolean {
  * skip those messages and fall back to the previous one.
  */
 export function extractAssistantPlainText(content: unknown): string | null {
+    const text = readAssistantPlainText(content)
+    return text !== null && isUsageLimitWarningText(text) ? null : text
+}
+
+/**
+ * Claude's near-the-limit notice as assistant text, which is how older CLIs
+ * and the ACP path store it. The chat shows it as an event; it is never the
+ * agent's words. "usage limit reached" is not matched: that one can be why the
+ * agent stopped.
+ */
+function isUsageLimitWarningText(text: string): boolean {
+    return /^Claude AI usage limit warning\|\d+\|\d+\|[^|\n]*$/.test(text.trim())
+}
+
+function readAssistantPlainText(content: unknown): string | null {
     if (!isObject(content)) return null
 
     if (content.type === 'codex') {
@@ -675,7 +690,7 @@ function readVisibleAssistantText(
     const extracted = plainText !== null
         ? { text: plainText, truncated: false }
         : isAgyPlannerMessage ? null : extractSearchableAssistantPlainText(content, context)
-    if (!extracted) return null
+    if (!extracted || isUsageLimitWarningText(extracted.text)) return null
     return {
         text: stripNotifySummaryFooter(isAgyPlannerMessage ? stripAgyEchoedTaskResult(extracted.text) : extracted.text),
         truncated: extracted.truncated,
@@ -694,16 +709,6 @@ export function extractAssistantMarkdown(value: unknown): string | null {
     const text = readVisibleAssistantText(record.content)?.text
     // Not the first line's indentation, which can make it a code block.
     return text?.replace(/^(?:[ \t]*\r?\n)+/, '').trimEnd() || null
-}
-
-/**
- * Claude's "allowed_warning" rate-limit notice, which the CLI stores as an
- * agent text row (`rateLimitParser.ts`). It can land after the answer, so
- * whoever wants an agent's last words has to skip it. "usage limit reached" is
- * not matched: that one can be why the agent stopped.
- */
-export function isUsageLimitWarningText(text: string): boolean {
-    return /^Claude AI usage limit warning\|\d+\|\d+\|[^|\n]*$/.test(text.trim())
 }
 
 /** Extract only user-visible user/assistant prose from a stored role envelope. */

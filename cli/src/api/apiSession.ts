@@ -1320,6 +1320,12 @@ if (isReconnect) {
         rawSnippet: string
         priorAssistantClaimsDone: boolean
     } | {
+        // Claude is close to a usage limit. `utilization` is 0-1, `endsAt` unix seconds.
+        type: 'limit-warning'
+        utilization: number
+        endsAt: number
+        limitType: string
+    } | {
         type: 'modelErrorBridged'
         kind: string
         auto: boolean
@@ -1340,7 +1346,7 @@ if (isReconnect) {
                 message: content,
                 ...(options?.localId ? { localId: options.localId } : {})
             })
-        }, event.type === 'message' || event.type === 'error' || event.type === 'compact-summary' ? 'lossless' : 'droppable')
+        }, event.type === 'message' || event.type === 'error' || event.type === 'compact-summary' || event.type === 'limit-warning' ? 'lossless' : 'droppable')
     }
 
     emitAgentTerminalOutput(data: string): void {
