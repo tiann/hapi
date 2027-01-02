@@ -382,6 +382,66 @@ describe('FcmNotificationChannel', () => {
         expect(sent[0].data.notifySummary).toBeUndefined()
     })
 
+    it('sendReady does not cut an emoji in half when truncating the ready body', async () => {
+        const sent: FcmSendPayload[] = []
+        const store = makeStoreWithMessages([
+            {
+                content: {
+                    role: 'agent',
+                    content: { type: 'codex', data: { type: 'message', message: 'A'.repeat(276) + '😀' + 'B'.repeat(50) } }
+                }
+            },
+            {
+                content: {
+                    role: 'agent',
+                    content: {
+                        type: 'codex',
+                        data: {
+                            type: 'message',
+                            message: `Done.\n\nAGENT_NOTIFY_SUMMARY ${JSON.stringify({ version: 1, summary: 'S'.repeat(276) + '😀' + 'T'.repeat(50) })}`
+                        }
+                    }
+                }
+            }
+        ])
+        const channel = new FcmNotificationChannel(
+            {
+                sendToNamespace: async (_namespace: string, payload: FcmSendPayload) => {
+                    sent.push(payload)
+                }
+            } as never,
+            { sendToast: async () => 0 } as never,
+            { hasVisibleConnection: () => false } as never,
+            store
+        )
+
+        await channel.sendReady(createSession())
+        expect(sent[0].body).toBe('S'.repeat(276) + '...')
+        expect(JSON.parse(sent[0].data.notifySummary as string).summary).toBe('S'.repeat(276) + '...')
+
+        const plainStore = makeStoreWithMessages([
+            {
+                content: {
+                    role: 'agent',
+                    content: { type: 'codex', data: { type: 'message', message: 'A'.repeat(276) + '😀' + 'B'.repeat(50) } }
+                }
+            }
+        ])
+        const plainChannel = new FcmNotificationChannel(
+            {
+                sendToNamespace: async (_namespace: string, payload: FcmSendPayload) => {
+                    sent.push(payload)
+                }
+            } as never,
+            { sendToast: async () => 0 } as never,
+            { hasVisibleConnection: () => false } as never,
+            plainStore
+        )
+
+        await plainChannel.sendReady(createSession())
+        expect(sent[1].body).toBe('A'.repeat(276) + '...')
+    })
+
     it('sendReady skips tool-call messages and uses the last assistant TEXT message', async () => {
         const sent: FcmSendPayload[] = []
         // Real getMessages returns ASC (oldest first, newest last). The newest
