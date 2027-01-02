@@ -251,8 +251,12 @@ function WorkingLabel(props: { label: string | null | undefined; startedAt: numb
     // `startedAt` is hub time, and a phone's clock can be off from it.
     const hubClock = useHubClock()
     const [now, setNow] = useState(() => hubClock?.now() ?? Date.now())
-    const [text, afterElapsed] = props.label?.split(ELAPSED) ?? []
-    const hasElapsed = afterElapsed !== undefined
+    // A model-generated title may itself mention the literal placeholder.
+    const label = props.label ?? ''
+    const marker = props.startedAt == null ? -1 : label.lastIndexOf(ELAPSED)
+    const hasElapsed = marker >= 0
+    const text = hasElapsed ? label.slice(0, marker) : label
+    const afterElapsed = hasElapsed ? label.slice(marker + ELAPSED.length) : ''
     useEffect(() => {
         if (!hasElapsed) return
         const tick = () => setNow(hubClock?.now() ?? Date.now())
@@ -262,12 +266,12 @@ function WorkingLabel(props: { label: string | null | undefined; startedAt: numb
     }, [hasElapsed, props.startedAt, hubClock])
 
     if (!text) return <span className="sr-only">Working</span>
-    const word = text.trimEnd()
+    const word = hasElapsed && text.endsWith(' (') ? text.slice(0, -2) : text.trimEnd()
     return (
         <span className="flex whitespace-pre">
-            <span className="max-w-[40vw] truncate sm:max-w-64">{word}</span>
+            <span className="max-w-[40vw] truncate sm:max-w-64" title={word}>{word}</span>
             {hasElapsed ? (
-                <span className="tabular-nums">
+                <span className="shrink-0 tabular-nums">
                     {text.slice(word.length)}{formatWorkingElapsed(now - (props.startedAt ?? now))}{afterElapsed}
                 </span>
             ) : null}
@@ -498,11 +502,11 @@ export function StatusBar(props: {
                         </Popover.Root>
                     )
                 ) : (
-                    <div className="relative top-px sm:top-0.5 flex shrink-0 items-center gap-1.5">
+                    <div className="relative top-px sm:top-0.5 flex min-w-0 items-center gap-1.5">
                         <span
-                            className={`h-2 w-2 rounded-full ${connectionStatus.dotColor} ${connectionStatus.isPulsing ? 'animate-pulse' : ''}`}
+                            className={`h-2 w-2 shrink-0 rounded-full ${connectionStatus.dotColor} ${connectionStatus.isPulsing ? 'animate-pulse' : ''}`}
                         />
-                        <span className={`whitespace-nowrap text-xs ${connectionStatus.color}`}>
+                        <span className={`min-w-0 whitespace-nowrap text-xs ${connectionStatus.color}`}>
                             {connectionStatus.isWorking
                                 ? <WorkingLabel label={props.workingLabel} startedAt={props.activeTurnStartedAt} />
                                 : connectionStatus.text}
@@ -515,7 +519,7 @@ export function StatusBar(props: {
                             <button
                                 type="button"
                                 aria-label={t('misc.contextDetails')}
-                                className={`min-w-0 cursor-pointer whitespace-nowrap rounded-sm bg-transparent p-0 text-[10px] leading-4 outline-none focus-visible:ring-1 focus-visible:ring-[var(--app-link)] ${contextWarning?.color ?? 'text-[var(--app-hint)]'}`}
+                                className={`shrink-0 cursor-pointer whitespace-nowrap rounded-sm bg-transparent p-0 text-[10px] leading-4 outline-none focus-visible:ring-1 focus-visible:ring-[var(--app-link)] ${contextWarning?.color ?? 'text-[var(--app-hint)]'}`}
                             >
                                 <span className="sm:hidden">{compactContextUsageLabel}</span>
                                 <span className="hidden items-center gap-2 sm:inline-flex">

@@ -9,6 +9,8 @@ import kotlinx.serialization.json.put
 
 /** Port of `web/src/chat/reducerTimeline.ts` — tool pairing, stream coalescing, agent-run cards. */
 
+private val titleLine = Regex("""\*\*([^*]+)\*\*""")
+
 private data class AgentRunTiming(val turnId: String, val status: String, val nativeStart: Boolean, val nativeFinish: Boolean, val startedAt: Double?, val completedAt: Double?)
 
 private fun applyAgentRunTiming(block: ToolCallBlock, timing: AgentRunTiming) {
@@ -1026,6 +1028,8 @@ fun reduceTimeline(
                             }
                         }
 
+                        if (c.text.isBlank()) continue
+
                         val block = AgentReasoningBlock(
                             // Stream-stable id (mirrors web/src/chat/reducerTimeline.ts):
                             // keeps the reasoning block identity stable across its
@@ -1253,5 +1257,10 @@ fun reduceTimeline(
         }
     }
 
+    blocks.removeAll { block ->
+        block is AgentReasoningBlock && block.id.startsWith("codex:") && block.text.lineSequence().all { line ->
+            line.isBlank() || titleLine.matchEntire(line.trim())?.groupValues?.get(1)?.isNotBlank() == true
+        }
+    }
     return TimelineResult(mergeCliOutputBlocks(blocks), toolBlocksById, hasReadyEvent)
 }

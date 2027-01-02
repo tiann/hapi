@@ -30,6 +30,14 @@ describe('StatusBar working label', () => {
         expect(bar.textContent).toBe('Working (1m 5s)')
     })
 
+    it('keeps both parentheses with the timer outside the truncating title', () => {
+        vi.useFakeTimers({ now: 10_000 })
+        const bar = renderBar('Checking {elapsed} formatting ({elapsed})')
+        const title = bar.querySelector('[title="Checking {elapsed} formatting"]')
+        expect(title?.textContent).toBe('Checking {elapsed} formatting')
+        expect(title?.nextElementSibling?.textContent).toBe(' (9s)')
+    })
+
     it('counts on the hub clock when the phone clock is behind', () => {
         vi.useFakeTimers({ now: 0 })
         hub.clock = new HubClock()

@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import type { ChatBlock } from '@/chat/types'
+import type { ChatBlock, NormalizedMessage } from '@/chat/types'
+import { getThinkingTitle, isTitlesOnly } from './thinkingTitle'
 import { getWorkingLabel } from './workingLabel'
 
 const base = { localId: null, createdAt: 10, invokedAt: 10 }
@@ -16,8 +17,8 @@ const tool = (state: 'running' | 'completed', id: string) => ({
     tool: { id, name: 'Bash', state, input: { command: 'sleep 8', description: '' }, description: null, nativeTitle: 'Wait a bit' }
 }) as unknown as ChatBlock
 
-function label(flavor: string, blocks: ChatBlock[] = [prompt], model: string | null = null, hubStartedAt: number | null = 5, startedAt = hubStartedAt) {
-    return getWorkingLabel({ flavor, model, blocks, metadata: null, hubStartedAt, startedAt, wordSeed: 7 })
+function label(flavor: string, blocks: ChatBlock[] = [prompt], model: string | null = null, hubStartedAt: number | null = 5, startedAt = hubStartedAt, thinkingTitle: string | null = null) {
+    return getWorkingLabel({ flavor, model, blocks, thinkingTitle, metadata: null, hubStartedAt, startedAt, wordSeed: 7 })
 }
 
 describe('getWorkingLabel', () => {
@@ -28,6 +29,20 @@ describe('getWorkingLabel', () => {
         expect(label('codex')).toBe('Working ({elapsed})')
         expect(label('pi')).toBe('Working')
         expect(label('opencode')).toBeNull()
+    })
+
+    it('shows the newest title of this turn for Codex', () => {
+        const thought = (createdAt: number, text: string) => ({
+            id: text, localId: null, createdAt, role: 'agent', isSidechain: false,
+            content: [{ type: 'reasoning', streamId: 'codex:thread:turn:thought', text, uuid: text, parentUUID: null }]
+        }) as NormalizedMessage
+        const titles = thought(20, '**Reading the parser**\n\n  **Checking edge cases**')
+        expect(getThinkingTitle([titles, thought(30, 'No title here')], 10)).toBe('Checking edge cases')
+        expect(getThinkingTitle([titles, { ...thought(1, 'No title'), invokedAt: 30 }], 10)).toBe('Checking edge cases')
+        expect(getThinkingTitle([thought(20, '**   **')], 10)).toBeNull()
+        expect(isTitlesOnly('**Reading**\n\n'.repeat(1000) + 'Explanation')).toBe(false)
+        expect(getThinkingTitle([titles], 25)).toBeNull()
+        expect(label('codex', [prompt], null, 5, 5, 'Checking edge cases')).toBe('Checking edge cases ({elapsed})')
     })
 
     it('follows the phase for Grok', () => {

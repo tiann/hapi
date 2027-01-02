@@ -178,6 +178,21 @@ export const codexCases: FixtureCase[] = [
         ]
     },
     {
+        name: 'codex-reasoning-titles-only',
+        description: 'Codex family: reasoning that holds only bold titles renders no block, so the tool calls around it stay together.',
+        messages: [
+            { type: 'tool-call', name: 'Read', callId: 'read-before', input: { file_path: '/repo/README.md' }, id: 'call-before' },
+            { type: 'reasoning', id: 'codex:thread-1:turn-1:rs_titles:agent_reasoning', message: '**Reading the parser**\n\n**Checking edge cases**' },
+            { type: 'tool-call', name: 'Read', callId: 'read-after', input: { file_path: '/repo/package.json' }, id: 'call-after' },
+            { type: 'reasoning', id: 'other-1', message: '**Visible thought**' }
+        ].map((data, index) => wireMessage({
+            id: `msg-titles-${index}`,
+            seq: index + 1,
+            createdAt: T0 + index,
+            content: { role: 'agent', content: { type: 'codex', data } }
+        }))
+    },
+    {
         name: 'codex-blank-stream-ids',
         description: 'Codex family: blank (empty or whitespace-only) data.id values are not stream identities (shared/src/messages.ts trims before accepting) — each payload keeps its own row-derived block id instead of collapsing onto a shared blank identity.',
         messages: [

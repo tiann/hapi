@@ -10,7 +10,7 @@ enum TranscriptRow: Identifiable, Equatable {
     case group(ToolGroupPresentation)
     /// Live working indicator & elapsed wall-clock timer pinned at the end of
     /// the transcript while a turn is running.
-    case thinking(startedAtMs: Int?)
+    case thinking(startedAtMs: Int?, title: String?)
     /// A message or group row closed by its copy / share / details / time
     /// actions. Same identity and rhythm as the wrapped row, so the action
     /// row never changes the transcript's item count or anchors.
@@ -86,7 +86,7 @@ struct ChatTranscriptView: View {
         rows.append(.history(model.historyPaging.phase, model.hasMore))
         rows.append(contentsOf: bodyRows)
         if model.header.thinking {
-            rows.append(.thinking(startedAtMs: model.activeTurnStartedAtMs))
+            rows.append(.thinking(startedAtMs: model.activeTurnStartedAtMs, title: model.thinkingTitle))
         }
         return rows
     }
@@ -160,8 +160,8 @@ struct ChatTranscriptView: View {
             ChatBlockCard(block: block, basePath: model.basePath, isStreaming: isStreaming)
         case .group(let presentation):
             ToolGroupBlockView(presentation: presentation)
-        case .thinking(let startedAtMs):
-            ActiveTurnFooterView(startedAtMs: startedAtMs)
+        case .thinking(let startedAtMs, let title):
+            ActiveTurnFooterView(startedAtMs: startedAtMs, title: title)
         case .withActions:
             // Unwrapped by `rowView`; rows are never nested twice.
             EmptyView()
@@ -198,6 +198,7 @@ private struct JumpToLatestButtonOverlay: View {
 /// Fixed-height active-turn indicator with live elapsed wall-clock duration.
 private struct ActiveTurnFooterView: View {
     let startedAtMs: Int?
+    let title: String?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
@@ -210,7 +211,9 @@ private struct ActiveTurnFooterView: View {
                 ProgressView()
                     .controlSize(.mini)
             }
-            Text("Working")
+            (title.map { Text(verbatim: $0) } ?? Text("Working"))
+                .lineLimit(1)
+                .truncationMode(.tail)
                 .font(.caption.weight(.medium))
                 .foregroundStyle(.secondary)
             if let startedAtMs {
@@ -220,6 +223,7 @@ private struct ActiveTurnFooterView: View {
                         .font(.caption.monospacedDigit())
                         .foregroundStyle(.tertiary)
                 }
+                .fixedSize()
             }
             Spacer(minLength: 0)
         }

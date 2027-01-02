@@ -5,6 +5,7 @@ import { createCliOutputBlock, isCliOutputText, mergeCliOutputBlocks } from '@/c
 import { parseMessageAsEvent } from '@/chat/reducerEvents'
 import { collectTitleChanges, ensureToolBlock, extractTitleFromChangeTitleInput, isChangeTitleToolName, type PermissionEntry } from '@/chat/reducerTools'
 import { isSubagentToolName } from '@/chat/subagentTool'
+import { isTitlesOnly } from '@/chat/thinkingTitle'
 import { asString, isObject } from '@hapi/protocol'
 
 type AgentRunTiming = { turnId: string; status: string; nativeStart: boolean; nativeFinish: boolean; startedAt: number | null; completedAt: number | null }
@@ -1310,5 +1311,8 @@ export function reduceTimeline(
         }
     }
 
-    return { blocks: mergeCliOutputBlocks(blocks), toolBlocksById, hasReadyEvent }
+    // Check final snapshots, not partial updates. Only Codex uses titles as status.
+    const visible = blocks.filter(block => block.kind !== 'agent-reasoning'
+        || !block.id.startsWith('codex:') || !isTitlesOnly(block.text))
+    return { blocks: mergeCliOutputBlocks(visible), toolBlocksById, hasReadyEvent }
 }
