@@ -469,8 +469,7 @@
     <string name="chat_schedule_capsule">定时发送 · %1$s</string>
     <string name="chat_schedule_clear">取消定时</string>
     <string name="chat_attachment_remove">移除 %1$s</string>
-    <string name="chat_schedule_relative_tab">相对时间</string>
-    <string name="chat_schedule_specific_tab">指定时间</string>
+    <string name="chat_schedule_after_reset">额度重置后</string>
     <string name="chat_schedule_specific_hint">最多 7 天。需 Hub 运行；CLI 下次连接时会接收消息。</string>
     <string name="chat_schedule_error_past">发送时间必须在未来。</string>
     <string name="chat_schedule_error_too_far">最多只能定时 7 天。</string>

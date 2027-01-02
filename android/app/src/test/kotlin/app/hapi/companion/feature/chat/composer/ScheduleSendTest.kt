@@ -6,73 +6,22 @@ import java.time.ZoneOffset
 import java.util.Locale
 import kotlin.test.Test
 import kotlin.test.assertEquals
-import kotlin.test.assertFailsWith
-import kotlin.test.assertFalse
 import kotlin.test.assertNull
-import kotlin.test.assertTrue
 
 /**
- * Pure-logic tests for [ScheduleSend] (B-M16b). The preset set, send-time
- * resolution, validation windows, edit restore and formatter mirror the web
+ * Pure-logic tests for [ScheduleSend] (B-M16b). The validation window, edit restore and formatter mirror the web
  * `ScheduleTimePicker.test.tsx` / `scheduledTime.test.ts` suites — including
  * the timezone boundaries where zone math (not local math) decides the answer.
  */
 class ScheduleSendTest {
 
-    // ------------------------------------------------------------ presets --
-
-    @Test
-    fun `the preset set is exactly the web four without plus 15m`() {
-        assertEquals(listOf("+5m", "+30m", "+1h", "+4h"), ScheduleSend.PRESETS)
-        assertFalse("+15m" in ScheduleSend.PRESETS)
-    }
-
-    @Test
-    fun `parsePreset maps each key to its offset from now`() {
-        val now = 1_000L
-        assertEquals(now + 5 * 60_000L, ScheduleSend.parsePreset("+5m", now))
-        assertEquals(now + 30 * 60_000L, ScheduleSend.parsePreset("+30m", now))
-        assertEquals(now + 60 * 60_000L, ScheduleSend.parsePreset("+1h", now))
-        assertEquals(now + 4 * 60 * 60_000L, ScheduleSend.parsePreset("+4h", now))
-    }
-
-    @Test
-    fun `parsePreset rejects unknown keys loudly`() {
-        assertFailsWith<IllegalArgumentException> { ScheduleSend.parsePreset("+15m", 0L) }
-        assertFailsWith<IllegalArgumentException> { ScheduleSend.parsePreset("", 0L) }
-    }
-
-    // ---------------------------------------------------------- resolution --
-
-    @Test
-    fun `resolvePendingSchedule computes presets at the send instant not the pick instant`() {
-        assertNull(ScheduleSend.resolvePendingSchedule(null, sendNow = 10_000L))
-        // Picked at t=0, sent at t=10_000 → "+30m" anchors to the Send tap.
-        assertEquals(
-            10_000L + 30 * 60_000L,
-            ScheduleSend.resolvePendingSchedule(PendingSchedule.Preset("+30m"), sendNow = 10_000L),
-        )
-    }
-
-    @Test
-    fun `resolvePendingSchedule passes absolute picks through unchanged`() {
-        assertEquals(
-            123_456L,
-            ScheduleSend.resolvePendingSchedule(PendingSchedule.Absolute(123_456L), sendNow = 999L),
-        )
-    }
-
     // ----------------------------------------------------------- validation --
 
     @Test
-    fun `specific datetimes tolerate exactly 30 seconds into the past`() {
+    fun `a time that has passed is rejected`() {
         val now = 1_000_000L
-        assertNull(ScheduleSend.validateSpecificDatetime(now, now))
-        assertNull(ScheduleSend.validateSpecificDatetime(now - ScheduleSend.SPECIFIC_GRACE_MS, now))
-        assertEquals(
-            ScheduleSend.SpecificError.Past,
-            ScheduleSend.validateSpecificDatetime(now - ScheduleSend.SPECIFIC_GRACE_MS - 1, now),
-        )
+        assertNull(ScheduleSend.validateSpecificDatetime(now + 1, now))
+        assertEquals(ScheduleSend.SpecificError.Past, ScheduleSend.validateSpecificDatetime(now, now))
     }
 
     @Test
@@ -91,20 +40,13 @@ class ScheduleSendTest {
     @Test
     fun `edit restore re-arms only strictly future fire times`() {
         assertEquals(
-            PendingSchedule.Absolute(99_999L),
+            PendingSchedule(99_999L),
             ScheduleSend.computeEditPendingSchedule(99_999L, now = 1_000L),
         )
         // Boundary: exactly now is "past" (the web's `<= Date.now()` check).
         assertNull(ScheduleSend.computeEditPendingSchedule(1_000L, now = 1_000L))
         assertNull(ScheduleSend.computeEditPendingSchedule(999L, now = 1_000L))
         assertNull(ScheduleSend.computeEditPendingSchedule(null, now = 1_000L))
-    }
-
-    @Test
-    fun `only absolute picks auto-clear on the clock`() {
-        assertFalse(ScheduleSend.shouldAutoClearPendingSchedule(null))
-        assertFalse(ScheduleSend.shouldAutoClearPendingSchedule(PendingSchedule.Preset("+5m")))
-        assertTrue(ScheduleSend.shouldAutoClearPendingSchedule(PendingSchedule.Absolute(5L)))
     }
 
     // ------------------------------------------------------- specific parse --

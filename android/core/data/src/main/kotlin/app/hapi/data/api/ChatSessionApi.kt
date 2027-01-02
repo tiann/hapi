@@ -1,5 +1,6 @@
 package app.hapi.data.api
 
+import app.hapi.protocol.wire.AgentQuotasResponse
 import app.hapi.protocol.wire.ApprovePermissionRequest
 import app.hapi.protocol.wire.CancelMessageResponse
 import app.hapi.protocol.wire.CursorChatStoreStatus
@@ -178,6 +179,9 @@ interface ChatSessionApi : MessagesApi, AttachmentUploadApi {
      * extra CLI skus. Failure is tolerated (session catalog still renders).
      */
     suspend fun getMachineCursorModels(machineId: String): CursorModelsResponse
+
+    /** `GET /api/machines/:id/agent-quotas` — the limits of the machine's agent accounts. */
+    suspend fun getMachineAgentQuotas(machineId: String): AgentQuotasResponse
 
     /**
      * `GET /api/sessions/:id/slash-commands` (RPC-wrapped: check `success`) —

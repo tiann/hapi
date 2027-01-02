@@ -271,9 +271,22 @@ public final class ChatInteractor {
         pendingSchedule = schedule
     }
 
+    /// When the limit that can stop this session resets, in epoch
+    /// milliseconds; nil when unknown. Every call reads anew, so a limit that
+    /// was hit a moment ago counts. `usageModel` stands in for the session's
+    /// model when it runs on the default one.
+    public func limitResetAt(usageModel: String?) async -> Int? {
+        let detail = sessionStore.detail(for: sessionId)
+        guard let machineId = detail?.metadata?.machineId,
+              let agent = currentFlavor().map(AgentFlavor.init(rawValue:)), LimitReset.agents.contains(agent),
+              let quotas = try? await api.machineAgentQuotas(machineId: machineId) else { return nil }
+        let model = detail?.model.flatMap { $0.isEmpty || $0 == "default" ? nil : $0 } ?? usageModel
+        return LimitReset.next(accounts: quotas.accounts, agent: agent, model: model, now: now())
+    }
+
     /// A scheduled send is text-only and queued (the hub rejects
-    /// attachments and steer with `scheduledAt`); the time resolves and is
-    /// validated at Send, and the schedule clears once dispatched.
+    /// attachments and steer with `scheduledAt`); the time is validated at
+    /// Send, and the schedule clears once dispatched.
     private func sendScheduled(_ schedule: PendingSchedule) {
         guard attachments.items.isEmpty else {
             emit(.notice("Scheduled messages can't include attachments — remove them or send now"))
@@ -282,7 +295,7 @@ public final class ChatInteractor {
         let text = composerText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return }
         let createdAt = now()
-        let scheduledAt = schedule.resolve(now: createdAt)
+        let scheduledAt = schedule.ms
         switch PendingSchedule.validate(scheduledAt, now: createdAt) {
         case .past:
             emit(.notice("Scheduled time must be in the future"))

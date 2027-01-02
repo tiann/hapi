@@ -144,10 +144,12 @@ fun ChatComposer(
     /**
      * Pending scheduled-send pick (B-M16b); non-null tints the clock, shows the
      * "Scheduled · …" capsule (its × clears the pick), disables the attach
-     * button (web `hasSchedule`) and makes the next Send resolve
-     * `scheduledAt` at the send instant.
+     * button (web `hasSchedule`) and makes the next Send carry
+     * it as `scheduledAt`.
      */
     pendingSchedule: PendingSchedule? = null,
+    /** When the session's usage limit resets; null when unknown. */
+    loadLimitResetAt: suspend () -> Long? = { null },
     onScheduleSelected: (PendingSchedule) -> Unit = {},
     onClearSchedule: () -> Unit = {},
     /** null ⇒ dictation unavailable (no controller wired) — mic button hidden. */
@@ -163,8 +165,8 @@ fun ChatComposer(
     val keyboard = LocalSoftwareKeyboardController.current
     // Do not replay an old focus intent when returning from an inspector.
     var handledFocusRequest by remember { mutableLongStateOf(state.focusRequest) }
-    // Schedule panel toggle (B-M16b); opens fresh in the Relative tab each
-    // time because the picker composes only while open (web remounts too).
+    // Schedule panel toggle (B-M16b); each opening reads the limits anew
+    // because the picker composes only while open (web remounts too).
     var schedulePickerOpen by remember { mutableStateOf(false) }
     var focused by remember { mutableStateOf(false) }
     val hasSchedule = pendingSchedule != null
@@ -236,11 +238,11 @@ fun ChatComposer(
             }
             if (schedulePickerOpen) {
                 ScheduleTimePicker(
-                    pendingSchedule = pendingSchedule,
                     onSchedule = {
                         schedulePickerOpen = false
                         onScheduleSelected(it)
                     },
+                    loadLimitResetAt = loadLimitResetAt,
                     modifier = Modifier.padding(bottom = 6.dp),
                 )
             }
@@ -703,18 +705,11 @@ internal fun formatChipSize(bytes: Long): String = when {
 
 // ------------------------------------------------------------- schedule --
 
-/**
- * Pending scheduled-send capsule (iOS "Scheduled · In 30 minutes"): presets
- * keep their raw web labels (`+30m`, resolved at the Send tap), absolute
- * picks show the web `formatScheduledTime` text. × clears the pick.
- */
+/** Pending scheduled-send capsule with the chosen time. × clears the pick. */
 @Composable
 private fun ScheduleCapsule(pending: PendingSchedule, onClear: () -> Unit, modifier: Modifier = Modifier) {
     val accent = MaterialTheme.colorScheme.primary
-    val whenLabel = when (pending) {
-        is PendingSchedule.Preset -> pending.preset
-        is PendingSchedule.Absolute -> ScheduleSend.formatScheduledTime(pending.ms)
-    }
+    val whenLabel = ScheduleSend.formatScheduledTime(pending.ms)
     Surface(
         color = accent.copy(alpha = 0.12f),
         contentColor = accent,
@@ -1418,7 +1413,7 @@ private fun ScheduledComposerPreview() {
                     canSteer = false,
                 ),
                 onTextChange = { _, _, _ -> }, onSend = {}, onSendSteer = {}, onAbort = {},
-                pendingSchedule = PendingSchedule.Preset("+30m"),
+                pendingSchedule = PendingSchedule(1_761_000_000_000),
                 onScheduleSelected = {},
                 onClearSchedule = {},
                 dictation = DictationState.Idle,

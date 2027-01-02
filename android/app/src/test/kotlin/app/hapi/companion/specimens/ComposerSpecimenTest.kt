@@ -144,7 +144,7 @@ class ComposerSpecimenTest {
         )
         Composer(
             ComposerUiState(text = "Wrap up the release notes and ping me", isSending = false, canSteer = false),
-            pendingSchedule = PendingSchedule.Preset("+30m"),
+            pendingSchedule = PendingSchedule(1_761_000_000_000),
         )
         Composer(
             ComposerUiState(text = "", isSending = false, canSteer = false),

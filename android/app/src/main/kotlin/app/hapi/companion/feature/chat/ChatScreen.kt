@@ -535,6 +535,7 @@ internal fun ChatScreen(
                         mentionSuggestions = mentionSuggestions,
                         onMentionSelected = viewModel::selectMentionSuggestion,
                         pendingSchedule = pendingSchedule,
+                        loadLimitResetAt = viewModel::limitResetAt,
                         onScheduleSelected = viewModel::setPendingSchedule,
                         onClearSchedule = { viewModel.setPendingSchedule(null) },
                         dictation = if (dictationAvailable) dictationState else null,

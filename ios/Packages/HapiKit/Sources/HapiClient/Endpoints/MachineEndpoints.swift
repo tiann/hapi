@@ -40,6 +40,12 @@ extension APIClient {
         try await request(.get, "/api/machines/\(encodePathComponent(machineId))/agent-availability")
     }
 
+    /// `GET /api/machines/:id/agent-quotas` — the limits of the machine's
+    /// agent accounts.
+    public func machineAgentQuotas(machineId: String) async throws -> AgentQuotasResponse {
+        try await request(.get, "/api/machines/\(encodePathComponent(machineId))/agent-quotas")
+    }
+
     /// `POST /api/machines/:id/list-directory` (RPC envelope — check
     /// `success`).
     public func listMachineDirectory(
