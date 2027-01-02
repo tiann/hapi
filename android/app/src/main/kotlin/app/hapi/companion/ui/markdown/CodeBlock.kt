@@ -86,7 +86,7 @@ val LocalCodeWrap = staticCompositionLocalOf { CodeWrapState(wrap = false, onTog
  * [LocalCodeWrap] is on, else scrolls horizontally (web `Pre` twin).
  */
 @Composable
-fun CodeBlock(code: String, language: String?, modifier: Modifier = Modifier) {
+fun CodeBlock(code: String, language: String?, modifier: Modifier = Modifier, forceWrap: Boolean = false) {
     val colors = MaterialTheme.hapi
     val codeWrap = LocalCodeWrap.current
 
@@ -112,22 +112,24 @@ fun CodeBlock(code: String, language: String?, modifier: Modifier = Modifier) {
                 // away from the trailing edge (weight(fill = false) did).
                 modifier = Modifier.weight(1f),
             )
-            IconButton(
-                onClick = { codeWrap.onToggle(!codeWrap.wrap) },
-                modifier = Modifier.size(48.dp),
-            ) {
-                Icon(
-                    painterResource(R.drawable.ic_sym_wrap_text),
-                    stringResource(if (codeWrap.wrap) R.string.code_wrap_disable else R.string.code_wrap_enable),
-                    Modifier.size(18.dp),
-                    // Active state reads as on-surface; idle matches the label.
-                    tint = if (codeWrap.wrap) MaterialTheme.colorScheme.onSurface else colors.codeHeaderForeground,
-                )
+            if (!forceWrap) {
+                IconButton(
+                    onClick = { codeWrap.onToggle(!codeWrap.wrap) },
+                    modifier = Modifier.size(48.dp),
+                ) {
+                    Icon(
+                        painterResource(R.drawable.ic_sym_wrap_text),
+                        stringResource(if (codeWrap.wrap) R.string.code_wrap_disable else R.string.code_wrap_enable),
+                        Modifier.size(18.dp),
+                        // Active state reads as on-surface; idle matches the label.
+                        tint = if (codeWrap.wrap) MaterialTheme.colorScheme.onSurface else colors.codeHeaderForeground,
+                    )
+                }
             }
             FullTextAction(code, compact = true)
         }
         val highlighted = rememberHighlightedCode(code, language, colors.isDark)
-        if (codeWrap.wrap) {
+        if (forceWrap || codeWrap.wrap) {
             // Web pre-wrap + break-word: soft wraps at container width.
             Box(modifier = Modifier.fillMaxWidth()) {
                 Text(
