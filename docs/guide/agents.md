@@ -118,7 +118,9 @@ Local Markdown images must meet these requirements:
 - The file has a supported image extension and can be decoded by the browser.
 - The normalized path remains within the session workspace. Out-of-workspace paths and `file:`, `data:`, or `blob:` URLs are not supported.
 
-Recognized extensions are APNG, AVIF, BMP, GIF, ICO, JPEG, JPG, PNG, SVG, TIF, TIFF, and WebP. Recognizing an extension does not guarantee browser decoding; for example, Chromium does not normally display TIFF images. PNG, JPEG, GIF, and WebP are recommended for broad browser compatibility.
+Recognized extensions are APNG, AVIF, BMP, GIF, HEIC, HEIF, ICO, JPEG, JPG, PNG, SVG, TIF, TIFF, and WebP. Recognizing an extension does not guarantee browser decoding; for example, Chromium does not normally display TIFF images. PNG, JPEG, GIF, and WebP are recommended for broad browser compatibility.
+
+HEIC photos are shown in every browser: when the browser cannot decode one, HAPI Web converts a copy for display only. The file itself is never changed, and agents receive the original. Whether the model can read it depends on the agent, so an image that HAPI shows is not always one the model can see.
 
 Local images are read through the authenticated session file API. The referenced file and the session file-reading connection must remain available. A Markdown reference does not create a permanent attachment.
 

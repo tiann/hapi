@@ -113,6 +113,21 @@ final class GeneratedMediaTests: XCTestCase {
         XCTAssertEqual(calls, 1)
     }
 
+    func testHEICKeepsOriginalForSharingEvenWhenItCannotBeDecoded() async throws {
+        let source = Source(data: Data("not decodable".utf8), mime: "image/heic")
+        let loader = GeneratedMediaLoader(fetch: source.fetch)
+        let content = GeneratedMediaPresentation(block: block("image/heic", name: "photo.heic"))
+        await content.load(using: loader)
+        XCTAssertTrue(content.loadFailed)
+        XCTAssertTrue(content.offersOriginal)
+        let ready = await content.loadOriginal(using: loader)
+        XCTAssertTrue(ready)
+        let file = try XCTUnwrap(content.file)
+        XCTAssertEqual(file.url.lastPathComponent, "photo.heic")
+        XCTAssertEqual(try Data(contentsOf: file.url), Data("not decodable".utf8))
+        XCTAssertFalse(GeneratedMediaPresentation(block: block("image/png")).offersOriginal)
+    }
+
     func testUnsupportedMediaKeepsFileForSharing() async {
         // An unsupported/corrupt container must not fall back to an image placeholder.
         let source = Source(data: Data("not a supported container".utf8), mime: "video/webm")

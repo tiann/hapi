@@ -1097,6 +1097,10 @@ describe('Pi prompt preparation', () => {
             expect(prepared.message).toBe('/skill:brave-search explain\n\nAttached file: \"/tmp/notes file.txt\"');
             expect(prepared.images).toEqual([{ type: 'image', mimeType: 'image/png', data: 'iVBORw==' }]);
             expect(prepared.imageReadErrors).toEqual([]);
+            const heic = await preparePiUserMessage('look', [
+                { id: 'heic', filename: 'photo.heic', mimeType: 'image/heic', size: 4, path: '/tmp/photo.heic' },
+            ], [], { authorizeImagePath: () => true, authorizeOpenedImage: () => true });
+            expect(heic).toEqual({ message: 'Attached file: "/tmp/photo.heic"\n\nlook', images: [], imageReadErrors: [] });
             expect(formatPiUserMessage('', [{ id: 'newline', filename: 'x', mimeType: 'text/plain', size: 1, path: '/tmp/a\nb' }], [])).toBe('Attached file: \"/tmp/a\\nb\"');
             const failed = await preparePiUserMessage('', [{ id: 'missing', filename: 'missing.png', mimeType: 'image/png', size: 1, path: '/missing/image.png' }], [], {
                 authorizeImagePath: () => true,

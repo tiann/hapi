@@ -3,7 +3,7 @@ import { constants } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { open } from 'node:fs/promises'
 import { randomUUID } from 'node:crypto'
-import { asString, isObject } from '@hapi/protocol'
+import { asString, isHeicImage, isObject } from '@hapi/protocol'
 
 export type BoundedFileReadFailureReason = 'too-large' | 'not-regular-file' | 'file-changed'
 
@@ -122,6 +122,10 @@ export function detectImageMimeType(bytes: Uint8Array): string | null {
         && ascii(bytes, 4, 8) === 'ftyp'
         && (ascii(bytes, 8, 12) === 'avif' || ascii(bytes, 8, 12) === 'avis')) {
         return 'image/avif'
+    }
+
+    if (isHeicImage(bytes)) {
+        return 'image/heic'
     }
 
     return null
@@ -458,7 +462,7 @@ export function registerGeneratedImageFromAcpBlock(block: unknown): GeneratedIma
             return null
         }
         const localPath = uri ? parseAcpImageUri(uri) : null
-        const fileName = safeAcpFileName(uri) ?? `generated-${randomUUID()}.png`
+        const fileName = safeAcpFileName(uri) ?? `generated-${randomUUID()}.${sniffedMimeType === 'image/heic' ? 'heic' : 'png'}`
         return registerGeneratedImage({
             id: randomUUID(),
             path: localPath ?? fileName,

@@ -22,3 +22,11 @@ export function createFileAttachment(file: File): FileAttachment {
 export function isImageMimeType(mimeType: string): boolean {
     return mimeType.startsWith('image/')
 }
+
+const GENERIC_MIME_TYPE = 'application/octet-stream'
+
+/** Browsers report HEIC with an empty or generic type when the system does not know the format. */
+export function getFileMimeType(file: File): string {
+    const type = file.type || GENERIC_MIME_TYPE
+    return type === GENERIC_MIME_TYPE && /\.hei[cf]$/i.test(file.name) ? 'image/heic' : type
+}

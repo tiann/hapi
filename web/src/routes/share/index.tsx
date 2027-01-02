@@ -11,6 +11,7 @@ import {
     countHiddenActiveSharePickerSessions,
     filterSharePickerSessions,
 } from '@/lib/sharePickerSessions'
+import { useHeicFallback } from '@/hooks/useHeicFallback'
 import { useSessionPreviewLimit } from '@/hooks/useSessionPreviewLimit'
 import {
     buildSharePayloadFromDeepLink,
@@ -57,6 +58,8 @@ function SharePreview(props: { payload: ShareTransferPayload }) {
             if (previewUrl) URL.revokeObjectURL(previewUrl)
         }
     }, [previewUrl])
+    const [failedPreviewUrl, setFailedPreviewUrl] = useState<string | null>(null)
+    const previewImage = useHeicFallback(previewUrl ?? '', () => setFailedPreviewUrl(previewUrl))
 
     if (payload.files.length === 0) {
         const fallback = payload.text || payload.url || payload.title
@@ -76,9 +79,10 @@ function SharePreview(props: { payload: ShareTransferPayload }) {
         const file = payload.files[0]
         return (
             <div className="flex items-start gap-3 rounded-md bg-[var(--app-secondary-bg)] p-3">
-                {previewUrl ? (
+                {previewUrl && previewUrl !== failedPreviewUrl ? (
                     <img
-                        src={previewUrl}
+                        src={previewImage.src}
+                        onError={previewImage.onError}
                         alt={file.name}
                         className="h-16 w-16 rounded object-cover"
                     />

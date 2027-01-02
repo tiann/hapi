@@ -73,6 +73,20 @@ function renderAttachmentWithControls() {
 }
 
 describe('AttachmentItem', () => {
+    it('falls back to the file card when the preview cannot be decoded', async () => {
+        mocks.attachment = {
+            name: 'photo.heic',
+            status: { type: 'requires-action', reason: 'composer-send' },
+            previewUrl: 'data:image/heic;base64,Y29ycnVwdA=='
+        }
+        renderAttachment()
+
+        fireEvent.error(screen.getByRole('img', { name: 'photo.heic' }))
+
+        await waitFor(() => expect(screen.queryByRole('img', { name: 'photo.heic' })).not.toBeInTheDocument())
+        expect(screen.getByText('photo.heic')).toBeInTheDocument()
+    })
+
     it('renders an image preview with its filename and an always-visible remove button', () => {
         mocks.attachment = {
             name: 'photo.png',

@@ -1,5 +1,5 @@
 import { StrictMode } from 'react'
-import { render, screen, waitFor } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import SharePage from './index'
 
@@ -185,5 +185,23 @@ describe('SharePage', () => {
         expect(getShareTransferMock).toHaveBeenCalledWith('xfer-existing')
         expect(navigateMock).not.toHaveBeenCalled()
         expect(window.location.hash).toBe('')
+    })
+
+    it('shows the file tile when a shared image cannot be decoded', async () => {
+        const createObjectURL = vi.spyOn(URL, 'createObjectURL').mockReturnValue('data:image/heic;base64,Y29ycnVwdA==')
+        const revokeObjectURL = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {})
+        searchMock.mockReturnValue({ id: 'xfer-heic' })
+        getShareTransferMock.mockResolvedValue({
+            title: '', text: '', url: '', createdAt: 1,
+            files: [{ name: 'photo.heic', type: 'image/heic', blob: new Blob(['corrupt']) }],
+        })
+        render(<SharePage />)
+
+        fireEvent.error(await screen.findByRole('img', { name: 'photo.heic' }))
+
+        expect(await screen.findByText('heic')).toBeInTheDocument()
+        expect(screen.queryByRole('img', { name: 'photo.heic' })).not.toBeInTheDocument()
+        createObjectURL.mockRestore()
+        revokeObjectURL.mockRestore()
     })
 })

@@ -177,6 +177,13 @@ private fun GeneratedImageCardContent(block: GeneratedImageBlock, modifier: Modi
         return
     }
 
+    // Not every device decodes HEIC; keep the original reachable through Open and Save.
+    val isHeic = block.mimeType == "image/heic"
+    if (failed && isHeic) {
+        GeneratedGatedMediaCardContent(block, modifier, GeneratedMediaKind.FILE)
+        return
+    }
+
     GeneratedMediaCard(block, modifier) {
         if (failed) {
             GeneratedMediaErrorLine(label, error = null)
@@ -194,6 +201,7 @@ private fun GeneratedImageCardContent(block: GeneratedImageBlock, modifier: Modi
                 .clip(RoundedCornerShape(12.dp))
                 .clickable { viewerOpen = true },
         )
+        if (isHeic) GeneratedOriginalFileActions(block, url)
     }
 
     if (viewerOpen) {
@@ -204,6 +212,41 @@ private fun GeneratedImageCardContent(block: GeneratedImageBlock, modifier: Modi
     }
 }
 
+/** Open and Save for an image shown above; the original is fetched only when asked for. */
+@Composable
+private fun GeneratedOriginalFileActions(block: GeneratedImageBlock, url: String) {
+    val fetcher = LocalChatMedia.current.fetchGeneratedMedia ?: return
+    val scope = rememberCoroutineScope()
+    var file by remember(block.id) { mutableStateOf<File?>(null) }
+    var loading by remember(block.id) { mutableStateOf(false) }
+    var failed by remember(block.id) { mutableStateOf(false) }
+
+    val current = file
+    if (current != null) {
+        GeneratedFileActions(current, block)
+        return
+    }
+    if (failed) GeneratedMediaErrorLine(mediaLabel(block), error = null)
+    TextButton(
+        enabled = !loading,
+        onClick = {
+            loading = true
+            failed = false
+            scope.launch {
+                try {
+                    file = fetcher(url, block.imageId, block.fileName)
+                } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                    throw cancelled
+                } catch (_: Throwable) {
+                    failed = true
+                } finally {
+                    loading = false
+                }
+            }
+        },
+    ) { Text(stringResource(R.string.media_prepare_download)) }
+}
+
 /**
  * Video / audio / file intents — the web's gated card (G4): a Load /
  * Prepare-download button until the user asks, a pulsing skeleton while
@@ -211,8 +254,11 @@ private fun GeneratedImageCardContent(block: GeneratedImageBlock, modifier: Modi
  * (G8, no separate "unsupported" class: unknown mimes are FILE cards).
  */
 @Composable
-private fun GeneratedGatedMediaCardContent(block: GeneratedImageBlock, modifier: Modifier = Modifier) {
-    val kind = generatedMediaKind(block.mimeType)
+private fun GeneratedGatedMediaCardContent(
+    block: GeneratedImageBlock,
+    modifier: Modifier = Modifier,
+    kind: GeneratedMediaKind = generatedMediaKind(block.mimeType),
+) {
     val media = LocalChatMedia.current
     val url = remember(block.imageId) { media.generatedImageUrl(block.imageId) }
     var loadRequested by remember(block.id) { mutableStateOf(false) }

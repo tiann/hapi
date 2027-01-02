@@ -1,3 +1,4 @@
+import { useState } from 'react'
 import type { AttachmentMetadata } from '@/types/api'
 import { FileIcon } from '@/components/FileIcon'
 import { isImageMimeType } from '@/lib/fileAttachments'
@@ -9,7 +10,7 @@ function formatFileSize(bytes: number): string {
     return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
 }
 
-function ImageAttachment(props: { attachment: AttachmentMetadata }) {
+function ImageAttachment(props: { attachment: AttachmentMetadata; onError: () => void }) {
     const { attachment } = props
     return (
         <ImagePreview
@@ -19,6 +20,7 @@ function ImageAttachment(props: { attachment: AttachmentMetadata }) {
             fileSize={attachment.size}
             buttonClassName="relative overflow-hidden rounded-lg text-left cursor-zoom-in"
             imageClassName="max-h-48 max-w-full object-contain"
+            onThumbnailError={props.onError}
             caption={(
                 <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/60 to-transparent px-2 py-1.5">
                     <span className="text-xs text-white/90 line-clamp-1">
@@ -49,10 +51,13 @@ function FileAttachment(props: { attachment: AttachmentMetadata }) {
 
 export function MessageAttachments(props: { attachments: AttachmentMetadata[] }) {
     const { attachments } = props
+    const [failedPreviewIds, setFailedPreviewIds] = useState<readonly string[]>([])
     if (!attachments || attachments.length === 0) return null
 
-    const images = attachments.filter(a => isImageMimeType(a.mimeType) && a.previewUrl)
-    const files = attachments.filter(a => !isImageMimeType(a.mimeType) || !a.previewUrl)
+    const hasPreview = (a: AttachmentMetadata) =>
+        isImageMimeType(a.mimeType) && Boolean(a.previewUrl) && !failedPreviewIds.includes(a.id)
+    const images = attachments.filter(hasPreview)
+    const files = attachments.filter(a => !hasPreview(a))
 
     return (
         <div className="mt-2 flex flex-col gap-2">
@@ -62,7 +67,11 @@ export function MessageAttachments(props: { attachments: AttachmentMetadata[] })
                     data-hapi-image-count={images.length}
                 >
                     {images.map(attachment => (
-                        <ImageAttachment key={attachment.id} attachment={attachment} />
+                        <ImageAttachment
+                            key={attachment.id}
+                            attachment={attachment}
+                            onError={() => setFailedPreviewIds((ids) => [...ids, attachment.id])}
+                        />
                     ))}
                 </div>
             )}

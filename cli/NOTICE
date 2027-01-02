@@ -50,3 +50,9 @@ The following files/directories are derived from happy-cli:
 - src/projectPath.ts
 - src/lib.ts
 - src/index.ts
+
+---
+
+The embedded web app includes heic-to, libheif and libde265, licensed under the
+GNU LGPL, version 3 or later. The notice and license texts are in
+web/public/licenses/heic-to.txt and are served at /licenses/heic-to.txt.

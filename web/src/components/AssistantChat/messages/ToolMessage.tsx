@@ -138,6 +138,7 @@ export function GeneratedImageCard(props: { block: GeneratedImageBlock }) {
     const [hasError, setHasError] = useState(false)
     const [imageStyle, setImageStyle] = useState<CSSProperties | undefined>(undefined)
     const [loadMedia, setLoadMedia] = useState(false)
+    const [undecodableUrl, setUndecodableUrl] = useState<string | null>(null)
     const [loadRetryCount, setLoadRetryCount] = useState(0)
     const [isFetching, setIsFetching] = useState(false)
     const objectUrlRef = useRef<string | null>(null)
@@ -148,6 +149,7 @@ export function GeneratedImageCard(props: { block: GeneratedImageBlock }) {
     const isVideo = isInlineVideoMimeType(props.block.mimeType)
     const isAudio = isInlineAudioMimeType(props.block.mimeType)
     const isImage = isInlineImageMimeType(props.block.mimeType)
+    const isHeic = /^image\/hei[cf]$/i.test(props.block.mimeType ?? '')
     const isFile = !isVideo && !isAudio && !isImage
     const mediaLabel = t(inlineMediaLabelKey(props.block.mimeType))
     const mediaHeader = t('media.displayed.header', { label: mediaLabel, fileName: props.block.fileName })
@@ -262,23 +264,8 @@ export function GeneratedImageCard(props: { block: GeneratedImageBlock }) {
                 {mediaHeader}
             </div>
             {objectUrl ? (
-                isVideo ? (
-                    <div className="flex min-h-32 min-w-[12rem] items-center justify-center rounded-xl bg-[var(--app-subtle-bg)]">
-                        <video
-                            src={objectUrl}
-                            controls
-                            playsInline
-                            className="max-h-[min(28rem,60vh)] max-w-full rounded-xl"
-                        />
-                    </div>
-                ) : isAudio ? (
-                    <audio
-                        src={objectUrl}
-                        controls
-                        preload="metadata"
-                        className="w-full min-w-[12rem]"
-                    />
-                ) : isFile ? (
+                // Keep the original reachable when the browser cannot show it.
+                isFile || undecodableUrl === objectUrl ? (
                     <a
                         href={objectUrl}
                         download={props.block.fileName}
@@ -288,8 +275,26 @@ export function GeneratedImageCard(props: { block: GeneratedImageBlock }) {
                         <FileIcon fileName={props.block.fileName} size={24} />
                         <span className="min-w-0 truncate">Download {props.block.fileName}</span>
                     </a>
+                ) : isVideo ? (
+                    <div className="flex min-h-32 min-w-[12rem] items-center justify-center rounded-xl bg-[var(--app-subtle-bg)]">
+                        <video
+                            src={objectUrl}
+                            controls
+                            playsInline
+                            onError={() => setUndecodableUrl(objectUrl)}
+                            className="max-h-[min(28rem,60vh)] max-w-full rounded-xl"
+                        />
+                    </div>
+                ) : isAudio ? (
+                    <audio
+                        src={objectUrl}
+                        controls
+                        preload="metadata"
+                        onError={() => setUndecodableUrl(objectUrl)}
+                        className="w-full min-w-[12rem]"
+                    />
                 ) : (
-                    <div className="flex w-fit max-w-full items-center justify-center rounded-xl bg-[var(--app-subtle-bg)]">
+                    <div className="flex w-fit max-w-full flex-col items-center justify-center rounded-xl bg-[var(--app-subtle-bg)]">
                         <ImagePreview
                             src={objectUrl}
                             fileName={props.block.fileName}
@@ -298,7 +303,20 @@ export function GeneratedImageCard(props: { block: GeneratedImageBlock }) {
                             buttonClassName="block max-h-[min(28rem,60vh)] max-w-full cursor-zoom-in rounded-xl text-left"
                             imageClassName="max-h-[min(28rem,60vh)] max-w-full rounded-xl object-contain"
                             imageStyle={imageStyle}
+                            onThumbnailError={() => setUndecodableUrl(objectUrl)}
                         />
+                        {/* The browser may show a converted copy, so saving the image would not give the original. */}
+                        {isHeic ? (
+                            <a
+                                href={objectUrl}
+                                download={props.block.fileName}
+                                data-hapi-generated-media-download="true"
+                                data-hapi-share-export-exclude="true"
+                                className="py-1 text-xs text-[var(--app-link)] hover:underline"
+                            >
+                                {t('file.page.download')}
+                            </a>
+                        ) : null}
                     </div>
                 )
             ) : hasError ? (
