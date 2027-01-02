@@ -49,6 +49,8 @@ const commandMap = new Map<string, () => Promise<CommandDefinition>>([
     ['display-links', async () => (await import('./displayLinks')).displayLinksCommand],
     ['spawn-peer', async () => (await import('./spawnPeer')).spawnPeerCommand],
     ['set-mode', async () => (await import('./setMode')).setModeCommand],
+    ...(['set-model', 'set-effort', 'rename', 'archive', 'delete', 'approve', 'deny'] as const).map((name) =>
+        [name, async () => (await import('./sessionControl')).sessionControlCommand(name)] as const),
     ['job', async () => (await import('./job')).jobCommand],
     ['usage', async () => (await import('./usage')).usageCommand]
 ])
