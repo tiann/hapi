@@ -87,14 +87,16 @@ export async function requestPwaUpdateReload(
 
 export function setupRegistrationUpdateChecks(
     registration: ServiceWorkerRegistration,
+    isPaused: () => boolean = () => false,
 ): () => void {
-    const intervalId = window.setInterval(() => {
-        void registration.update()
-    }, PWA_UPDATE_CHECK_INTERVAL_MS)
+    const check = () => {
+        if (!isPaused()) void registration.update()
+    }
+    const intervalId = window.setInterval(check, PWA_UPDATE_CHECK_INTERVAL_MS)
 
     const handleVisibilityChange = () => {
         if (document.visibilityState === 'visible') {
-            void registration.update()
+            check()
         }
     }
 
@@ -115,6 +117,7 @@ export function usePwaUpdate() {
     const startRegistrationRef = useRef<(() => void) | null>(null)
     const cleanupRef = useRef<(() => void) | null>(null)
     const mountedRef = useRef(false)
+    const isPausedRef = useRef(false)
 
     const runUpdateCheck = useCallback(async (registration: ServiceWorkerRegistration): Promise<boolean> => {
         try {
@@ -178,7 +181,7 @@ export function usePwaUpdate() {
                             })
                     }
 
-                    cleanupRef.current = setupRegistrationUpdateChecks(registration)
+                    cleanupRef.current = setupRegistrationUpdateChecks(registration, () => isPausedRef.current)
                 },
                 onRegisterError(error) {
                     registrationStateRef.current = 'failed'
@@ -232,7 +235,7 @@ export function usePwaUpdate() {
                 if (resolved) {
                     registrationRef.current = resolved
                     registrationStateRef.current = 'registered'
-                    cleanupRef.current ??= setupRegistrationUpdateChecks(resolved)
+                    cleanupRef.current ??= setupRegistrationUpdateChecks(resolved, () => isPausedRef.current)
                     return await runUpdateCheck(resolved)
                 }
             } catch {
@@ -260,5 +263,14 @@ export function usePwaUpdate() {
         })
     }, [runUpdateCheck])
 
-    return { needRefresh, reload, checkForUpdates }
+    /** Stops the automatic checks until the returned function is called, which makes up for them. */
+    const pauseUpdateChecks = useCallback(() => {
+        isPausedRef.current = true
+        return () => {
+            isPausedRef.current = false
+            void registrationRef.current?.update()
+        }
+    }, [])
+
+    return { needRefresh, reload, checkForUpdates, pauseUpdateChecks }
 }

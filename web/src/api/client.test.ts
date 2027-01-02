@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { AuthProxyRedirectError } from './authProxy'
+import { AuthProxyGate, AuthProxyRedirectError } from './authProxy'
 import { ApiClient, ApiError, apiErrorMessage, errorBodyForMessage } from './client'
 
 describe('ApiClient error mapping', () => {
@@ -751,6 +751,21 @@ describe('ApiClient auth proxy redirect', () => {
 
         const api = new ApiClient('test-token', { baseUrl: 'https://hub.example' })
         await expect(run(api)).rejects.toBeInstanceOf(AuthProxyRedirectError)
+    })
+
+    it.each([
+        ...callSites,
+        { name: 'setGithubCredential', run: (api: ApiClient) => api.setGithubCredential('github_pat_secret', 0) }
+    ])('$name is held back while requests are redirected', async ({ run }) => {
+        fetchMock
+            .mockResolvedValueOnce(opaqueRedirect())
+            .mockRejectedValueOnce(new TypeError('Failed to fetch'))
+
+        const redirectGate = new AuthProxyGate({ probeUrl: 'https://hub.example/api/features' })
+        const api = new ApiClient('test-token', { baseUrl: 'https://hub.example', redirectGate })
+        await expect(api.getMachines()).rejects.toBeInstanceOf(AuthProxyRedirectError)
+        await expect(run(api)).rejects.toBeInstanceOf(AuthProxyRedirectError)
+        expect(fetchMock).toHaveBeenCalledTimes(2)
     })
 
     // The negative-only cases above (every call site rejecting when the retry

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { AuthProxyRedirectError } from '@/api/authProxy'
+import { AuthProxyGate, AuthProxyRedirectError } from '@/api/authProxy'
 import { ApiClient, ApiError } from '@/api/client'
 import type { AuthResponse } from '@/types/api'
 import { isAuthRejectionStatus, TELEGRAM_AUTH_DISABLED_MESSAGE, type AuthConnectionFailure } from '@/lib/authConnection'
@@ -115,6 +115,7 @@ export function useAuth(authSource: AuthSource | null, baseUrl: string): {
     const transientFailureCountRef = useRef<number>(0)
     const nextTransientRetryAtRef = useRef<number>(0)
     const lastErrorKindRef = useRef<AuthErrorKind | null>(null)
+    const apiRef = useRef<ApiClient | null>(null)
 
     const isCurrentSession =
         session !== null &&
@@ -133,6 +134,8 @@ export function useAuth(authSource: AuthSource | null, baseUrl: string): {
         hardFail?: boolean
         force?: boolean
         expectedEpoch?: number
+        /** Sends the refresh even while redirected requests are held back. */
+        direct?: boolean
     }): Promise<string | null> => {
         const epoch = authEpochRef.current
         if (options?.expectedEpoch !== undefined && options.expectedEpoch !== epoch) {
@@ -165,9 +168,12 @@ export function useAuth(authSource: AuthSource | null, baseUrl: string): {
             const controller = new AbortController()
             authAbortRef.current = controller
             let timedOut = false
-            const timeout = setTimeout(() => { timedOut = true; controller.abort() }, AUTH_REQUEST_TIMEOUT_MS)
+            const timeout = setTimeout(() => {
+                timedOut = true
+                controller.abort(new DOMException('Auth request timed out', 'TimeoutError'))
+            }, AUTH_REQUEST_TIMEOUT_MS)
             try {
-                const client = new ApiClient('', { baseUrl })
+                const client = new ApiClient('', { baseUrl, redirectGate: hadToken && !options?.direct ? apiRef.current?.redirectGate : undefined })
                 const auth = await client.authenticate(getAuthPayload(currentSource), { signal: controller.signal })
                 if (controller.signal.aborted) throw controller.signal.reason
                 if (authEpochRef.current !== epoch) {
@@ -227,7 +233,9 @@ export function useAuth(authSource: AuthSource | null, baseUrl: string): {
                     nextTransientRetryAtRef.current = 0
                     setTransientRetryTick(0)
                     const isExpired = expMs !== null ? Date.now() >= expMs : false
-                    if (!hadToken || isExpired || options?.hardFail) {
+                    // The gate refreshes an expired token itself before it resumes requests.
+                    const isHeld = hadToken && apiRef.current?.redirectGate?.isRedirected()
+                    if (!isHeld && (!hadToken || isExpired || options?.hardFail)) {
                         tokenRef.current = null
                         setSession(null)
                         setNeedsBinding(false)
@@ -323,9 +331,18 @@ export function useAuth(authSource: AuthSource | null, baseUrl: string): {
         return new ApiClient(tokenRef.current ?? '', {
             baseUrl,
             getToken: () => (authEpochRef.current === clientEpoch ? tokenRef.current : null),
-            onUnauthorized: () => refreshAuth({ force: true, expectedEpoch: clientEpoch })
+            onUnauthorized: () => refreshAuth({ force: true, expectedEpoch: clientEpoch }),
+            redirectGate: new AuthProxyGate({
+                probeUrl: new URL('/api/features', baseUrl || window.location.origin).href,
+                beforeResume: async () => {
+                    await refreshAuth({ minTtlMs: 60_000, expectedEpoch: clientEpoch, direct: true })
+                    const expMs = tokenRef.current ? decodeJwtExpMs(tokenRef.current) : 0
+                    return expMs === null || expMs > Date.now()
+                }
+            })
         })
     }, [baseUrl, refreshAuth, hasToken])
+    apiRef.current = api
 
     useEffect(() => {
         authEpochRef.current += 1

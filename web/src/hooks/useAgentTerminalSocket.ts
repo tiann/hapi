@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Manager, type Socket } from 'socket.io-client'
+import type { ApiClient } from '@/api/client'
+import { pauseSocketWhileRedirected } from '@/lib/redirectPausedSocket'
 
 type AgentTerminalConnectionState =
     | { status: 'idle' }
@@ -11,6 +13,7 @@ type UseAgentTerminalSocketOptions = {
     baseUrl: string
     token: string
     sessionId: string
+    api?: ApiClient | null
 }
 
 type TerminalOutputPayload = {
@@ -30,6 +33,9 @@ export function useAgentTerminalSocket(options: UseAgentTerminalSocketOptions): 
 } {
     const [state, setState] = useState<AgentTerminalConnectionState>({ status: 'idle' })
     const socketRef = useRef<Socket | null>(null)
+    const connectionRef = useRef<ReturnType<typeof pauseSocketWhileRedirected> | null>(null)
+    const apiRef = useRef(options.api)
+    apiRef.current = options.api
     const outputHandlerRef = useRef<(data: string) => void>(() => {})
     const sessionIdRef = useRef(options.sessionId)
     const tokenRef = useRef(options.token)
@@ -58,10 +64,10 @@ export function useAgentTerminalSocket(options: UseAgentTerminalSocketOptions): 
             }
             return
         }
-        socket.auth = { token: options.token }
-        if (socket.connected) {
+        // The hub may have rejected an inactive socket because of the old token.
+        if (socket.connected || !socket.active) {
             socket.disconnect()
-            socket.connect()
+            connectionRef.current?.connect()
         }
     }, [options.token])
 
@@ -76,11 +82,10 @@ export function useAgentTerminalSocket(options: UseAgentTerminalSocketOptions): 
 
         if (socketRef.current) {
             const socket = socketRef.current
-            socket.auth = { token }
             if (socket.connected) {
                 setState({ status: 'connected' })
             } else {
-                socket.connect()
+                connectionRef.current?.connect()
             }
             return
         }
@@ -101,10 +106,12 @@ export function useAgentTerminalSocket(options: UseAgentTerminalSocketOptions): 
             autoConnect: false
         })
         const socket = manager.socket('/terminal', {
-            auth: { token }
+            // Read for each handshake: after redirects, the socket connects before React passes on a renewed token.
+            auth: (send) => send({ token: apiRef.current?.getAuthToken() || tokenRef.current })
         })
 
         socketRef.current = socket
+        connectionRef.current = pauseSocketWhileRedirected(socket, apiRef.current?.redirectGate)
         setState({ status: 'connecting' })
 
         socket.on('connect', () => {
@@ -135,7 +142,7 @@ export function useAgentTerminalSocket(options: UseAgentTerminalSocketOptions): 
             setState({ status: 'error', error: `Disconnected: ${reason}` })
         })
 
-        socket.connect()
+        connectionRef.current.connect()
     }, [])
 
     const disconnect = useCallback(() => {
@@ -143,6 +150,8 @@ export function useAgentTerminalSocket(options: UseAgentTerminalSocketOptions): 
         if (!socket) {
             return
         }
+        connectionRef.current?.release()
+        connectionRef.current = null
         socket.removeAllListeners()
         socket.disconnect()
         socketRef.current = null

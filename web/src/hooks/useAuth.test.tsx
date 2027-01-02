@@ -1,6 +1,6 @@
 import { act, renderHook, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { AUTH_PROXY_REDIRECT_MESSAGE, AuthProxyRedirectError } from '@/api/authProxy'
+import { AUTH_PROXY_REDIRECT_MESSAGE, type AuthProxyGate, AuthProxyRedirectError } from '@/api/authProxy'
 
 // Mock the network layer so we can drive token refreshes deterministically.
 // The real ApiClient reads the live token via `getToken`, so the mock records the
@@ -11,15 +11,19 @@ const h = vi.hoisted(() => {
     let authenticateImpl: ((count: number, signal?: AbortSignal) => Promise<{ token: string; user: { id: string } }>) | null = null
     class MockApiClient {
         token: string
-        options: { getToken?: () => string | null; onUnauthorized?: () => unknown; baseUrl?: string } | undefined
+        options: { getToken?: () => string | null; onUnauthorized?: () => unknown; baseUrl?: string; redirectGate?: object } | undefined
+        readonly redirectGate: object | undefined
+        static authGates: Array<object | undefined> = []
         readonly id: number
         constructor(token: string, options?: MockApiClient['options']) {
             this.token = token
             this.options = options
+            this.redirectGate = options?.redirectGate
             this.id = ++idSeq
         }
         async authenticate(_payload?: unknown, options?: { signal?: AbortSignal }): Promise<{ token: string; user: { id: string } }> {
             authCount += 1
+            MockApiClient.authGates.push(this.options?.redirectGate)
             if (authenticateImpl) {
                 return authenticateImpl(authCount, options?.signal)
             }
@@ -42,6 +46,7 @@ const h = vi.hoisted(() => {
         resetAuth: () => {
             authCount = 0
             authenticateImpl = null
+            MockApiClient.authGates = []
         },
         setAuthenticateImpl: (
             impl: ((count: number, signal?: AbortSignal) => Promise<{ token: string; user: { id: string } }>) | null
@@ -293,6 +298,69 @@ describe('useAuth — weak-network and JWT expiry resilience', () => {
 
         expect(retryHook.result.current.token).toBe(jwt1)
         expect(retryHook.result.current.error).toBeNull()
+    })
+
+    it('holds back a refresh with the signed-in client, but not a sign-in', async () => {
+        const authSource = { type: 'accessToken' as const, token: 'seed' }
+        const { result } = renderHook(() => useAuth(authSource, 'http://hub.test'))
+        await waitFor(() => expect(result.current.api).not.toBeNull())
+
+        const api = result.current.api as unknown as InstanceType<typeof h.MockApiClient>
+        await act(async () => { await api.options?.onUnauthorized?.() })
+
+        expect(h.MockApiClient.authGates).toHaveLength(2)
+        expect(h.MockApiClient.authGates[0]).toBeUndefined()
+        expect(h.MockApiClient.authGates[1]).toBe(api.redirectGate)
+    })
+
+    it('keeps a session that expired behind the gateway and resumes only with a valid token', async () => {
+        vi.useFakeTimers()
+        const now = Date.now()
+        const expired = makeJwtWithExp(Math.floor(now / 1000) + 300)
+        const renewed = makeJwtWithExp(Math.floor(now / 1000) + 14_400)
+        h.setAuthenticateImpl(async () => ({ token: expired, user: { id: 'u1' } }))
+        const authSource = { type: 'accessToken' as const, token: 'seed' }
+        const { result } = renderHook(() => useAuth(authSource, 'http://hub.test'))
+        await flushMicrotasks()
+        const api = result.current.api as unknown as InstanceType<typeof h.MockApiClient>
+        const gate = api.redirectGate as AuthProxyGate
+
+        // The tab was suspended, so its token refresh is the first request that gets redirected.
+        vi.stubGlobal('fetch', vi.fn(async (_input: unknown, init?: RequestInit) => {
+            if (init?.redirect === 'manual') return { type: 'opaqueredirect', status: 0, ok: false }
+            throw new TypeError('Failed to fetch')
+        }))
+        h.setAuthenticateImpl(async () => {
+            await gate.fetch('/api/auth')
+            throw new Error('not redirected')
+        })
+        vi.setSystemTime(now + 600_000)
+        await act(async () => {
+            document.dispatchEvent(new Event('visibilitychange'))
+            await vi.advanceTimersByTimeAsync(0)
+        })
+        expect(gate.isRedirected()).toBe(true)
+        expect(result.current.token).toBe(expired)
+        expect(result.current.error).toBeNull()
+
+        // The gateway forwards again, but the hub can't renew the token yet.
+        vi.stubGlobal('fetch', vi.fn(async () => Response.json({ error: 'Missing authorization token' }, { status: 401 })))
+        h.setAuthenticateImpl(async () => { throw new h.MockApiError('unavailable', 503) })
+        await act(async () => { await gate.probe() })
+        expect(gate.isRedirected()).toBe(true)
+        expect(result.current.token).toBe(expired)
+
+        h.MockApiClient.authGates = []
+        h.setAuthenticateImpl(async () => {
+            expect(gate.isRedirected()).toBe(true)
+            return { token: renewed, user: { id: 'u1' } }
+        })
+        await act(async () => { await gate.probe() })
+        expect(h.MockApiClient.authGates).toEqual([undefined])
+        expect(gate.isRedirected()).toBe(false)
+        expect(result.current.token).toBe(renewed)
+        expect(result.current.api).toBe(api)
+        vi.unstubAllGlobals()
     })
 
     it('does not schedule background retry polling on AuthProxyRedirectError', async () => {

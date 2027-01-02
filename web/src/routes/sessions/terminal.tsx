@@ -327,6 +327,7 @@ export default function TerminalPage() {
         sessionId,
         terminalId,
         baseUrl,
+        api,
     })
 
     useEffect(() => {

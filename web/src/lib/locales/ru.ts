@@ -982,6 +982,7 @@ export default {
   'offline.message': 'Вы сейчас офлайн. Некоторые функции могут быть ограничены.',
   'syncing.title': 'Синхронизация…',
   'syncing.message': 'Ваши данные синхронизируются.',
+  'redirected.message': 'Возможно, срок действия входа на {host} истёк.',
   'reconnecting.message': 'Переподключение...',
   'reconnecting.reason.error': 'ошибка потока',
   'reconnecting.reason.closed': 'поток закрыт',

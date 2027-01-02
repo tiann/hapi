@@ -271,6 +271,8 @@ export function useSSE(options: {
     subscription?: SSESubscription
     scope?: SSEScope
     hubClock?: import('@/lib/hubClock').HubClock
+    /** Opens no new stream until it is false again. An open one stays open. */
+    paused?: boolean
     onEvent: (event: SyncEvent) => void
     /**
      * Fires on the server's connection-changed handshake. `resumed` is true
@@ -299,9 +301,16 @@ export function useSSE(options: {
     }>({ sessions: false, machineReadsAtQueue: null, sessionIds: new Set(), scratchlistSessionIds: new Set(), scratchlistStatus: false })
     const reconnectTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
     const reconnectAttemptRef = useRef(0)
-    // Set when a reconnect was due while the tab was hidden. Hidden tabs do
-    // not schedule retries at all - they wait for the tab to come back.
+    // Set when a reconnect was due while the tab was hidden or paused. Hidden
+    // tabs do not schedule retries at all - they wait for the tab to come back.
     const reconnectDeferredRef = useRef(false)
+    const paused = options.paused ?? false
+    const pausedRef = useRef(paused)
+    pausedRef.current = paused
+    // A renewed token replaces the stream. While paused, an open one would be closed without a successor.
+    const tokenRef = useRef(options.token)
+    if (!paused || !eventSourceRef.current) tokenRef.current = options.token
+    const token = tokenRef.current
     // Last SSE event id seen, keyed by the subscription it belongs to. Sent
     // as ?lastEventId on reconnects of the SAME subscription so the hub can
     // replay the gap instead of the client refetching everything. A cursor
@@ -352,7 +361,7 @@ export function useSSE(options: {
             pending.scratchlistSessionIds.clear()
             pending.scratchlistStatus = false
         }
-    }, [options.baseUrl, options.enabled, options.token, subscriptionKey, queryClient])
+    }, [options.baseUrl, options.enabled, token, subscriptionKey, queryClient])
 
     useEffect(() => {
         if (!options.enabled) {
@@ -369,10 +378,12 @@ export function useSSE(options: {
         }
 
         setSubscriptionId(null)
+        reconnectDeferredRef.current = pausedRef.current
+        if (pausedRef.current) return
         const resumeCursor = lastEventCursorRef.current?.key === subscriptionKey
             ? lastEventCursorRef.current.id
             : null
-        const url = buildEventsUrl(options.baseUrl, options.token, {
+        const url = buildEventsUrl(options.baseUrl, token, {
             ...subscription,
             sessionId: subscription.sessionId ?? undefined
         }, getVisibilityState(), resumeCursor)
@@ -386,7 +397,7 @@ export function useSSE(options: {
             // Nobody is looking at a hidden tab, and every retry through the
             // relay costs a TLS handshake. Defer until the tab is visible
             // again; onVisibilityChange reconnects immediately at that point.
-            if (getVisibilityState() === 'hidden') {
+            if (getVisibilityState() === 'hidden' || pausedRef.current) {
                 reconnectDeferredRef.current = true
                 if (reconnectTimerRef.current) {
                     clearTimeout(reconnectTimerRef.current)
@@ -1148,6 +1159,7 @@ export function useSSE(options: {
             // not scheduled. Run it now, before the identity guard below:
             // requestReconnect has already cleared eventSourceRef.
             if (reconnectDeferredRef.current) {
+                if (pausedRef.current) return
                 reconnectDeferredRef.current = false
                 setReconnectNonce((value) => value + 1)
                 return
@@ -1173,7 +1185,21 @@ export function useSSE(options: {
             }
             setSubscriptionId(null)
         }
-    }, [options.baseUrl, options.enabled, options.scope, options.token, options.hubClock, scope, subscriptionKey, queryClient, reconnectNonce])
+    }, [options.baseUrl, options.enabled, options.scope, token, options.hubClock, scope, subscriptionKey, queryClient, reconnectNonce])
+
+    useEffect(() => {
+        if (paused) {
+            if (!reconnectTimerRef.current) return
+            clearTimeout(reconnectTimerRef.current)
+            reconnectTimerRef.current = null
+            reconnectDeferredRef.current = true
+            return
+        }
+        if (!reconnectDeferredRef.current) return
+        reconnectDeferredRef.current = false
+        reconnectAttemptRef.current = 0
+        setReconnectNonce((value) => value + 1)
+    }, [paused])
 
     return { subscriptionId }
 }

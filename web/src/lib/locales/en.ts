@@ -1203,6 +1203,7 @@ export default {
   'offline.message': 'You are currently offline. Some features may be limited.',
   'syncing.title': 'Syncing…',
   'syncing.message': 'Your data is being synchronized.',
+  'redirected.message': 'Your sign-in at {host} may have expired.',
   'reconnecting.message': 'Reconnecting...',
   'reconnecting.reason.error': 'stream error',
   'reconnecting.reason.closed': 'stream closed',
