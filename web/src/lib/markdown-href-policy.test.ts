@@ -168,6 +168,32 @@ describe('classifyNoSchemeHref — fail-closed (#1452)', () => {
         })
     })
 
+    it('normalizes /D:/... only for Windows workspaces and preserves it for POSIX drive-like workspaces', () => {
+        expect(
+            classifyNoSchemeHref('/D:/3d/result.json', {
+                workspacePath: 'D:\\3d',
+            })
+        ).toEqual({
+            action: 'file',
+            path: 'D:/3d/result.json',
+        })
+        expect(
+            classifyNoSchemeHref('/D:/reports/report.md', {
+                workspacePath: '/D:/reports',
+            })
+        ).toEqual({
+            action: 'file',
+            path: '/D:/reports/report.md',
+        })
+        expect(
+            classifyNoSchemeHref('/D:/other/report.md', {
+                workspacePath: '/D:/reports',
+            })
+        ).toEqual({
+            action: 'inert',
+        })
+    })
+
     it('compares Windows workspace containment case-insensitively', () => {
         expect(
             classifyNoSchemeHref('c:\\users\\ada\\coding\\hapi\\docs\\a.md', {

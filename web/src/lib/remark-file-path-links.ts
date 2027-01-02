@@ -14,7 +14,7 @@ const TRAILING_PUNCTUATION = new Set(['.', ',', ';', ':', '!', '?'])
 // and common languages not already covered. TLD-lookalikes (org/com/io/dev/co)
 // are deliberately excluded so URLs like "example.org" don't autolink.
 export const COMMON_FILE_EXTENSIONS = new Set([
-    'adoc', 'astro', 'avif', 'bat', 'bmp', 'c', 'cfg', 'cjs', 'conf', 'cpp', 'css', 'csv',
+    '3mf', 'adoc', 'astro', 'avif', 'bat', 'bmp', 'c', 'cfg', 'cjs', 'conf', 'cpp', 'css', 'csv',
     'env', 'gif', 'go', 'gql', 'gradle', 'graphql', 'h', 'hpp', 'html', 'ico', 'ini', 'java',
     'jpeg', 'jpg', 'js', 'json', 'jsx', 'kt', 'lock', 'md', 'mdx', 'mjs', 'mmd', 'php', 'png',
     'prisma', 'properties', 'proto', 'ps1', 'puml', 'py', 'rb', 'rs', 'rst', 'scss', 'sh',
@@ -27,6 +27,7 @@ type MarkdownNode = {
     value?: string
     url?: string
     title?: string | null
+    identifier?: string
     children?: MarkdownNode[]
 }
 
@@ -44,27 +45,32 @@ export function decodeFilePathHref(href: string): string | null {
 }
 
 export function decodeFilePathCandidateHref(href: string): string | null {
-    // Decode scheme bypass spellings (`HAPI-FILE-CANDIDATE:`, percent-encoded)
-    // before extracting the payload. Empty payload → null (caller fails closed).
-    let value = href.trimStart()
+    const trimmed = href.trimStart()
+    const colonIdx = trimmed.indexOf(':')
+    if (colonIdx <= 0) return null
+
+    // Normalize only the scheme prefix (case, control/whitespace, percent-encoded
+    // bypass spellings) so the payload is decoded exactly once.
+    let scheme = trimmed.slice(0, colonIdx)
     for (let i = 0; i < 2; i++) {
         try {
-            const next = decodeURIComponent(value)
-            if (next === value) break
-            value = next
+            const next = decodeURIComponent(scheme)
+            if (next === scheme) break
+            scheme = next
         } catch {
             break
         }
     }
-    const match = /^hapi-file-candidate:(.*)$/i.exec(value)
-    if (!match) return null
-    const payload = match[1]
+    if (scheme.replace(/[\x00-\x1F\x7F\s]/g, '').toLowerCase() !== 'hapi-file-candidate') {
+        return null
+    }
+
+    const payload = trimmed.slice(colonIdx + 1)
     if (!payload) return null
     try {
-        // Payload may already be decoded by the loop above; retry is a no-op.
         return decodeURIComponent(payload)
     } catch {
-        return payload
+        return null
     }
 }
 
@@ -111,6 +117,22 @@ function hasKnownFileExtension(value: string): boolean {
 
 function isWindowsAbsolutePath(value: string): boolean {
     return /^[A-Za-z]:[\\/]/.test(value)
+}
+
+function extractLocalFileUriPath(rawUrl: string): string | null {
+    const match = /^file:\/\/(?:localhost)?(\/.*)$/i.exec(rawUrl)
+    if (!match) return null
+    // Strip literal :line / :line:col suffixes before decoding so encoded
+    // colons (e.g. notes.md%3A12) remain part of POSIX filenames.
+    const strippedRaw = stripLineSuffix(match[1])
+    try {
+        // Keep any leading slash before drive-like prefixes (e.g. /D:/...) so
+        // POSIX workspaces can match literal paths; Windows normalization runs
+        // once workspacePath is known.
+        return decodeURIComponent(strippedRaw)
+    } catch {
+        return null
+    }
 }
 
 function shouldLinkPath(value: string, allowBareFilename = false): boolean {
@@ -226,12 +248,27 @@ function rewriteFileLinkNode(node: MarkdownNode): void {
 
     const target = stripLineSuffix(withoutMeta)
 
+    const fileUriPath = extractLocalFileUriPath(withoutMeta)
+    if (fileUriPath) {
+        if (fileUriPath.startsWith('/') && !fileUriPath.startsWith('//') && hasKnownFileExtension(fileUriPath)) {
+            node.url = createFileCandidateHref(fileUriPath)
+        }
+        return
+    }
+
     // Absolute paths (POSIX or Windows) need chat workspace metadata for
-    // containment — leave POSIX for <A>; encode Windows as candidate so
-    // backslashes survive mdast→hast URI normalization.
+    // containment — leave POSIX (including drive-like `/D:/...`) for <A>;
+    // encode Windows drive paths as candidate so backslashes survive mdast→hast
+    // URI normalization.
     if (isWindowsAbsolutePath(target)) {
-        if (!hasKnownFileExtension(target)) return
-        node.url = createFileCandidateHref(target)
+        let decodedTarget: string
+        try {
+            decodedTarget = stripLineSuffix(decodeURIComponent(target))
+        } catch {
+            return
+        }
+        if (!hasKnownFileExtension(decodedTarget)) return
+        node.url = createFileCandidateHref(decodedTarget)
         return
     }
     if (target.startsWith('/') && !target.startsWith('//')) return
@@ -252,10 +289,43 @@ export type RemarkFilePathLinksOptions = {
     rewriteExplicitLinks?: boolean
 }
 
+// CommonMark: the first definition for an identifier wins.
+function collectDefinitions(node: MarkdownNode, out: Map<string, MarkdownNode>): void {
+    if (node.type === 'definition' && typeof node.identifier === 'string') {
+        const id = node.identifier.toLowerCase()
+        if (!out.has(id)) out.set(id, node)
+    }
+    for (const child of node.children ?? []) {
+        collectDefinitions(child, out)
+    }
+}
+
+// Resolve `[label][ref]` to an inline link when its definition is a local file URI.
+// The definition itself stays untouched: images may share it, and every other
+// destination already reaches <A> through the normal reference resolution.
+function resolveFileUriReference(
+    node: MarkdownNode,
+    definitions: ReadonlyMap<string, MarkdownNode>
+): MarkdownNode | null {
+    if (typeof node.identifier !== 'string') return null
+    const definition = definitions.get(node.identifier.toLowerCase())
+    if (!definition?.url || !/^file:/i.test(definition.url)) return null
+
+    const link: MarkdownNode = {
+        type: 'link',
+        url: definition.url,
+        title: definition.title ?? null,
+        children: node.children ?? []
+    }
+    rewriteFileLinkNode(link)
+    return link.url === definition.url ? null : link
+}
+
 function visit(
     node: MarkdownNode,
     parentType: string | null,
-    rewriteExplicitLinks: boolean
+    rewriteExplicitLinks: boolean,
+    definitions: ReadonlyMap<string, MarkdownNode>
 ): void {
     if (!node.children) return
     if (parentType === 'link' || parentType === 'linkReference') return
@@ -275,7 +345,12 @@ function visit(
             nextChildren.push(child)
             continue
         }
-        visit(child, child.type ?? null, rewriteExplicitLinks)
+        if (child.type === 'linkReference') {
+            const resolved = rewriteExplicitLinks ? resolveFileUriReference(child, definitions) : null
+            nextChildren.push(resolved ?? child)
+            continue
+        }
+        visit(child, child.type ?? null, rewriteExplicitLinks, definitions)
         nextChildren.push(child)
     }
     node.children = nextChildren
@@ -283,5 +358,9 @@ function visit(
 
 export function remarkFilePathLinks(options: RemarkFilePathLinksOptions = {}) {
     const rewriteExplicitLinks = options.rewriteExplicitLinks !== false
-    return (tree: MarkdownNode) => visit(tree, null, rewriteExplicitLinks)
+    return (tree: MarkdownNode) => {
+        const definitions = new Map<string, MarkdownNode>()
+        if (rewriteExplicitLinks) collectDefinitions(tree, definitions)
+        visit(tree, null, rewriteExplicitLinks, definitions)
+    }
 }
