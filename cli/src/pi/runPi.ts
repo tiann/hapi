@@ -34,9 +34,6 @@ import { isAuthorizedUploadFile, isPathWithinUploadDir, type UploadFileIdentity 
 // but healthy startup still flips ready via get_state first (issue #1143).
 const PI_READY_FALLBACK_MS = 30_000;
 const PI_ABORT_OPERATION_TIMEOUT_MS = 25_000;
-// Manual compaction runs an LLM summarization pass; give it a generous window
-// far above the 10s default Pi RPC timeout.
-const PI_COMPACT_TIMEOUT_MS = 120_000;
 
 const PI_HELP_TEXT = [
     'Supported HAPI Pi commands:',
@@ -449,7 +446,13 @@ export async function runPi(opts: {
     // the compact RPC actually being issued (the runtime-mutation lock can
     // be held by an earlier mutation). Abort uses it to cancel a compact
     // that has not started yet, or to interrupt one that has.
-    let activeCompact: { rpcStarted: boolean; cancelled: boolean } | null = null;
+    let activeCompact: {
+        rpcStarted: boolean;
+        cancelled: boolean;
+        stopRequested?: boolean;
+        // Set together with rpcStarted; resolves when the compact RPC ends either way.
+        rpcSettled?: Promise<void>;
+    } | null = null;
     let activePromptLocalId: string | undefined;
     let historyPumpDeferred = false;
     let agentLifecycleStarted = false;
@@ -616,10 +619,20 @@ export async function runPi(opts: {
         transport.send({ id: promptId, type: 'prompt', message: dequeued.message, ...(dequeued.images.length > 0 ? { images: dequeued.images } : {}) });
     };
 
+    const cancelCompactionDialogs = () => transportEvents?.cancelPendingExtensionUi('Pi compaction aborted', { sendResponse: true });
     transportEvents = wireTransportEvents(transport, piSession, pendingLocalIds, {
         onStartupFailure: failNativeStartup,
         conversationHistory,
         onReady: () => piSession.runWhenReady(pumpPromptQueue),
+        // An unanswered dialog would keep a stopped compaction from ending.
+        onExtensionUiRequest: () => { if (activeCompact?.stopRequested) cancelCompactionDialogs(); },
+        // Pi waits for the interrupted turn before it creates the compaction's abort controller,
+        // so an abort sent during that wait does not reach the compaction.
+        onCompactionStarted: () => {
+            if (!activeCompact?.stopRequested) return;
+            void sendPiRpcAndWait(piSession, transport, { type: 'abort' }, PI_ABORT_OPERATION_TIMEOUT_MS)
+                .catch((error: unknown) => logger.debug('[pi] Abort of a compaction that started after Stop failed', error));
+        },
         onAgentLifecycleStarted: () => {
             const wasStarted = agentLifecycleStarted;
             agentLifecycleStarted = true;
@@ -1053,14 +1066,18 @@ export async function runPi(opts: {
                         if (state?.cancelled) return null;
                         if (state) state.rpcStarted = true;
                         try {
-                            return await sendPiRpcAndWait(piSession, transport, {
+                            // Pi answers when the summarization ends, and that has
+                            // no fixed limit. Abort stops it earlier.
+                            const rpc = sendPiRpcAndWait(piSession, transport, {
                                 type: 'compact',
                                 ...(command.instructions ? { customInstructions: command.instructions } : {}),
-                            }, PI_COMPACT_TIMEOUT_MS);
+                            }, null);
+                            if (state) state.rpcSettled = rpc.then(() => undefined, () => undefined);
+                            return await rpc;
                         } finally {
                             if (state) state.rpcStarted = false;
                         }
-                    }, { poisonOnError: (error) => error instanceof PiRpcTimeoutError });
+                    });
                     if (data === null) {
                         // Cancelled by Abort before the RPC was issued;
                         // nothing ran, so there is nothing to report.
@@ -1098,15 +1115,6 @@ export async function runPi(opts: {
                     const convertedUsage = usage ? convertAgentMessage(usage, piSession.currentModel) : null;
                     if (convertedUsage) piSession.sendAgentMessage(convertedUsage);
                 } catch (error) {
-                    if (error instanceof PiRpcTimeoutError) {
-                        // The runtime lease is deliberately retained on timeout
-                        // (poisonOnError), so the session is indeterminate: Pi
-                        // may still be compacting while model switches, steers,
-                        // and history mutations can no longer run. Fail the
-                        // session instead of reopening the prompt FIFO.
-                        failNativeStartup(new Error(`Pi compaction outcome is indeterminate: ${error.message}`));
-                        return;
-                    }
                     const detail = errorDetail(error);
                     if (/cancell?ed/i.test(detail)) {
                         // Interrupted by the Abort action: Pi already emitted
@@ -1261,39 +1269,61 @@ export async function runPi(opts: {
     let abortPromise: Promise<{ success: true }> | null = null;
     apiSession.rpcHandlerManager.registerHandler(RPC_METHODS.Abort, async () => {
         if (abortPromise) return await abortPromise;
-        // /compact owns the runtime-mutation lease for up to
-        // PI_COMPACT_TIMEOUT_MS (120s), far beyond the 25s abort deadline —
-        // waiting on the lease would fail closed and tear down the session.
-        // Interrupt the compaction directly: Pi's abort RPC cancels its
-        // compaction AbortController, and Pi reports the cancellation through
-        // the compaction_end lifecycle event. If the compact RPC has not been
-        // issued yet (still queued on the mutation lock), cancel it in place
-        // instead so it never starts.
+        // /compact owns the runtime-mutation lease until Pi answers, which can
+        // take far longer than the 25s abort deadline — waiting on the lease
+        // would fail closed and tear down the session. Interrupt the compaction
+        // directly: Pi's abort RPC cancels its compaction AbortController, and
+        // Pi reports the cancellation through the compaction_end lifecycle
+        // event. If the compact RPC has not been issued yet (still queued on
+        // the mutation lock), cancel it in place instead so it never starts.
+        // The compaction can outlast the Stop deadline: an extension hook may
+        // ignore the abort, and some Pi versions cannot cancel it over RPC.
+        // Closing the session would lose the queue, so Stop says that the
+        // compaction still runs, and the queue waits for it to end.
         if (piSpecialCommandInFlight && activeCompact) {
             abortInFlight = true;
-            const interrupted = activeCompact.rpcStarted
-                ? sendPiRpcAndWait(piSession, transport, { type: 'abort' }, PI_ABORT_OPERATION_TIMEOUT_MS).then(() => ({ success: true } as const))
+            const compact = activeCompact;
+            const interrupted = compact.rpcStarted
+                ? (async (): Promise<{ success: true }> => {
+                    compact.stopRequested = true;
+                    let settleTimer: ReturnType<typeof setTimeout> | null = null;
+                    const settled = Promise.race([
+                        compact.rpcSettled!.then(() => true),
+                        new Promise<boolean>((resolve) => {
+                            settleTimer = setTimeout(() => resolve(false), PI_ABORT_OPERATION_TIMEOUT_MS);
+                            settleTimer.unref?.();
+                        }),
+                    ]);
+                    try {
+                        const answered = sendPiRpcAndWait(piSession, transport, { type: 'abort' }, PI_ABORT_OPERATION_TIMEOUT_MS)
+                            .then(() => true, (error: unknown) => {
+                                if (error instanceof PiRpcTimeoutError) return false;
+                                throw error;
+                            });
+                        // After the abort: an answered dialog can let the compaction complete.
+                        cancelCompactionDialogs();
+                        if (!await answered || !await settled) {
+                            piSession.sendSessionEvent({
+                                type: 'message',
+                                message: '⚠️ Pi has not stopped the compaction yet. Queued messages are sent when it ends.',
+                            });
+                        }
+                        return { success: true } as const;
+                    } finally {
+                        if (settleTimer) clearTimeout(settleTimer);
+                    }
+                })()
                 : (() => {
-                    activeCompact.cancelled = true;
+                    compact.cancelled = true;
                     return Promise.resolve({ success: true } as const);
                 })();
-            abortPromise = interrupted
-                .catch((error) => {
-                    // Mirror the ordinary Abort path: an unanswered abort RPC
-                    // leaves the compaction outcome indeterminate (the compact
-                    // RPC can keep the mutation lease for up to 120s), so fail
-                    // the session instead of presenting the wrapper as live.
-                    if (error instanceof PiRpcTimeoutError) {
-                        const fatal = new Error(`Pi abort failed closed: ${error.message}`);
-                        failNativeStartup(fatal);
-                        throw fatal;
-                    }
-                    throw error;
-                })
-                .finally(() => {
-                    abortInFlight = false;
-                    abortPromise = null;
-                });
+            abortPromise = interrupted.finally(() => {
+                abortInFlight = false;
+                abortPromise = null;
+                // The compact handler's release pump can run before this
+                // finally and still see abortInFlight set.
+                pumpPromptQueue();
+            });
             return await abortPromise;
         }
         piSession.assertNoHistoryTransaction('abort Pi');

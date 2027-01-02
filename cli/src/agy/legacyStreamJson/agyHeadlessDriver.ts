@@ -15,6 +15,7 @@ import { createNativeSessionTitleMetadataSync } from '@/agent/nativeSessionTitle
 import { readAgyConversationTitle } from './agySessionTitle';
 import { isHistoricalAgyError } from './agyHistoricalError';
 import { applyAgySessionTitleFallback } from '../agySessionTitle';
+import { agyReplacedConversationExtras, emitAgySessionReady } from '../agyConversationHistory';
 import { resolveAgyTurnModels } from './agyConversationModel';
 import { AgyStreamProcess } from './agyStreamProcess';
 import { sendAgyTranscriptEntry } from './agyTranscript';
@@ -38,6 +39,9 @@ export function buildAgyHeadlessArgs(opts: {
     mode?: 'accept-edits' | 'plan';
     effort?: AgyEffortLevel;
 }): string[] {
+    if (opts.permissionMode === 'auto') {
+        throw new Error('Antigravity Auto mode requires agy acp (stream-json does not support it)');
+    }
     const selection = splitAgyModelSelection(opts.model);
     if (selection.effort && opts.effort && selection.effort !== opts.effort) {
         throw new Error(`Antigravity model ${opts.model} conflicts with effort ${opts.effort}`);
@@ -577,14 +581,18 @@ export class AgyHeadlessDriver extends RemoteLauncherBase {
             // handled this explicitly).
             const adoptStreamConversationId = (id: string): void => {
                 if (!id || id === this.conversationId) return;
+                const replaced = this.conversationId !== null;
                 this.conversationId = id;
-                this.session.onSessionFound(id);
+                this.session.onSessionFound(
+                    id,
+                    replaced ? agyReplacedConversationExtras(this.session.client.getMetadata()) : undefined
+                );
                 // emitSessionReady signals transport/session readiness (hub
                 // row resolvable); the user-facing 'ready' chat event is
                 // sent AFTER the turn completes (see runMainLoop) — sending
                 // it here fires while thinking is still active and would
                 // never fire on later turns (same conversation id).
-                this.session.client.emitSessionReady();
+                emitAgySessionReady(this.session.client, replaced, () => this.conversationId === id);
                 void this.syncTitleIfKnown();
             };
             switch (event.kind) {

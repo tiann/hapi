@@ -2,7 +2,8 @@ import React from 'react';
 import { randomUUID } from 'node:crypto';
 import type { RawJSONLines } from '@/claude/types';
 import { statSync, watch, type BigIntStats, type FSWatcher } from 'node:fs';
-import { RPC_METHODS, splitAgyModelSelection } from '@hapi/protocol';
+import { RPC_METHODS, splitAgyModelSelection, isPermissionModeAvailableForSession } from '@hapi/protocol';
+import type { ForkConversationRpcResult } from '@hapi/protocol/apiTypes';
 import type { PermissionMode as ProtocolPermissionMode } from '@hapi/protocol/types';
 import { getBuiltinSlashCommands, mergeSlashCommands } from '@hapi/protocol/slashCommands';
 import { logger } from '@/ui/logger';
@@ -33,7 +34,7 @@ import {
 } from '@/modules/common/remote/RemoteLauncherBase';
 import { waitForAcpShutdownSettlement } from '@/modules/common/remote/settleAcpLauncherShutdown';
 import type { SessionEffort, SessionModel } from '@/api/types';
-import type { AgySession } from './session';
+import { AGY_AUTO_NOT_OFFERED_MESSAGE, type AgySession } from './session';
 import { parseToolCallLifetimeId } from '@/agent/backends/acp/toolCallLifetimes';
 import { AGY_BACKGROUND_COMMAND_RESULT, mapAgyToolCall, mapAgyToolResult } from './agyToolCards';
 import { formatAgySwarmBoard, parseAgySwarmBoardCommand } from './agySwarmBoard';
@@ -73,6 +74,13 @@ import type { AgyMode, PermissionMode } from './types';
 import { AGY_SIGN_IN_REQUIRED_MESSAGE } from './agySignIn';
 import { chooseAgyTokenStorage, probeAgySignIn } from '@/modules/common/agyModels';
 import { createAgyAcpBackend } from './utils/agyAcpBackend';
+import {
+    agyReplacedConversationExtras,
+    agyStepMessageId,
+    emitAgySessionReady,
+    withAgyConversationHistory,
+    withAgyHistoryPoint
+} from './agyConversationHistory';
 import { buildAgyPromptContent } from './utils/agyPromptContent';
 import { AGY_SAFE_HAPI_MCP_TOOLS, agyHapiMcpToolsFor, getAgySystemPromptAppend } from './utils/systemPrompt';
 import { applyAgySessionTitleFallback } from './agySessionTitle';
@@ -112,6 +120,8 @@ export function agyAcpModeForPermission(mode: PermissionMode | undefined): strin
     switch (mode) {
         case 'acceptEdits':
             return 'accept-edits';
+        case 'auto':
+            return 'auto';
         case 'plan':
             return 'plan';
         case 'request-review':
@@ -516,6 +526,8 @@ type AgyTurn = {
     aborted: boolean;
     stopReason: string | null;
     sentAt: number | null;
+    /** Conversation the prompt went to and the last transcript step known before it. */
+    sentAfter: { acpSessionId: string; stepIndex: number } | null;
     answeredAt: number | null;
     // Generation timing: tool runs and waits for the user become idle windows
     // the shared clock subtracts from the round.
@@ -613,6 +625,8 @@ type AgyTurn = {
     abandonSteers: Array<() => void>;
     releaseSteerWait: () => void;
     steerWaitReleased: Promise<void>;
+    /** Set once HAPI starts to switch agy back from Auto. */
+    autoReset: Promise<'done' | 'refused' | 'lost'> | null;
 };
 
 /**
@@ -674,6 +688,9 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
     private readonly activeBgTasks = new Map<string, string>();
     private lastBgSnapshotIds: string[] = [];
     private acpSessionId: string | null = null;
+    // A replacement conversation diverges the history the moment its id is
+    // adopted, while the hub refuses forks only once that metadata lands.
+    private conversationReplaced = false;
     private lastTranscriptStepIndex = -1;
     // User-input rows from completed turns in this session that had not yet
     // appeared in transcript.jsonl when the turn ended, each tagged with its
@@ -711,6 +728,10 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
     private messagesSinceContextUsage = 0;
     private turnPermissionMode: PermissionMode | undefined = undefined;
     private turn: AgyTurn | null = null;
+    // True after a turn sent `auto`; reset before idle so agy never stays in Auto.
+    private autoModeArmed = false;
+    // ACP mode ids reported by the running backend; null until reported.
+    private advertisedAgyModes: readonly string[] | null = null;
     // The turn whose handler still receives live wakeup updates between prompts.
     private handlerOwnerTurn: AgyTurn | null = null;
     // Stop discards the activity that owns the handler: its later command starts are dropped
@@ -759,7 +780,9 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
             slowToolParkMs: opts.reactiveSlowToolParkMs ?? REACTIVE_SLOW_TOOL_PARK_MS,
             maxIdleMs: opts.reactiveMaxIdleMs ?? REACTIVE_MAX_IDLE_MS
         };
+        this.conversationReplaced = session.client.getMetadata()?.conversationHistoryDiverged === true;
         this.session.setKillHandler(() => this.handleKill());
+        this.session.getAdvertisedAgyModes = () => this.advertisedAgyModes;
     }
 
     async launch(): Promise<RemoteLauncherExitReason> {
@@ -791,6 +814,10 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
         session.client.rpcHandlerManager.registerHandler(
             RPC_METHODS.ListSlashCommands,
             async () => await this.handleListSlashCommands()
+        );
+        session.client.rpcHandlerManager.registerHandler(
+            RPC_METHODS.ForkConversation,
+            async (payload: unknown) => await this.handleFork(payload)
         );
         this.titleSync = createAcpSessionTitleSync(session.client);
         // Registered before the start: a session that waits for the agy sign-in
@@ -1243,7 +1270,8 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
             ? sessionEffort
             : (this.lastTurnMode?.effort ?? sessionEffort);
         const mode: AgyMode = {
-            permissionMode: permissionMode ?? 'request-review'
+            // Auto covers only turns the user asked for, so agy's own work goes back to asking.
+            permissionMode: !permissionMode || permissionMode === 'auto' ? 'request-review' : permissionMode
         };
         if (model !== undefined) mode.model = model;
         if (effort !== undefined) mode.effort = effort;
@@ -1449,6 +1477,33 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
         }
     }
 
+    private publishAvailableModes(acpSessionId: string): void {
+        const reported = this.backend?.getSessionModesMetadata(acpSessionId)?.availableModes;
+        if (reported && reported.length > 0) {
+            this.advertisedAgyModes = [...reported];
+            this.session.client.updateMetadata((metadata) => {
+                const existing = metadata.agyAvailableModes;
+                if (Array.isArray(existing)
+                    && existing.length === reported.length
+                    && existing.every((id, index) => id === reported[index])) {
+                    return metadata;
+                }
+                return { ...metadata, agyAvailableModes: [...reported] };
+            });
+            return;
+        }
+        this.clearAdvertisedAgyModes();
+    }
+
+    private clearAdvertisedAgyModes(): void {
+        this.advertisedAgyModes = null;
+        this.session.client.updateMetadata((metadata) => {
+            if (metadata.agyAvailableModes === undefined) return metadata;
+            const { agyAvailableModes: _modes, ...rest } = metadata;
+            return rest;
+        });
+    }
+
     private recordAvailableCommands(commands: AcpAvailableCommand[]): void {
         this.hasReceivedAvailableCommands = true;
         this.cachedAvailableCommands = commands.map((command) => ({ ...command }));
@@ -1552,6 +1607,10 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
                 if (this.backend !== backend) return;
                 this.forwardContextUsage(message);
             });
+            // The next process may not offer the same modes.
+            backend.setExitListener?.(() => {
+                if (this.backend === backend) this.clearAdvertisedAgyModes();
+            });
             backend.setUserMessageChunkListener((text) => this.handleUserEcho(text));
             backend.onStderrError((error) => {
                 logger.debug('[agy-acp] stderr error', error);
@@ -1625,13 +1684,25 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
                 this.messagesSinceContextUsage = 0;
             }
             this.acpSessionId = acpSessionId;
+            this.autoModeArmed = false;
             const reportedCommands = backend.getAvailableCommands?.(acpSessionId) ?? [];
             if (reportedCommands.length > 0) {
                 this.recordAvailableCommands(reportedCommands);
             }
+            this.publishAvailableModes(acpSessionId);
             this.syncTranscriptCursor();
-            session.onSessionFound(acpSessionId);
-            session.client.emitSessionReady();
+            const supportsFork = backend.supportsSessionFork();
+            const replaced = resumeSessionId !== null && acpSessionId !== resumeSessionId;
+            if (replaced) this.conversationReplaced = true;
+            session.onSessionFound(
+                acpSessionId,
+                replaced ? agyReplacedConversationExtras(session.client.getMetadata()) : undefined
+            );
+            if (!replaced) {
+                session.client.updateMetadata((metadata) =>
+                    withAgyConversationHistory(metadata, { supportsFork, replaced: false }));
+            }
+            emitAgySessionReady(session.client, replaced, () => this.acpSessionId === acpSessionId);
             if (resumeSessionId === acpSessionId) {
                 const existingTitle = await readAgyConversationTitle(acpSessionId);
                 if (this.shouldExit || signal.aborted) {
@@ -1735,6 +1806,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
 
     /** Stops a backend for good: late permission requests are cancelled, not approved. */
     private async retireBackend(backend: AcpSdkBackend): Promise<void> {
+        this.clearAdvertisedAgyModes();
         backend.setAvailableCommandsUpdateListener?.(null);
         backend.setUsageUpdateListener?.(null);
         backend.onPermissionRequest((request) => {
@@ -1754,14 +1826,24 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
 
     /** Apply the batch's mode and model; false when the turn must not run. */
     private async applyTurnConfig(backend: AcpSdkBackend, acpSessionId: string, mode: AgyMode): Promise<boolean> {
-        // Sent every turn: agy can change its mode on its own (current_mode_update),
-        // which HAPI does not track.
-        const acpMode = agyAcpModeForPermission(mode.permissionMode);
-        try {
-            await backend.setMode(acpSessionId, acpMode);
-        } catch (error) {
-            this.reportTurnError(`Failed to switch Antigravity mode: ${errorMessage(error)}`);
+        if (!isPermissionModeAvailableForSession(mode.permissionMode, {
+            flavor: 'agy',
+            agyAvailableModes: backend.getSessionModesMetadata(acpSessionId)?.availableModes
+        })) {
+            this.reportTurnError(AGY_AUTO_NOT_OFFERED_MESSAGE);
             return false;
+        }
+        // Sent for every non-Auto turn: agy can change its mode on its own
+        // (current_mode_update), which HAPI does not track.
+        if (this.turn?.aborted) return false;
+        const acpMode = agyAcpModeForPermission(mode.permissionMode);
+        if (acpMode !== 'auto') {
+            try {
+                await backend.setMode(acpSessionId, acpMode);
+            } catch (error) {
+                this.reportTurnError(`Failed to switch Antigravity mode: ${errorMessage(error)}`);
+                return false;
+            }
         }
 
         const modelId = resolveAgyAcpModelId(mode.model, mode.effort, this.defaultModelId);
@@ -1776,6 +1858,96 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
             }
         }
         return true;
+    }
+
+    /** Runs right before the prompt goes out, so work agy starts by itself until then does not get Auto. */
+    private async enableAutoMode(turn: AgyTurn, backend: AcpSdkBackend, acpSessionId: string): Promise<boolean> {
+        this.autoModeArmed = true;
+        try {
+            await this.sendAcpModeWithTimeout(backend, acpSessionId, 'auto', 10_000);
+            return true;
+        } catch (error) {
+            this.reportTurnError(`Failed to switch Antigravity mode: ${errorMessage(error)}`);
+            // agy may still apply the request, even after a reset, so its mode is unknown.
+            this.autoModeArmed = false;
+            turn.autoReset = this.stopAgy(backend).then(() => 'lost');
+            return false;
+        }
+    }
+
+    private async stopAgy(backend: AcpSdkBackend): Promise<void> {
+        try {
+            await this.retireBackend(backend);
+        } catch (error) {
+            logger.debug('[agy-acp] Failed to retire backend of an Auto turn', error);
+        }
+    }
+
+    /**
+     * Auto belongs to the turn that asked for it, so it goes off with agy's last
+     * answer: work agy starts by itself while late output drains must ask again.
+     */
+    private startAutoReset(turn: AgyTurn): void {
+        if (!this.autoModeArmed || turn.requests.some((request) => request.answeredAt === null)) return;
+        turn.autoReset = this.sendAutoReset({ afterAnswer: true });
+    }
+
+    private async sendAutoReset(options?: { afterAnswer?: boolean }): Promise<'done' | 'refused' | 'lost'> {
+        this.autoModeArmed = false;
+        const { backend, acpSessionId } = this;
+        if (!backend) return 'lost';
+        let outcome: 'refused' | 'lost' = 'lost';
+        if (!this.backendLost && acpSessionId && backend.isTransportAlive()) {
+            try {
+                await this.sendAcpModeWithTimeout(backend, acpSessionId, 'default', 10_000, options);
+                return 'done';
+            } catch (error) {
+                logger.warn('[agy-acp] Failed to reset Auto mode; stopping agy', error);
+                outcome = 'refused';
+            }
+        }
+        // Stopped before late output ends, because agy could start work in Auto
+        // until then. Output that has arrived is still shown. A closed transport
+        // does not prove the process is gone.
+        await this.stopAgy(backend);
+        return outcome;
+    }
+
+    /** The turn's own end still reads the stopped backend, so it is dropped only here. */
+    private async finishAutoReset(turn: AgyTurn): Promise<void> {
+        if (this.autoModeArmed) turn.autoReset = this.sendAutoReset();
+        const outcome = await turn.autoReset;
+        if (!outcome || outcome === 'done') return;
+        this.backendLost = true;
+        this.backend = null;
+        this.handlerOwnerTurn = null;
+        this.discardingStoppedStarts = false;
+        if (outcome === 'refused') {
+            this.session.sendSessionEvent({
+                type: 'message',
+                message: 'Antigravity did not leave Auto mode, so HAPI stopped it. Your next message starts it again.'
+            });
+        }
+    }
+
+    private async sendAcpModeWithTimeout(
+        backend: AcpSdkBackend,
+        acpSessionId: string,
+        acpMode: string,
+        timeoutMs: number,
+        options?: { afterAnswer?: boolean }
+    ): Promise<void> {
+        let timer: ReturnType<typeof setTimeout> | null = null;
+        try {
+            await Promise.race([
+                backend.setMode(acpSessionId, acpMode, options),
+                new Promise<never>((_, reject) => {
+                    timer = setTimeout(() => reject(new Error(`session/set_mode timed out after ${timeoutMs}ms`)), timeoutMs);
+                })
+            ]);
+        } finally {
+            if (timer) clearTimeout(timer);
+        }
     }
 
     private async runTurn(
@@ -1815,6 +1987,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
             aborted: false,
             stopReason: null,
             sentAt: null,
+            sentAfter: null,
             answeredAt: null,
             generation: new GenerationClock(),
             openCommands: new Set(),
@@ -1865,7 +2038,8 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
             cancelledSteers: [],
             abandonSteers: [],
             releaseSteerWait,
-            steerWaitReleased
+            steerWaitReleased,
+            autoReset: null
         };
         // Registered before any await so Stop can reach the turn while agy
         // restarts or switches settings.
@@ -1965,6 +2139,12 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
                     }
                 }
             };
+            const autoTurn = mode.permissionMode === 'auto';
+            let autoReady = false;
+            const prepareForPrompt = async (): Promise<void> => {
+                if (live) await beginWindow();
+                if (autoTurn && !turn.aborted) autoReady = await this.enableAutoMode(turn, backend, acpSessionId);
+            };
             const prompt: PromptContent[] = await buildAgyPromptContent(backend, message, mode.imageAttachments, {
                 sessionId: session.client.sessionId,
                 onNotice: (notice) => {
@@ -1986,11 +2166,13 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
             // A wakeup reattach has no user input of its own to tie a reply to.
             const stopStallWatch = internalWakeup ? () => {} : this.watchStalledTurn(turn, backend, acpSessionId);
             try {
-                await backend.prompt(acpSessionId, prompt, (update) => this.handleTurnUpdate(turn, update), {
-                    ...(live ? { beforeHandlerSwap: beginWindow } : {}),
+                const promptSent = await backend.prompt(acpSessionId, prompt, (update) => this.handleTurnUpdate(turn, update), {
+                    beforeHandlerSwap: prepareForPrompt,
+                    shouldSend: () => !autoTurn || (autoReady && !turn.aborted),
                     timing: {
                         onSent: () => {
                             turn.sentAt = Date.now();
+                            turn.sentAfter = { acpSessionId, stepIndex: turnStartStepIndex };
                             // agy 1.5.11 suppresses `user_message_chunk` for
                             // the client's own `session/prompt`, so waiting for
                             // an echo or first output leaves the message stuck
@@ -2002,9 +2184,15 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
                             turn.answeredAt = Date.now();
                             turn.requests[0]!.answeredAt = turn.answeredAt;
                             turn.answerMain();
+                            this.startAutoReset(turn);
                         }
                     }
                 });
+                if (promptSent === false) {
+                    // Stopped, or agy refused Auto.
+                    restoreIfUserTurn();
+                    return;
+                }
                 // agy answers a cancel with a normal `cancelled` result; with no
                 // output yet, the prompt goes back to the composer.
                 if (turn.stopReason === 'cancelled' && !turn.sawActivity && turn.steersTaken === 0) {
@@ -2069,6 +2257,10 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
             this.stopSteerTranscriptWatch(turn);
             this.reconcileSteerTranscriptSafely(turn);
             this.recordUnseenTurnUserRowsSafely(turn);
+            // The point comes from the prompt's own confirmed row only: the
+            // first USER_INPUT row after dispatch can be a delayed steer row
+            // of the previous turn.
+            if (turn.sentAfter) this.recordHistoryPoint(localIds[0], turn.promptStepIndex);
             for (const hold of turn.cancelledSteers) {
                 hold();
             }
@@ -2112,12 +2304,73 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
                         : {})
                 });
             }
+            await this.finishAutoReset(turn);
             session.onThinkingChange(false);
             await this.permissionHandler?.cancelAll('Prompt finished');
             if (session.queue.size() === 0 && !this.shouldExit) {
                 session.sendSessionEvent({ type: 'ready' });
             }
         }
+    }
+
+    /** Records where a fork before this prompt has to cut. Messages batched behind the first one share its turn. */
+    private recordHistoryPoint(localId: string | undefined, promptStepIndex: number | null): void {
+        if (!localId || promptStepIndex === null || !this.backend?.supportsSessionFork()) return;
+        // The point is the step before the prompt's own row; at step 0 or
+        // lower there is no earlier turn to keep.
+        if (promptStepIndex <= 1) return;
+        this.session.client.updateMetadata((metadata) => withAgyHistoryPoint(metadata, localId, promptStepIndex - 1));
+    }
+
+    private async handleFork(payload: unknown): Promise<ForkConversationRpcResult> {
+        const requested = (payload as { messageLocalId?: unknown } | null | undefined)?.messageLocalId;
+        const messageLocalId = typeof requested === 'string' ? requested : undefined;
+        if (this.conversationReplaced) throw new Error('Conversation history is diverged; refuse further fork/rewind');
+        if (this.turn || this.reactiveWakeupAbort) throw new Error('Session is busy');
+        const backend = this.backend;
+        const acpSessionId = this.acpSessionId;
+        if (acpSessionId && (!backend || this.backendLost || !backend.isTransportAlive())) {
+            // The next prompt starts agy again, and a fork at that prompt
+            // copies the same turns this fork would have.
+            throw new Error('Antigravity is not running. Send a message to start it again, then fork at that message.');
+        }
+        if (!backend || !acpSessionId) {
+            throw new Error('Antigravity session is not ready');
+        }
+        // A latest-turn fork copies the conversation as it stands when agy forks
+        // it, while the hub copies the newer HAPI transcript once this returns;
+        // a wakeup that starts in between would leave the child with messages
+        // its native copy never saw.
+        const stepIndexAtFork = messageLocalId === undefined
+            ? readLatestAgyTranscriptStepIndex(this.brainDir, acpSessionId)
+            : null;
+        const nativeSessionId = await this.forkConversation(backend, acpSessionId, messageLocalId);
+        // The hub starts the child in its own agy process.
+        await backend.closeSession(nativeSessionId).catch((error: unknown) => {
+            logger.debug('[agy-acp] closing the forked session failed', error);
+        });
+        if (stepIndexAtFork !== null && (this.turn || this.reactiveWakeupAbort
+            || readLatestAgyTranscriptStepIndex(this.brainDir, acpSessionId) > stepIndexAtFork)) {
+            throw new Error('Session is busy');
+        }
+        return { nativeSessionId };
+    }
+
+    /** Copies the conversation, ending before `messageLocalId` when given. */
+    private async forkConversation(backend: AcpSdkBackend, acpSessionId: string, messageLocalId?: string): Promise<string> {
+        const stepBeforePrompt = messageLocalId === undefined
+            ? undefined
+            : this.session.client.getMetadata()?.conversationHistoryIndexes?.[messageLocalId];
+        if (messageLocalId !== undefined && stepBeforePrompt === undefined) {
+            throw new Error(`No native history point for message ${messageLocalId}`);
+        }
+        const meta = this.sessionMetaForBackend(backend);
+        return await backend.forkSession({
+            sessionId: acpSessionId,
+            cwd: this.session.path,
+            mcpServers: this.acpMcpServers,
+            ...(meta ? { meta } : {})
+        }, stepBeforePrompt === undefined ? undefined : agyStepMessageId(stepBeforePrompt));
     }
 
     /**
@@ -2415,7 +2668,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
         const backend = this.backend;
         const acpSessionId = this.acpSessionId;
         const turn = this.turn;
-        if (!turn || turn.aborted || !backend || !acpSessionId || this.shouldExit) {
+        if (!turn || turn.aborted || turn.autoReset || !backend || !acpSessionId || this.shouldExit) {
             return { steered: false, error: 'No active steerable turn' };
         }
         // agy rejects a prompt while an approval or a question is open.
@@ -2547,6 +2800,11 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
                 markIndeterminate();
             }
         };
+        // The turn was answered meanwhile; a steer sent now would run without Auto.
+        if (turn.autoReset) {
+            await restoreQueued();
+            return { steered: false, error: 'No active steerable turn' };
+        }
         let steer: ReturnType<AcpSdkBackend['beginSoftSteerPrompt']>;
         try {
             steer = backend.beginSoftSteerPrompt(
@@ -2606,6 +2864,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
             if (this.turn === turn) {
                 turn.answeredAt = Date.now();
                 request.answeredAt = turn.answeredAt;
+                this.startAutoReset(turn);
             }
         }));
         turn.abandonSteers.push(markIndeterminate);
@@ -3009,7 +3268,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
         if (acpSessionId && turn.promptAfterStepIndex !== null) {
             this.reconcilePriorUnseenBeforeTurn(acpSessionId, turn.promptAfterStepIndex);
         }
-        if (turn.sentAt !== null && !turn.promptRefused && turn.promptStepIndex === null && acpSessionId && turn.promptAfterStepIndex !== null) {
+        if (turn.sentAt !== null && turn.promptStepIndex === null && acpSessionId && turn.promptAfterStepIndex !== null) {
             const read = readFreshAgyTranscriptStepsAfter(
                 this.brainDir,
                 acpSessionId,

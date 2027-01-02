@@ -165,8 +165,15 @@ export type AuthResponse = {
     }
 }
 
-/** `hubGeneration`: see `SessionCache.hubGeneration` (#1717 cold-review round 29). */
-export type SessionsResponse = { sessions: SessionSummary[]; serverTime?: number; hubGeneration?: string }
+export type SessionsResponse = {
+    sessions: SessionSummary[]
+    /** SSE position included in this snapshot's scheduled-message fields. */
+    sessionScheduleCursor?: string
+    /** Hub epoch milliseconds at response time, used to age job heartbeats. */
+    serverTime?: number
+    /** `hubGeneration`: see `SessionCache.hubGeneration` (#1717 cold-review round 29). */
+    hubGeneration?: string
+}
 export type ScratchlistSessionIdsResponse = { sessionIds: string[] }
 export type SessionContentMatch = {
     messageId: string
@@ -213,6 +220,8 @@ export type MessagesResponse = {
         direction: 'latest' | 'before' | 'after'
         limit: number
         epoch: number
+        /** Oldest epoch since which rows were only added behind the head, so its cursors still hold. Absent when that is `epoch`. */
+        rewriteEpoch?: number
         reset: boolean
         nextBeforeSeq: number | null
         nextBeforeAt: number | null
@@ -610,6 +619,43 @@ export type SetSessionBlockedAckRequest = z.infer<typeof SetSessionBlockedAckReq
 export type SessionPinMode = SetSessionPinnedRequest['mode']
 
 /**
+ * POST /api/sessions/:id/group. `join` makes the session a member of
+ * `leaderId`, `leave` makes it stand alone, `ungroup` releases its members.
+ */
+export const SessionGroupRequestSchema = z.discriminatedUnion('action', [
+    z.object({ action: z.literal('join'), leaderId: z.string().min(1) }),
+    z.object({ action: z.literal('leave') }),
+    z.object({ action: z.literal('ungroup') })
+])
+
+export type SessionGroupRequest = z.infer<typeof SessionGroupRequestSchema>
+
+export type SessionGroupErrorCode =
+    | 'group_leader_not_found'
+    | 'group_leader_invalid'
+    | 'group_has_members'
+    | 'group_update_failed'
+
+/** `groupLeaderId` is set for `join` and `leave`, `released` for `ungroup`. */
+export type SessionGroupResponse = {
+    ok: true
+    groupLeaderId?: string | null
+    released?: number
+}
+
+/** POST /api/sessions/:id/archive */
+export const ArchiveSessionRequestSchema = z.object({
+    /**
+     * Archive only while the session is still a member of this leader, or with
+     * `null` while it is in no group and leads no running member.
+     */
+    groupLeaderId: z.string().min(1).nullable().optional()
+})
+
+/** 409 codes of an archive whose `groupLeaderId` no longer fits. */
+export type ArchiveGroupErrorCode = 'group_changed' | 'group_members_running'
+
+/**
  * An empty string clears the custom name, so unlike session rename there is no
  * `min(1)`: the machine falls back to its hostname. The length ceiling is
  * enforced after trimming, so it is not expressed here.
@@ -884,16 +930,19 @@ export const SendMessageRequestSchema = z.object({
 
 export type SendMessageRequest = z.infer<typeof SendMessageRequestSchema>
 
+/** One path component: letters, digits, `.`, `_`, `-`; starts with a letter or digit, no trailing `.`. */
+export const SAFE_WORKTREE_NAME = /^[A-Za-z0-9](?:[A-Za-z0-9._-]{0,98}[A-Za-z0-9_-])?$/
+
 /** Portable visible-history branch; native fork remains a separate operation. */
 export const BranchConversationRequestSchema = z.object({
     requestId: z.uuid(),
     messageLocalId: z.string().min(1).optional(),
     messageId: z.string().min(1).optional(),
     boundary: z.enum(['before', 'after']).default('before'),
-    agent: z.enum(['claude', 'codex']),
+    agent: z.enum(['claude', 'codex', 'cursor']),
     model: z.string().trim().min(1).max(256).optional(),
     workspace: z.enum(['current', 'worktree']).default('current'),
-    worktreeName: z.string().trim().min(1).max(100).optional(),
+    worktreeName: z.string().trim().regex(SAFE_WORKTREE_NAME, 'Worktree name may use letters, digits, ., _ and - and must start with a letter or digit').optional(),
     instruction: z.string().trim().min(1).max(16_000)
 }).strict().refine(data => !(data.messageLocalId && data.messageId), {
     message: 'Specify only one branch boundary identifier', path: ['messageId']

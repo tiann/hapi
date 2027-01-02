@@ -18,6 +18,7 @@ import type { PermissionModeOf, Flavors } from "@hapi/protocol/types";
 import { RPC_METHODS } from "@hapi/protocol/rpcMethods";
 import { getClaudeNativeSlashCommand, parseSpecialCommand } from "@/parsers/specialCommands";
 import { deriveSpawnArgs, isSessionMaterialized } from './conversationHistory';
+import { ClaudePluginStatus } from './pluginStatus';
 import { ClaudeToolResultImages } from './utils/toolResultImages';
 import { applySessionTitleFallback, readNativeSessionTitle, stripAttachmentReferences } from './utils/sessionTitleFallback';
 import {
@@ -25,7 +26,7 @@ import {
     type RemoteLauncherDisplayContext,
     type RemoteLauncherExitReason
 } from "@/modules/common/remote/RemoteLauncherBase";
-import { reserveQueuedSteer } from "@/modules/common/remote/reserveQueuedSteer";
+import { openQueuedSteer } from "@/modules/common/remote/steerDelivery";
 
 interface PermissionsField {
     date: number;
@@ -211,52 +212,32 @@ class ClaudeRemoteLauncher extends RemoteLauncherBase {
                 if (!active || active.signal.aborted) {
                     return { steered: false, error: 'No active steerable turn' };
                 }
-                const reserved = reserveQueuedSteer(
-                    session.queue, localId, (item) => item.modeHash === active.modeHash,
+                const admitted = openQueuedSteer(
+                    session.queue, session.client, localId,
+                    (item) => item.modeHash === active.modeHash,
                     (message) => parseSpecialCommand(message).type !== null
                 );
-                if ('error' in reserved) return reserved;
-                const { reservation: taken } = reserved;
-                const dispatchStatePersisted = await session.client.setSteerDeliveryState([localId], 'dispatching');
-                if (!dispatchStatePersisted) {
-                    session.queue.markReservationIndeterminate(taken);
-                    session.client.emitSteerIndeterminate([localId]);
-                    return { steered: false, error: 'Steer state is indeterminate' };
-                }
-                const restoreQueuedReservation = async (): Promise<boolean> => {
-                    if (!taken.originIndeterminate) {
-                        const persisted = await session.client.setSteerDeliveryState([localId], 'queued');
-                        if (!persisted) {
-                            session.queue.markReservationIndeterminate(taken);
-                            session.client.emitSteerIndeterminate([localId]);
-                            return false;
-                        }
-                    }
-                    if (taken.state !== 'dispatching' || !session.queue.restoreReservation(taken)) {
-                        session.client.emitSteerIndeterminate([localId]);
-                        return false;
-                    }
-                    return true;
-                };
-                if (taken.state !== 'dispatching') {
-                    session.client.emitSteerIndeterminate([localId]);
-                    return { steered: false, error: 'Steer cancelled' };
+                if ('error' in admitted) return { steered: false, error: admitted.error };
+                const steer = admitted.steer;
+                const dispatch = await steer.beginDispatch();
+                if (dispatch !== 'dispatching') {
+                    return { steered: false, error: dispatch === 'dropped' ? 'Steer cancelled' : 'Steer state is indeterminate' };
                 }
                 if (this.steerTarget !== active || active.signal.aborted) {
-                    await restoreQueuedReservation();
+                    await steer.restoreToQueue();
                     return { steered: false, error: 'Active turn changed' };
                 }
 
                 if (automatic && permissionHandler.hasPendingRequests()) {
-                    await restoreQueuedReservation();
+                    await steer.restoreToQueue();
                     return { steered: false, error: 'A decision is pending' };
                 }
-                const deliveredText = session.expandSkillReference(taken.item.message);
+                const deliveredText = session.expandSkillReference(steer.reservation.item.message);
                 session.client.notePendingHubPromptEcho(deliveredText, [localId]);
                 const delivery = active.target.steer(deliveredText);
                 if (!delivery) {
                     session.client.discardPendingHubPromptEcho(localId);
-                    await restoreQueuedReservation();
+                    await steer.restoreToQueue();
                     return { steered: false, error: 'Active turn changed' };
                 }
                 permissionHandler.denyPendingForSteer();
@@ -265,15 +246,19 @@ class ClaudeRemoteLauncher extends RemoteLauncherBase {
                         // Agent output preceding the pickup is already in the
                         // outgoing queue; send it first so the steered row is
                         // stamped after it, not above it.
-                        sdkToLogConverter.noteSteer(localId);
-                        await messageQueue.flush();
-                        session.queue.commitReservation(taken);
-                        messageBuffer.addMessage(taken.item.message, 'user');
-                        // Steered messages become real native user turns only
-                        // once Claude echoes pickup; publish history locators
-                        // and run rewind branch proof then.
-                        recordHistoryPoint(localId, delivery.uuid);
-                        session.client.emitMessagesConsumed([localId], { steered: true });
+                        await steer.commitDelivered(
+                            async () => {
+                                sdkToLogConverter.noteSteer(localId);
+                                await messageQueue.flush();
+                            },
+                            () => {
+                                messageBuffer.addMessage(steer.reservation.item.message, 'user');
+                                // Steered messages become real native user turns only
+                                // once Claude echoes pickup; publish history locators
+                                // and run rewind branch proof then.
+                                recordHistoryPoint(localId, delivery.uuid);
+                            }
+                        );
                         return;
                     }
                     session.client.discardPendingHubPromptEcho(localId);
@@ -281,14 +266,12 @@ class ClaudeRemoteLauncher extends RemoteLauncherBase {
                         // Abort killed the process with the row unacknowledged:
                         // hold it for explicit Retry/Cancel instead of replaying
                         // it into a turn the user just stopped.
-                        if (session.queue.markReservationIndeterminate(taken)) {
-                            session.client.emitSteerIndeterminate([localId]);
-                        }
+                        steer.holdIndeterminate();
                         return;
                     }
                     // Claude exited before it ever picked the row up, so it was
                     // never part of the conversation: queue it again.
-                    await restoreQueuedReservation();
+                    await steer.restoreToQueue();
                 }).catch((error) => {
                     logger.debug('[remote]: steered message settlement failed', error);
                 });
@@ -319,8 +302,10 @@ class ClaudeRemoteLauncher extends RemoteLauncherBase {
             if (closed) session.client.sendClaudeSessionMessage(closed);
         };
         const handledNoticeUuids = new Set<string>();
+        const pluginStatus = new ClaudePluginStatus(session.client);
 
         function onMessage(message: SDKMessage) {
+            if (pluginStatus.onMessage(message)) return;
             formatClaudeMessageForInk(message, messageBuffer);
             permissionHandler.onMessage(message);
 
@@ -1096,6 +1081,7 @@ class ClaudeRemoteLauncher extends RemoteLauncherBase {
                     }
                 } finally {
                     session.handleRemoteClearHook = null;
+                    pluginStatus.onProcessEnd();
                     logger.debug('[remote]: launch finally');
 
                     for (let [toolCallId, { parentToolCallId }] of ongoingToolCalls) {
@@ -1133,6 +1119,7 @@ class ClaudeRemoteLauncher extends RemoteLauncherBase {
                 pending = null;
             }
         } finally {
+            pluginStatus.clear();
             if (this.permissionHandler) {
                 this.permissionHandler.reset();
             }

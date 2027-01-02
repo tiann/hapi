@@ -7,6 +7,7 @@ import { z } from 'zod'
 
 import { hasUnreadMessageContent, getLiveReasoningStreamId, getReasoningStreamId, getTextLiveStreamId, getTextStreamId, getToolCallId, unwrapRoleWrappedRecordEnvelope } from '@hapi/protocol/messages'
 import { AGENT_MESSAGE_PAYLOAD_TYPE } from '@hapi/protocol'
+import type { SessionSchedule } from '@hapi/protocol/schemas'
 import { mergeBackgroundWorkRef } from '@hapi/protocol/backgroundWork'
 
 import type { StoredMessage } from './types'
@@ -31,6 +32,7 @@ type DbMessageRow = {
     swept_at?: number | null
     received_at?: number | null
     agent_delivered?: number | null
+    joined_turn?: number | null
     scheduled_at: number | null
     delivery_state: string | null
 }
@@ -136,6 +138,7 @@ function toStoredMessage(row: DbMessageRow): StoredMessage {
         sweptAt: row.swept_at ?? null,
         receivedAt: row.received_at ?? null,
         agentDelivered: row.agent_delivered ?? null,
+        joinedTurn: row.joined_turn ?? null,
         scheduledAt: row.scheduled_at ?? null,
         ...(row.delivery_state && row.delivery_state !== 'queued' ? { deliveryState: 'indeterminate' as const } : {}),
         ...(row.delivery_state === 'dispatching' ? { deliveryPending: true as const } : {})
@@ -145,7 +148,7 @@ function toStoredMessage(row: DbMessageRow): StoredMessage {
 export type CopyStoredMessageInput = Pick<
     StoredMessage,
     'content' | 'createdAt' | 'localId' | 'invokedAt' | 'scheduledAt' | 'deliveryState'
-> & Partial<Pick<StoredMessage, 'receivedAt' | 'agentDelivered'>>
+> & Partial<Pick<StoredMessage, 'receivedAt' | 'agentDelivered' | 'joinedTurn'>>
 
 export function addMessage(
     db: Database,
@@ -836,10 +839,10 @@ export function copyMessageToSession(
         const id = randomUUID()
         prepareCached(db, `
             INSERT INTO messages (
-                id, session_id, content, created_at, received_at, agent_delivered,
+                id, session_id, content, created_at, received_at, agent_delivered, joined_turn,
                 seq, local_id, invoked_at, scheduled_at, delivery_state
             ) VALUES (
-                @id, @session_id, @content, @created_at, @received_at, @agent_delivered,
+                @id, @session_id, @content, @created_at, @received_at, @agent_delivered, @joined_turn,
                 @seq, @local_id, @invoked_at, @scheduled_at, @delivery_state
             )
         `).run({
@@ -857,6 +860,7 @@ export function copyMessageToSession(
             // answered it. Falls back to `created_at` for pre-column history.
             received_at: message.receivedAt ?? createdAt,
             agent_delivered: message.agentDelivered ?? null,
+            joined_turn: message.joinedTurn ?? null,
             seq: nextSeq,
             local_id: localId ?? null,
             invoked_at: invokedAt ?? null,
@@ -901,10 +905,10 @@ export function copyMessagesToSession(
         let nextSeq = getMaxSeq(db, sessionId) + 1
         const insert = prepareCached(db, `
             INSERT INTO messages (
-                id, session_id, content, created_at, received_at, agent_delivered,
+                id, session_id, content, created_at, received_at, agent_delivered, joined_turn,
                 seq, local_id, invoked_at, scheduled_at, delivery_state
             ) VALUES (
-                @id, @session_id, @content, @created_at, @received_at, @agent_delivered,
+                @id, @session_id, @content, @created_at, @received_at, @agent_delivered, @joined_turn,
                 @seq, @local_id, @invoked_at, @scheduled_at, @delivery_state
             )
         `)
@@ -938,6 +942,7 @@ export function copyMessagesToSession(
                 // moment it was copied (#1717 cold-review round 34).
                 received_at: message.receivedAt ?? createdAt,
                 agent_delivered: message.agentDelivered ?? null,
+                joined_turn: message.joinedTurn ?? null,
                 seq: nextSeq,
                 local_id: localId ?? null,
                 invoked_at: invokedAt ?? null,
@@ -1532,14 +1537,14 @@ export function countMessages(db: Database, sessionId: string): number {
     return row?.count ?? 0
 }
 
-/** Count uninvoked local messages scheduled for a future time (session list indicator). */
-export function countFutureScheduledLocalMessages(
+/** Summarize future queued local messages for one session. */
+export function getFutureSessionSchedule(
     db: Database,
     sessionId: string,
     now: number
-): number {
-    const row = prepareCached(db, `
-        SELECT COUNT(*) AS count
+): SessionSchedule {
+    return prepareCached(db, `
+        SELECT COUNT(*) AS futureScheduledMessageCount, MIN(scheduled_at) AS nextScheduledAt
         FROM messages
         WHERE session_id = ?
           AND invoked_at IS NULL
@@ -1547,8 +1552,7 @@ export function countFutureScheduledLocalMessages(
           AND scheduled_at IS NOT NULL
           AND scheduled_at > ?
           AND delivery_state = 'queued'
-    `).get(sessionId, now) as { count: number } | undefined
-    return row?.count ?? 0
+    `).get(sessionId, now) as SessionSchedule
 }
 
 /** Batch variant for GET /sessions — one query for all session IDs in a namespace. */
@@ -1811,7 +1815,7 @@ export function markMessagesInvoked(
     sessionId: string,
     localIds: string[],
     invokedAt: number,
-    options?: { agentDelivered?: boolean }
+    options?: { agentDelivered?: boolean; joinedTurn?: boolean }
 ): number {
     if (localIds.length === 0) return 0
     return runInTransaction(db, () => {
@@ -1821,6 +1825,7 @@ export function markMessagesInvoked(
             `UPDATE messages
              SET invoked_at = ?,
                  agent_delivered = ?,
+                 joined_turn = ?,
                  delivery_state = 'queued'
              WHERE session_id = ?
                AND local_id IN (${placeholders})
@@ -1828,6 +1833,7 @@ export function markMessagesInvoked(
         ).run(
             invokedAt,
             options?.agentDelivered === false ? 0 : 1,
+            options?.joinedTurn === undefined ? null : Number(options.joinedTurn),
             sessionId,
             ...localIds
         ).changes

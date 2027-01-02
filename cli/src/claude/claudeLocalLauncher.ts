@@ -9,6 +9,7 @@ import { resolveClaudeLocalResumeGuardId } from "./utils/claudeResumeGuard";
 import { resolveClaudeLaunchModel } from './utils/claudeSettings';
 import type { RawJSONLines } from './types';
 import { ClaudeToolResultImages } from './utils/toolResultImages';
+import { dropStalePluginStatus } from './pluginStatus';
 
 // Local transcripts carry bare model ids and no context_window, so the web
 // guesses 200k. When the TUI runs a "[1m]" model, stamp 1M on messages from
@@ -31,6 +32,8 @@ function isInterruptMarker(message: RawJSONLines): boolean {
 }
 
 export async function claudeLocalLauncher(session: Session): Promise<'switch' | 'exit'> {
+    // The terminal draws the lines of its own plugins.
+    dropStalePluginStatus(session.client);
     const toolResultImages = new ClaudeToolResultImages();
 
     // Create scanner
