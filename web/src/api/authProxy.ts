@@ -19,7 +19,7 @@ export function isCleartextOrigin(url: URL): boolean {
     return url.protocol !== 'https:' && !isLoopback
 }
 
-const PROBE_TIMEOUT_MS = 15_000
+const probeInit = (): RequestInit => ({ cache: 'no-store', signal: AbortSignal.timeout(15_000) })
 
 /** Message of AuthProxyRedirectError; the login screen keys its redirect notice on it. */
 export const AUTH_PROXY_REDIRECT_MESSAGE = 'Request was redirected'
@@ -76,7 +76,7 @@ export class AuthProxyGate {
     private probing: Promise<void> | null = null
     private readonly listeners = new Set<() => void>()
 
-    constructor(private readonly options: {
+    constructor(readonly options: {
         /** Must not be a URL that the service worker answers from its cache. */
         probeUrl: string
         /** Runs after a successful probe. Requests stay held back unless it returns true. */
@@ -104,6 +104,11 @@ export class AuthProxyGate {
         }
     }
 
+    /** For a connection that failed without saying why: holds requests back if it was redirected. */
+    async check(): Promise<void> {
+        await this.fetch(this.options.probeUrl, probeInit()).catch(() => {})
+    }
+
     /** Checks whether requests still are redirected, and resumes them if not. */
     probe(): Promise<void> {
         this.probing ??= this.runProbe().finally(() => { this.probing = null })
@@ -114,10 +119,7 @@ export class AuthProxyGate {
         if (!this.held) return
         try {
             // Not through fetchThroughAuthProxy: its retry would start a second login.
-            const response = await fetch(this.options.probeUrl, {
-                cache: 'no-store',
-                signal: AbortSignal.timeout(PROBE_TIMEOUT_MS)
-            })
+            const response = await fetch(this.options.probeUrl, probeInit())
             // The hub refuses the probe for its missing token. Anything else, also another 401, comes from
             // the gateway or from a sign-in page that the browser was allowed to read.
             if (response.status !== 401 || (await response.json()).error !== 'Missing authorization token') return

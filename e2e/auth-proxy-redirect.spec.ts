@@ -144,7 +144,7 @@ test.beforeEach(async ({ page }) => {
     ownSignInPageStatus = null
     terminalAttempts = 0
     clockOffset = 0
-    await page.addInitScript(server => {
+    await page.context().addInitScript(server => {
         localStorage.setItem('hapi_access_token::' + server, 'fixture-credential')
     }, origin)
     await page.clock.install()
@@ -284,4 +284,37 @@ test('a terminal stops reconnecting while requests are redirected', async ({ pag
     signedIn = true
     await advance(page, 35)
     await expect.poll(() => terminalAttempts).toBeGreaterThan(0)
+})
+
+test('a terminal in a hidden tab notices by itself that it is redirected', async ({ page }) => {
+    await openChat(page)
+    await page.goto(`${origin}/sessions/${session.id}/terminal`)
+    await expect.poll(async () => { await advance(page, 5); return terminalAttempts }).toBeGreaterThan(1)
+    await page.evaluate(() => {
+        Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'hidden' })
+        document.dispatchEvent(new Event('visibilitychange'))
+    })
+
+    signedIn = false
+    await advance(page, 300)
+    expect(redirects.length).toBeLessThan(10)
+})
+
+test('two windows share the probes and both resume', async ({ page }) => {
+    await openChat(page)
+    // Not more than two: each holds two streams, and a browser opens six HTTP/1.1 connections to a host.
+    const pages = [page, await page.context().newPage()]
+    await openChat(pages[1]!)
+    signedIn = false
+    await advance(page, 60)
+    for (const each of pages) await expect(banner(each)).toBeVisible()
+
+    // All pages of a context share one clock.
+    redirects = []
+    await advance(page, 300)
+    expect(redirects.length).toBeLessThanOrEqual(12)
+
+    signedIn = true
+    await advance(page, 65)
+    for (const each of pages) await expect(banner(each)).toBeHidden()
 })

@@ -21,6 +21,7 @@ function render<T>(hook: () => T) {
 
 beforeEach(() => {
     vi.useFakeTimers()
+    window.localStorage.clear()
     visibility = 'visible'
     vi.spyOn(document, 'visibilityState', 'get').mockImplementation(() => visibility)
 })
@@ -66,6 +67,25 @@ it('probes at most every 30 seconds, and only in a visible tab', async () => {
     expect(result.current).toBe(false)
 
     unmount()
+})
+
+it('shares the interval with other windows of the same hub and resumes in all of them', async () => {
+    vi.stubGlobal('fetch', vi.fn(redirected))
+    const gates = [0, 1, 2].map(() => new AuthProxyGate({ probeUrl: 'https://hub.example/api/features' }))
+    const probes = gates.map(gate => vi.spyOn(gate, 'probe'))
+    const windows = gates.map(redirectGate => render(() => useRequestsRedirected({ redirectGate } as unknown as ApiClient)))
+    await act(async () => { await Promise.all(gates.map(gate => gate.fetch('/api/a').catch(() => {}))) })
+
+    await act(async () => { await vi.advanceTimersByTimeAsync(600_000) })
+    const total = probes.reduce((sum, probe) => sum + probe.mock.calls.length, 0)
+    expect(total).toBeGreaterThan(15)
+    expect(total).toBeLessThanOrEqual(20)
+
+    vi.stubGlobal('fetch', vi.fn(async () => Response.json({ error: 'Missing authorization token' }, { status: 401 })))
+    await act(async () => { await vi.advanceTimersByTimeAsync(63_000) })
+    expect(windows.map(({ result }) => result.current)).toEqual([false, false, false])
+
+    for (const { unmount } of windows) unmount()
 })
 
 it('loads what failed while requests were redirected, and nothing else', async () => {

@@ -20,7 +20,11 @@ export function pauseSocketWhileRedirected(socket: Socket, gate: AuthProxyGate |
         isWaiting = true
         socket.disconnect()
     }
-    socket.on('connect_error', pause)
+    socket.on('connect_error', () => {
+        // In a hidden tab, nothing else might notice the redirects.
+        if (gate && !gate.isRedirected() && socket.active) void gate.check()
+        else pause()
+    })
     socket.on('disconnect', pause)
     const release = gate?.subscribe(() => {
         if (gate.isRedirected()) pause()

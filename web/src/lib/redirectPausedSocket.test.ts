@@ -10,6 +10,7 @@ class FakeSocket {
     readonly connect = vi.fn(() => { this.active = true })
     readonly disconnect = vi.fn(() => { this.active = false; this.connected = false })
     on(event: string, handler: () => void) { this.handlers.set(event, handler) }
+    fail() { this.handlers.get('connect_error')!() }
     lose() { this.connected = false; this.handlers.get('disconnect')!() }
 }
 
@@ -17,11 +18,14 @@ let gate: AuthProxyGate
 let socket: FakeSocket
 let connection: ReturnType<typeof pauseSocketWhileRedirected>
 
-const startRedirects = async () => {
+const redirectFetch = () => {
     vi.stubGlobal('fetch', vi.fn(async (_input: unknown, init?: RequestInit) => {
         if (init?.redirect === 'manual') return { type: 'opaqueredirect', status: 0, ok: false }
         throw new TypeError('Failed to fetch')
     }))
+}
+const startRedirects = async () => {
+    redirectFetch()
     await gate.fetch('/api/a').catch(() => {})
     expect(gate.isRedirected()).toBe(true)
 }
@@ -58,6 +62,29 @@ it('keeps an open connection, but does not retry once it is lost', async () => {
     expect(socket.disconnect).toHaveBeenCalledTimes(1)
     await endRedirects()
     expect(socket.connect).toHaveBeenCalledTimes(2)
+})
+
+it('finds out by itself that its attempts are redirected', async () => {
+    connection.connect()
+    redirectFetch()
+    socket.fail()
+    await vi.waitFor(() => expect(gate.isRedirected()).toBe(true))
+    expect(socket.disconnect).toHaveBeenCalledTimes(1)
+    await endRedirects()
+    expect(socket.connect).toHaveBeenCalledTimes(2)
+})
+
+it('keeps retrying after another kind of failure', async () => {
+    connection.connect()
+    vi.stubGlobal('fetch', vi.fn(async () => new Response('', { status: 503 })))
+    socket.fail()
+    await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(1))
+    await Promise.resolve()
+    expect(socket.disconnect).not.toHaveBeenCalled()
+
+    socket.active = false
+    socket.fail()
+    expect(fetch).toHaveBeenCalledTimes(1)
 })
 
 it('connects a new socket only after the redirects', async () => {
