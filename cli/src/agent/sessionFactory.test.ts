@@ -169,6 +169,38 @@ describe('bootstrapExistingSession', () => {
         delete process.env[HAPI_SESSION_ID_ENV]
     })
 
+    it('refuses to reopen a session that belongs to another agent and leaves it unchanged', async () => {
+        const session = createSession()
+        getSessionMock.mockResolvedValue(session)
+        getOrCreateMachineMock.mockResolvedValue({ id: 'machine-1' })
+        readSettingsMock.mockResolvedValue({ machineId: 'machine-1' })
+
+        await expect(bootstrapExistingSession({
+            sessionId: session.id,
+            flavor: 'claude',
+            workingDirectory: '/tmp/project'
+        })).rejects.toThrow('belongs to codex; refuse to reopen it as claude')
+
+        expect(sessionSyncClientMock).not.toHaveBeenCalled()
+        expect(notifyRunnerSessionStartedMock).not.toHaveBeenCalled()
+    })
+
+    it.each([undefined, 'retired-agent'])('still reopens a session whose stored flavor is %s', async storedFlavor => {
+        const session = createSession()
+        session.metadata = { ...session.metadata!, flavor: storedFlavor }
+        const sessionClient = { updateMetadata: vi.fn() }
+        getSessionMock.mockResolvedValue(session)
+        getOrCreateMachineMock.mockResolvedValue({ id: 'machine-1' })
+        sessionSyncClientMock.mockReturnValue(sessionClient)
+        readSettingsMock.mockResolvedValue({ machineId: 'machine-1' })
+
+        await expect(bootstrapExistingSession({
+            sessionId: session.id,
+            flavor: 'claude',
+            workingDirectory: '/tmp/project'
+        })).resolves.toMatchObject({ session: sessionClient })
+    })
+
     it.each([false, true])('refuses unsafe attached session bootstrap before creating a socket (diverged=%s)', async diverged => {
         const session = createSession();
         const codexRuntime = { kind: 'attached', bindingId: '11111111-1111-4111-8111-111111111111', state: 'detached' } as const;
@@ -297,6 +329,7 @@ describe('bootstrapExistingSession', () => {
             const session = createSession()
             session.metadata = {
                 ...session.metadata!,
+                flavor: 'claude',
                 worktree: { basePath: unrelatedOldBase, worktreePath: unrelatedOldBase, branch: 'old', name: 'old' }
             }
             const sessionClient = { updateMetadata: vi.fn() }
@@ -323,6 +356,7 @@ describe('bootstrapExistingSession', () => {
 
     it('omits canonicalProjectKey on reopen when the resumed directory no longer exists', async () => {
         const session = createSession()
+        session.metadata = { ...session.metadata!, flavor: 'claude' }
         const missingWorkingDirectory = `${os.tmpdir()}/hapi-sessionFactory-reopen-missing-${randomUUID()}`
         const sessionClient = { updateMetadata: vi.fn() }
         getSessionMock.mockResolvedValue(session)
@@ -390,6 +424,7 @@ describe('bootstrapExistingSession', () => {
         if (!existing) throw new Error('expected metadata')
         session.metadata = {
             ...existing,
+            flavor: 'claude',
             lifecycleState: 'archived',
             archivedBy: 'hub',
             archiveReason: 'Archived from hub',
@@ -418,6 +453,7 @@ describe('bootstrapExistingSession', () => {
         if (!existing) throw new Error('expected metadata')
         session.metadata = {
             ...existing,
+            flavor: 'claude',
             lifecycleState: 'archived',
             archivedBy: 'cli',
             archiveReason: 'clean exit',
@@ -604,6 +640,7 @@ describe('bootstrapExistingSession', () => {
         const session = createSession()
         session.metadata = {
             ...session.metadata!,
+            flavor: 'claude',
             claudeSessionId: 'claude-thread-1',
             claudeRewind: {
                 targetLocalId: 'local-2',
@@ -1249,6 +1286,7 @@ describe('bootstrapExistingSession', () => {
         const session = createSession()
         session.metadata = {
             ...session.metadata!,
+            flavor: 'dsh',
             dshConfirmedNativeId: { machineId: 'machine-1', sessionId: 'dsh-thread-1' }
         }
         const sessionClient = {
