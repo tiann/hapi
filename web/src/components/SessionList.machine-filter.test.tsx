@@ -1,7 +1,8 @@
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, createEvent, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { onlineManager, QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { useState, type ComponentProps, type ReactNode } from 'react'
+import { flushSync } from 'react-dom'
 import type { ApiClient } from '@/api/client'
 import type { Machine, SessionSummary } from '@/types/api'
 import { useMachines } from '@/hooks/queries/useMachines'
@@ -12,6 +13,7 @@ import { I18nProvider } from '@/lib/i18n-context'
 import { queryKeys } from '@/lib/query-keys'
 import { ToastProvider } from '@/lib/toast-context'
 import { SessionList, SessionListSearch } from './SessionList'
+import { SessionListScrollAnchor } from './SessionListScrollAnchor'
 
 const SEARCH_LABEL = 'Search sessions (title, path, Agent, machine name, ID, and more)'
 const SEARCH_PLACEHOLDER = 'Search title/path/Agent/machine/ID…'
@@ -1556,6 +1558,10 @@ describe('SessionList session filter menu', () => {
 
 
 describe('session search keyboard navigation', () => {
+    afterEach(() => {
+        vi.unstubAllGlobals()
+    })
+
     it('floats the existing search field and opens the highlighted filtered session', () => {
         const onSelect = vi.fn()
         const onClose = vi.fn()
@@ -1600,6 +1606,406 @@ describe('session search keyboard navigation', () => {
         expect(onSelect).toHaveBeenCalledWith(rows[1].closest('[data-session-row-id]')?.getAttribute('data-session-row-id'), undefined, undefined)
         fireEvent.keyDown(input, { key: 'Escape' })
         expect(onClose).toHaveBeenCalledTimes(1)
+    })
+
+    it.each([
+        { keys: ['Enter'] },
+        { keys: ['ArrowDown', 'Enter'] },
+    ])('applies $keys to the typed query while the list still shows the previous one', ({ keys }) => {
+        const onSelect = vi.fn()
+        renderWithProviders(
+            <SessionList
+                sessions={[
+                    makeSession({ id: 'alpha', updatedAt: 200, metadata: { path: '/work/a', name: 'Project alpha' } }),
+                    makeSession({ id: 'beta', updatedAt: 100, metadata: { path: '/work/b', name: 'Project beta' } }),
+                ]}
+                searchDialog={{ shortcut: 'mod+k', onClose: vi.fn(), onCloseAutoFocus: vi.fn() }}
+                onSelect={onSelect}
+                onNewSession={vi.fn()}
+                onRefresh={vi.fn()}
+                isLoading={false}
+                api={null}
+            />
+        )
+        const dialog = screen.getByRole('dialog')
+        const input = within(dialog).getByRole('searchbox')
+        const shownSessions = () => Array.from(dialog.querySelectorAll<HTMLElement>('button.session-list-item'))
+            .map(row => row.dataset.sessionId)
+        fireEvent.change(input, { target: { value: 'alpha' } })
+        expect(shownSessions()).toEqual(['alpha'])
+
+        // fireEvent would also finish the list: it waits for all pending React work.
+        input.dispatchEvent(createEvent.input(input, { target: { value: 'beta' } }))
+        expect(input).toHaveValue('beta')
+        expect(shownSessions()).toEqual(['alpha'])
+
+        for (const key of keys) {
+            input.dispatchEvent(createEvent.keyDown(input, { key }))
+            input.dispatchEvent(createEvent.keyUp(input, { key }))
+        }
+        expect(shownSessions()).toEqual(['beta'])
+        expect(onSelect).toHaveBeenCalledExactlyOnceWith('beta', undefined, undefined)
+    })
+
+    it.each(['Pinned sessions', 'Blocked'])('opens a match in the folded section "%s" with an Enter right after typing', (title) => {
+        // As in browsers. Without it, the list measures its header after every commit and
+        // renders once more, which would hide an unfolding that comes too late.
+        vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
+        const onSelect = vi.fn()
+        renderWithProviders(
+            <SessionList
+                sessions={[
+                    makeSession({ id: 'alpha', metadata: { path: '/work/a', name: 'Project alpha' } }),
+                    title === 'Blocked'
+                        ? makeSession({ id: 'folded', active: true, pendingRequestsCount: 1, pendingRequestKinds: ['permission'], metadata: { path: '/work/a', name: 'Project alpha' } })
+                        : makeSession({ id: 'folded', globalPinned: true, metadata: { path: '/work/a', name: 'Project alpha' } }),
+                ]}
+                searchDialog={{ shortcut: 'mod+k', onClose: vi.fn(), onCloseAutoFocus: vi.fn() }}
+                onSelect={onSelect} onNewSession={vi.fn()} onRefresh={vi.fn()} isLoading={false} api={null}
+            />
+        )
+        const dialog = within(screen.getByRole('dialog'))
+        const input = dialog.getByRole('searchbox')
+        fireEvent.change(input, { target: { value: 'al' } })
+        fireEvent.click(dialog.getByTitle(title))
+        expect(dialog.getByTitle(title)).toHaveAttribute('aria-expanded', 'false')
+
+        // fireEvent would also finish pending transitions.
+        input.dispatchEvent(createEvent.input(input, { target: { value: 'alpha' } }))
+        input.dispatchEvent(createEvent.keyDown(input, { key: 'Enter' }))
+        input.dispatchEvent(createEvent.keyUp(input, { key: 'Enter' }))
+        expect(onSelect.mock.calls.map(([id]) => id)).toEqual(['folded'])
+    })
+
+    it('drops message results as soon as the query changes', async () => {
+        const session = makeSession({ id: 'match', active: true, metadata: { path: '/work/a', name: 'Match' } })
+        const api = {
+            searchSessionContent: vi.fn().mockResolvedValue({
+                results: [{ session, match: { messageId: 'message-1', snippet: 'first', truncated: false } }],
+                hasPotentiallyIncompleteResults: false,
+            }),
+            getFeatures: vi.fn().mockResolvedValue({ githubPrAwareness: { enabled: false, source: 'default' } }),
+        } as unknown as ApiClient
+        const onSelect = vi.fn()
+        renderWithProviders(
+            <SessionList
+                sessions={[session]} searchDialog={{ shortcut: 'mod+k', onClose: vi.fn(), onCloseAutoFocus: vi.fn() }}
+                onSelect={onSelect} onNewSession={vi.fn()} onRefresh={vi.fn()} isLoading={false} api={api}
+            />
+        )
+        const dialog = within(screen.getByRole('dialog'))
+        fireEvent.click(dialog.getByTestId('session-list-search-scope'))
+        const input = dialog.getByRole('searchbox')
+        fireEvent.change(input, { target: { value: 'first' } })
+        await dialog.findByRole('button', { name: /^Match\b/ })
+
+        // fireEvent would also finish pending transitions.
+        input.dispatchEvent(createEvent.input(input, { target: { value: 'f' } }))
+        expect(dialog.queryByRole('button', { name: /^Match\b/ })).toBeNull()
+
+        input.dispatchEvent(createEvent.input(input, { target: { value: '' } }))
+        input.dispatchEvent(createEvent.keyDown(input, { key: 'Enter' }))
+        input.dispatchEvent(createEvent.keyUp(input, { key: 'Enter' }))
+        expect(onSelect).toHaveBeenCalledExactlyOnceWith('match', undefined, undefined)
+    })
+
+    it.each(['shortcut', 'button'])('keeps the typed query when the $0 changes the search scope right after typing', async (control) => {
+        const onSelect = vi.fn()
+        renderWithProviders(
+            <SessionList
+                sessions={[makeSession({ id: 'only', active: true, metadata: { path: '/work/a', name: 'Only session' } })]}
+                searchDialog={{ shortcut: 'mod+k', onClose: vi.fn(), onCloseAutoFocus: vi.fn() }}
+                onSelect={onSelect} onNewSession={vi.fn()} onRefresh={vi.fn()} isLoading={false} api={null}
+            />
+        )
+        const dialog = within(screen.getByRole('dialog'))
+        const input = dialog.getByRole('searchbox')
+        fireEvent.change(input, { target: { value: 'o' } })
+
+        // fireEvent would also finish pending transitions. A browser only applies
+        // the updates of the previous event before the next one.
+        const dispatch = async (target: Element, event: Event) => {
+            target.dispatchEvent(event)
+            await Promise.resolve()
+        }
+        await dispatch(input, createEvent.input(input, { target: { value: '' } }))
+        const scope = dialog.getByTestId('session-list-search-scope')
+        if (control === 'button') await dispatch(scope, createEvent.click(scope))
+        else await dispatch(input, createEvent.keyDown(input, { key: 'k', ctrlKey: true }))
+        expect(scope).toHaveAttribute('data-search-scope', 'content')
+        await dispatch(input, createEvent.keyDown(input, { key: 'Enter' }))
+        await dispatch(input, createEvent.keyUp(input, { key: 'Enter' }))
+        expect(onSelect).toHaveBeenCalledExactlyOnceWith('only', undefined, undefined)
+    })
+
+    it('changes the search scope from the header of a project that the typed query hides', async () => {
+        renderWithProviders(
+            <SessionList
+                sessions={['alpha', 'beta'].map(id => makeSession({
+                    id, active: true, metadata: { path: '/work/' + id, name: 'Project ' + id },
+                }))}
+                searchDialog={{ shortcut: 'mod+k', onClose: vi.fn(), onCloseAutoFocus: vi.fn() }}
+                onSelect={vi.fn()} onNewSession={vi.fn()} onRefresh={vi.fn()} isLoading={false} api={null}
+            />
+        )
+        const dialog = within(screen.getByRole('dialog'))
+        const input = dialog.getByRole('searchbox')
+        fireEvent.change(input, { target: { value: 'project' } })
+
+        // fireEvent would also finish pending transitions.
+        input.dispatchEvent(createEvent.input(input, { target: { value: 'beta' } }))
+        const header = dialog.getByTitle('/work/alpha')
+        header.focus()
+        header.dispatchEvent(createEvent.keyDown(header, { key: 'k', ctrlKey: true }))
+        await act(async () => {})
+        expect(dialog.getByTestId('session-list-search-scope')).toHaveAttribute('data-search-scope', 'content')
+        expect(input).toHaveValue('beta')
+    })
+
+    it.each(['shortcut', 'button'])('does not render the pending results before the %s changes the search scope', async (control) => {
+        renderWithProviders(
+            <SessionList
+                sessions={['alpha', 'beta'].map(id => makeSession({
+                    id, active: true, metadata: { path: '/work/a', name: 'Project ' + id },
+                }))}
+                searchDialog={{ shortcut: 'mod+k', onClose: vi.fn(), onCloseAutoFocus: vi.fn() }}
+                onSelect={vi.fn()} onNewSession={vi.fn()} onRefresh={vi.fn()} isLoading={false} api={null}
+            />
+        )
+        const dialog = screen.getByRole('dialog')
+        const input = within(dialog).getByRole('searchbox')
+        fireEvent.change(input, { target: { value: 'alpha' } })
+        const added: Node[] = []
+        const observer = new MutationObserver(records => added.push(...records.flatMap(record => Array.from(record.addedNodes))))
+        observer.observe(dialog, { childList: true, subtree: true })
+
+        // fireEvent would also finish pending transitions.
+        input.dispatchEvent(createEvent.input(input, { target: { value: 'beta' } }))
+        const scope = within(dialog).getByTestId('session-list-search-scope')
+        if (control === 'button') scope.dispatchEvent(createEvent.click(scope))
+        else input.dispatchEvent(createEvent.keyDown(input, { key: 'k', ctrlKey: true }))
+        await Promise.resolve()
+        await Promise.resolve()
+        observer.disconnect()
+        expect(scope).toHaveAttribute('data-search-scope', 'content')
+        expect(added.filter(node => node.textContent?.includes('Project beta'))).toEqual([])
+    })
+
+    it.each([
+        ['search dialog', 'Enter'], ['search dialog', ' '],
+        ['sidebar', 'Enter'], ['sidebar', ' '],
+    ])('does not open a focused session in the %s with "%s" if the typed query no longer matches it', async (surface, key) => {
+        const onSelect = vi.fn()
+        renderWithProviders(
+            <SessionList
+                sessions={['alpha', 'beta'].map(id => makeSession({
+                    id, active: true, metadata: { path: '/work/a', name: 'Project ' + id },
+                }))}
+                searchDialog={surface === 'sidebar' ? undefined : { shortcut: 'mod+k', onClose: vi.fn(), onCloseAutoFocus: vi.fn() }}
+                onSelect={onSelect} onNewSession={vi.fn()} onRefresh={vi.fn()} isLoading={false} api={null}
+            />
+        )
+        if (surface === 'sidebar') fireEvent.click(screen.getByRole('button', { name: SEARCH_LABEL }))
+        const input = screen.getByRole('searchbox')
+        fireEvent.change(input, { target: { value: 'alpha' } })
+        const row = screen.getByRole('button', { name: /^Project alpha/ })
+
+        // fireEvent would also finish pending transitions. A browser only applies
+        // the updates of the previous event before the next one.
+        input.dispatchEvent(createEvent.input(input, { target: { value: 'beta' } }))
+        await Promise.resolve()
+        row.focus()
+        await Promise.resolve()
+        expect(row).toHaveFocus()
+        row.dispatchEvent(createEvent.keyDown(row, { key }))
+        // Without the row, the browser has nothing left to press.
+        expect(row).not.toBeInTheDocument()
+        row.dispatchEvent(createEvent.keyUp(row, { key }))
+        expect(onSelect).not.toHaveBeenCalled()
+    })
+
+    it.each(['search dialog', 'sidebar'])('shows the results of the typed query before Tab moves the focus in the %s', (surface) => {
+        renderWithProviders(
+            <SessionList
+                sessions={['alpha', 'beta'].map(id => makeSession({
+                    id, active: true, metadata: { path: '/work/a', name: 'Project ' + id },
+                }))}
+                searchDialog={surface === 'sidebar' ? undefined : { shortcut: 'mod+k', onClose: vi.fn(), onCloseAutoFocus: vi.fn() }}
+                onSelect={vi.fn()} onNewSession={vi.fn()} onRefresh={vi.fn()} isLoading={false} api={null}
+            />
+        )
+        if (surface === 'sidebar') fireEvent.click(screen.getByRole('button', { name: SEARCH_LABEL }))
+        const input = screen.getByRole('searchbox')
+        fireEvent.change(input, { target: { value: 'alpha' } })
+
+        // fireEvent would also finish pending transitions.
+        input.dispatchEvent(createEvent.input(input, { target: { value: 'beta' } }))
+        expect(screen.queryByRole('button', { name: /^Project beta/ })).toBeNull()
+        input.dispatchEvent(createEvent.keyDown(input, { key: 'Tab' }))
+        expect(screen.getByRole('button', { name: /^Project beta/ })).toBeInTheDocument()
+        expect(screen.queryByRole('button', { name: /^Project alpha/ })).toBeNull()
+    })
+
+    it.each([false, true])('does not open a result when the text changes before Enter is released (restored: %s)', (restored) => {
+        const onSelect = vi.fn()
+        renderWithProviders(
+            <SessionList
+                sessions={['alpha', 'beta'].map(id => makeSession({
+                    id, active: true, metadata: { path: '/work/a', name: 'Project ' + id },
+                }))}
+                searchDialog={{ shortcut: 'mod+k', onClose: vi.fn(), onCloseAutoFocus: vi.fn() }}
+                onSelect={onSelect} onNewSession={vi.fn()} onRefresh={vi.fn()} isLoading={false} api={null}
+            />
+        )
+        const input = within(screen.getByRole('dialog')).getByRole('searchbox')
+        fireEvent.change(input, { target: { value: 'alpha' } })
+        fireEvent.keyDown(input, { key: 'Enter' })
+        // fireEvent would also finish pending transitions.
+        input.dispatchEvent(createEvent.input(input, { target: { value: 'beta' } }))
+        if (restored) input.dispatchEvent(createEvent.input(input, { target: { value: 'alpha' } }))
+        input.dispatchEvent(createEvent.keyUp(input, { key: 'Enter' }))
+        expect(onSelect).not.toHaveBeenCalled()
+    })
+
+    it('opens the first match again after an edit that is undone right away', () => {
+        const onSelect = vi.fn()
+        renderWithProviders(
+            <SessionList
+                sessions={['alpha 1', 'alpha 2'].map(id => makeSession({
+                    id, active: true, metadata: { path: '/work/a', name: 'Project ' + id },
+                }))}
+                searchDialog={{ shortcut: 'mod+k', onClose: vi.fn(), onCloseAutoFocus: vi.fn() }}
+                onSelect={onSelect} onNewSession={vi.fn()} onRefresh={vi.fn()} isLoading={false} api={null}
+            />
+        )
+        const dialog = screen.getByRole('dialog')
+        const input = within(dialog).getByRole('searchbox')
+        fireEvent.change(input, { target: { value: 'alpha' } })
+        fireEvent.keyDown(input, { key: 'ArrowDown' })
+        fireEvent.keyDown(input, { key: 'ArrowDown' })
+        const [first, second] = dialog.querySelectorAll<HTMLElement>('button.session-list-item')
+        const status = within(dialog).getByTestId('search-result-announcement')
+        expect(second).toHaveAttribute('data-search-highlighted')
+        expect(status).toHaveTextContent('2/2')
+
+        // fireEvent would also finish pending transitions.
+        input.dispatchEvent(createEvent.input(input, { target: { value: 'alpha 1' } }))
+        expect(second).not.toHaveAttribute('data-search-highlighted')
+        expect(status).toBeEmptyDOMElement()
+        expect(second).toBeInTheDocument()
+        input.dispatchEvent(createEvent.input(input, { target: { value: 'alpha' } }))
+        input.dispatchEvent(createEvent.keyDown(input, { key: 'Enter' }))
+        input.dispatchEvent(createEvent.keyUp(input, { key: 'Enter' }))
+        expect(onSelect.mock.calls.map(([id]) => id)).toEqual([first.dataset.sessionId])
+    })
+
+    it('opens the first session if the field loses the focus right after the search is cleared', async () => {
+        const onSelect = vi.fn()
+        renderWithProviders(
+            <SessionList
+                sessions={['alpha', 'beta'].map(id => makeSession({
+                    id, active: true, metadata: { path: '/work/a', name: 'Project ' + id },
+                }))}
+                searchDialog={{ shortcut: 'mod+k', onClose: vi.fn(), onCloseAutoFocus: vi.fn() }}
+                onSelect={onSelect} onNewSession={vi.fn()} onRefresh={vi.fn()} isLoading={false} api={null}
+            />
+        )
+        const dialog = screen.getByRole('dialog')
+        const input = within(dialog).getByRole('searchbox')
+        fireEvent.change(input, { target: { value: 'beta' } })
+        input.focus()
+
+        // fireEvent would also finish pending transitions.
+        input.dispatchEvent(createEvent.input(input, { target: { value: '' } }))
+        // Losing the focus sets a state that is already set, so React discards the render.
+        dialog.querySelector<HTMLElement>('button.session-list-item')!.focus()
+        await Promise.resolve()
+        input.focus()
+        input.dispatchEvent(createEvent.keyDown(input, { key: 'Enter' }))
+        input.dispatchEvent(createEvent.keyUp(input, { key: 'Enter' }))
+        expect(onSelect.mock.calls.map(([id]) => id)).toEqual(['alpha'])
+    })
+
+    it('shows the results of the typed text with the next live update', () => {
+        const sessions = ['alpha', 'beta'].map(id => makeSession({
+            id, active: true, metadata: { path: '/work/a', name: 'Project ' + id },
+        }))
+        let update: (sessions: SessionSummary[]) => void = () => {}
+        function Search() {
+            const [current, setCurrent] = useState(sessions)
+            update = setCurrent
+            return (
+                <SessionList
+                    sessions={current} searchDialog={{ shortcut: 'mod+k', onClose: vi.fn(), onCloseAutoFocus: vi.fn() }}
+                    onSelect={vi.fn()} onNewSession={vi.fn()} onRefresh={vi.fn()} isLoading={false} api={null}
+                />
+            )
+        }
+        renderWithProviders(<Search />)
+        const dialog = screen.getByRole('dialog')
+        const input = within(dialog).getByRole('searchbox')
+        const shownSessions = () => Array.from(dialog.querySelectorAll<HTMLElement>('button.session-list-item'))
+            .map(row => row.dataset.sessionId)
+        fireEvent.change(input, { target: { value: 'alpha' } })
+
+        // fireEvent and act would also finish pending transitions.
+        input.dispatchEvent(createEvent.input(input, { target: { value: 'beta' } }))
+        expect(shownSessions()).toEqual(['alpha'])
+        flushSync(() => update([...sessions]))
+        expect(shownSessions()).toEqual(['beta'])
+
+        fireEvent.change(input, { target: { value: 'alpha' } })
+        expect(shownSessions()).toEqual(['alpha'])
+    })
+
+    it('catches up with the typed text after 500 ms if the transition is still unfinished', () => {
+        let updateChat: () => void = () => {}
+        function Chat() {
+            const [, setRevision] = useState(0)
+            updateChat = () => flushSync(() => setRevision(previous => previous + 1))
+            return null
+        }
+        const sessions = ['alpha', 'beta'].map(id => makeSession({
+            id, active: true, metadata: { path: '/work/a', name: 'Project ' + id },
+        }))
+        let updateParent: () => void = () => {}
+        function Search() {
+            const [, setRevision] = useState(0)
+            updateParent = () => flushSync(() => setRevision(previous => previous + 1))
+            return (
+                <SessionList
+                    sessions={sessions} searchDialog={{ shortcut: 'mod+k', onClose: vi.fn(), onCloseAutoFocus: vi.fn() }}
+                    onSelect={vi.fn()} onNewSession={vi.fn()} onRefresh={vi.fn()} isLoading={false} api={null}
+                />
+            )
+        }
+        const renderRows = vi.spyOn(SessionListScrollAnchor.prototype, 'render')
+        vi.useFakeTimers()
+        try {
+            renderWithProviders(<><Chat /><Search /></>)
+            const dialog = screen.getByRole('dialog')
+            const input = within(dialog).getByRole('searchbox')
+            const shownSessions = () => Array.from(dialog.querySelectorAll<HTMLElement>('button.session-list-item'))
+                .map(row => row.dataset.sessionId)
+            fireEvent.change(input, { target: { value: 'alpha' } })
+
+            // fireEvent would also finish pending transitions.
+            input.dispatchEvent(createEvent.input(input, { target: { value: 'beta' } }))
+            vi.advanceTimersByTime(300)
+            updateParent()
+            vi.advanceTimersByTime(199)
+            updateChat()
+            expect(shownSessions()).toEqual(['alpha'])
+            renderRows.mockClear()
+            vi.advanceTimersByTime(1)
+            expect(shownSessions()).toEqual(['beta'])
+            // This also finishes the transition, which has nothing left to do.
+            act(updateChat)
+            expect(renderRows).toHaveBeenCalledTimes(1)
+        } finally {
+            renderRows.mockRestore()
+            vi.useRealTimers()
+        }
     })
 
     it('dismisses a result menu before closing the search dialog on Escape', async () => {

@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
+import { act, cleanup, createEvent, fireEvent, render, screen, within } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { ReactNode } from 'react'
@@ -922,6 +922,89 @@ describe('SessionList blocked chrome (#1717)', () => {
         expect(document.querySelector('[data-session-id="stuck"]')).not.toBeNull()
         expect(document.querySelector('[data-session-id="other"]')).toBeNull()
         expect(localStorage.getItem(key)).toBe('true')
+    })
+
+    it.each(['alpha', 'stuck'])('jumps right after an edit that hides the blocked session, coming from the query %s', async (previous) => {
+        const scrollIntoView = vi.fn()
+        Element.prototype.scrollIntoView = scrollIntoView
+        vi.useFakeTimers()
+        try {
+            renderList([blocked('stuck'), makeSession({ id: 'alpha' }), makeSession({ id: 'beta' })])
+            const searchButton = screen.getByRole('button', { name: /^Search sessions/ })
+            const label = searchButton.getAttribute('aria-label')!
+            fireEvent.click(searchButton)
+            const input = screen.getByRole('searchbox')
+            fireEvent.change(input, { target: { value: previous } })
+            scrollIntoView.mockClear()
+
+            // fireEvent would also finish pending transitions.
+            input.dispatchEvent(createEvent.input(input, { target: { value: 'beta' } }))
+            const pill = screen.getByTestId('blocked-jump-pill')
+            pill.dispatchEvent(createEvent.click(pill))
+            await Promise.resolve()
+            expect(document.querySelector('[data-session-id="stuck"]')).not.toBeNull()
+            expect(scrollIntoView).toHaveBeenCalled()
+            // The jump clears and collapses the search. Its label would contain a query.
+            expect(screen.getByRole('button', { name: label })).toBeInTheDocument()
+
+            vi.advanceTimersByTime(500)
+            act(() => {})
+            expect(screen.getByRole('button', { name: label })).toBeInTheDocument()
+        } finally {
+            vi.useRealTimers()
+        }
+    })
+
+    it('jumps to the off-screen blocker that an edit right before the jump brings back', async () => {
+        const scrollIntoView = vi.fn()
+        Element.prototype.scrollIntoView = scrollIntoView
+        const rects = vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
+            const top = this.getAttribute('data-session-id') === 'older' ? 200 : 0
+            const height = this.classList.contains('session-list-scrollbar-left') ? 100 : 40
+            return new DOMRect(0, top, 300, height)
+        })
+        try {
+            renderList([
+                blocked('newer', { updatedAt: Date.now() }),
+                blocked('older', { updatedAt: Date.now() - 60_000 })
+            ])
+            fireEvent.click(screen.getByRole('button', { name: /^Search sessions/ }))
+            const input = screen.getByRole('searchbox')
+            fireEvent.change(input, { target: { value: 'newer' } })
+
+            // fireEvent would also finish pending transitions.
+            input.dispatchEvent(createEvent.input(input, { target: { value: '' } }))
+            const pill = screen.getByTestId('blocked-jump-pill')
+            pill.dispatchEvent(createEvent.click(pill))
+            await Promise.resolve()
+            expect(scrollIntoView.mock.contexts.map(row => (row as Element).getAttribute('data-session-id'))).toEqual(['older'])
+        } finally {
+            rects.mockRestore()
+        }
+    })
+
+    it.each([
+        ['Blocked', '', 'click'],
+        ['Blocked', 'al', 'Enter'],
+        ['Pinned sessions', '', 'Enter'],
+        ['Pinned sessions', 'al', 'click'],
+        ['/home/ubuntu', '', 'click'],
+    ])('keeps "%s" folded that is folded right after an edit, coming from the query "%s" (%s)', async (title, previous, action) => {
+        renderList([
+            blocked('alpha 1'),
+            makeSession({ id: 'alpha 2', globalPinned: true }),
+            makeSession({ id: 'alpha 3', active: true })
+        ])
+        fireEvent.click(screen.getByRole('button', { name: /^Search sessions/ }))
+        const input = screen.getByRole('searchbox')
+        fireEvent.change(input, { target: { value: previous } })
+
+        // fireEvent would also finish pending transitions.
+        input.dispatchEvent(createEvent.input(input, { target: { value: 'alpha' } }))
+        const header = screen.getByTitle(title)
+        header.dispatchEvent(action === 'click' ? createEvent.click(header) : createEvent.keyDown(header, { key: action }))
+        await act(async () => {})
+        expect(screen.getByTitle(title)).toHaveAttribute('aria-expanded', 'false')
     })
 
     it('reveals a jump target that the operator\'s saved status filter hides', () => {

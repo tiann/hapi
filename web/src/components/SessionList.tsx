@@ -1,5 +1,6 @@
 import { canArchiveSession } from '@hapi/protocol/sessionLifecycle'
-import { createContext, Fragment, memo, useCallback, useContext, useEffect, useEffectEvent, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent, type ReactNode } from 'react'
+import { createContext, Fragment, memo, startTransition, useCallback, useContext, useEffect, useEffectEvent, useId, useLayoutEffect, useMemo, useReducer, useRef, useState, type ComponentProps, type KeyboardEvent, type MouseEvent, type ReactNode, type RefObject } from 'react'
+import { flushSync } from 'react-dom'
 import * as Popover from '@radix-ui/react-popover'
 import { SessionListScrollAnchor } from './SessionListScrollAnchor'
 import type { SessionContentSearchResponse, SessionSummary } from '@/types/api'
@@ -244,6 +245,8 @@ type SessionGroup = {
 
 export type SessionSearchMode = 'default' | 'exclude'
 const MIN_CONTENT_SEARCH_QUERY_LENGTH = 2
+// Longer than the usual pause between two keys, because rendering the list without a transition blocks typing.
+const SEARCH_CATCH_UP_LIMIT_MS = 500
 
 const RUNNING_BUCKETS = [
     { key: 'jobs', labelKey: 'session.item.attachedJob', colorClass: 'text-[var(--app-badge-success-text)]', pulse: true },
@@ -526,6 +529,8 @@ function BlockedJumpPill(props: {
     direction: BlockedJumpDirection
     /** Briefly true after a NEW blocker arrives — see `useBlockedArrivalAlert`. */
     alerting: boolean
+    /** Runs in the capture phase, so that `onJump` already belongs to the list it renders. */
+    onBeforeJump: () => void
     onJump: (viaKeyboard: boolean) => void
 }) {
     const { t } = useTranslation()
@@ -535,6 +540,7 @@ function BlockedJumpPill(props: {
     return (
         <button
             type="button"
+            onClickCapture={props.onBeforeJump}
             onClick={(event) => props.onJump(event.detail === 0)}
             data-testid="blocked-jump-pill"
             title={label}
@@ -839,6 +845,12 @@ function UnblockDialogHost(props: {
             }}
         />
     )
+}
+
+function blockedJumpDirection(above: number, below: number): BlockedJumpDirection {
+    if (above > 0 && below > 0) return 'both'
+    if (above > 0) return 'up'
+    return below > 0 ? 'down' : 'none'
 }
 
 /**
@@ -1992,6 +2004,40 @@ export function SessionListSearch(props: {
             {showDateFilter ? datePicker : null}
 
         </div>
+    )
+}
+
+/**
+ * Shows the typed text at once. The list follows in a transition, so that
+ * rendering hundreds of matches cannot hold up the next key press.
+ */
+function SessionSearchField({ latestSearch, onCatchUp, ...props }: Omit<ComponentProps<typeof SessionListSearch>, 'value'> & {
+    latestSearch: RefObject<{ query: string }>
+    /** Does nothing if the list already shows the latest search. */
+    onCatchUp: () => void
+}) {
+    const [, showTypedText] = useReducer((revision: number) => revision + 1, 0)
+    const search = latestSearch.current
+    const catchUp = useEffectEvent(onCatchUp)
+
+    useEffect(() => {
+        // On a slow device, the transition can take seconds: The browser draws
+        // frames in between, and updates elsewhere in the app restart it.
+        const timer = setTimeout(() => catchUp(), SEARCH_CATCH_UP_LIMIT_MS)
+        return () => clearTimeout(timer)
+    }, [search])
+
+    return (
+        <SessionListSearch
+            {...props}
+            value={search.query}
+            onChange={(value) => {
+                // Message search renders few rows, and must drop those of the old query at once.
+                if (props.searchMode === 'content') props.onChange(value)
+                else startTransition(() => props.onChange(value))
+                showTypedText()
+            }}
+        />
     )
 }
 
@@ -3180,8 +3226,32 @@ export function SessionList(props: {
     const machineFilter = searchDialogOpen ? dialogMachineFilter : sidebarMachineFilter
     const setMachineFilter = searchDialogOpen ? setDialogMachineFilter : setSidebarMachineFilter
     const showDetailedStatus = sessionListStatusMode === 'detailed'
-    const [searchQuery, setSearchQuery] = useState('')
+    const latestSearch = useRef({ query: '' })
+    // Every edit is a new object. React then skips an edit that the list has
+    // already rendered, but not one that restores an earlier text.
+    const [editedSearch, renderSearch] = useState(latestSearch.current)
+    const setSearchQuery = useCallback((query: string) => {
+        latestSearch.current = { query }
+        // Not only once the list catches up, because Enter already acts on the new text.
+        resetSearchResult()
+        renderSearch(latestSearch.current)
+    }, [])
     const [searchMode, setSearchMode] = useState<'metadata' | 'content'>('metadata')
+    // A live update or a new search scope has to render the list anyway, so it
+    // already uses the newest text, even if the transition of the last key press
+    // isn't finished. Any other update keeps the text: if it turns out to change
+    // nothing, React discards the render, and the effects of a new text never run.
+    const search = useMemo(() => latestSearch.current, [editedSearch, props.sessions, searchMode])
+    const searchQuery = search.query
+    const applyTypedText = () => {
+        if (latestSearch.current !== search) flushSync(() => renderSearch(latestSearch.current))
+    }
+    // A new query unfolds everything again, so the list has to catch up before a
+    // fold. In the capture phase, so that the fold's own handler sees the new list.
+    const applyTypedTextBeforeFold = (event: MouseEvent) => {
+        const control = (event.target as Element).closest('button, [role="button"]')
+        if (control?.hasAttribute('aria-expanded')) applyTypedText()
+    }
     const [searchMatchMode, setSearchMatchMode] = useState<SessionSearchMode>('default')
     const [contentSearchResponse, setContentSearchResponse] = useState<SessionContentSearchResponse | null>(null)
     const [contentSearchLoading, setContentSearchLoading] = useState(false)
@@ -4059,7 +4129,8 @@ export function SessionList(props: {
             setFoldedPinnedIds(null)
         }
     })
-    useEffect(() => {
+    // A layout effect, because an Enter right after typing already needs the unfolded rows.
+    useLayoutEffect(() => {
         // A fold made under another filter must not hide the new search matches.
         // `isSearchFiltering` alone is not enough: a text query starting (or
         // changing) while a date range is already active — or vice versa —
@@ -4994,7 +5065,8 @@ export function SessionList(props: {
     // undefined is untouched; null marks a selection that disappeared.
     const searchResultKey = useRef<string | null | undefined>(undefined)
     const enterResult = useRef<{ key: string; fromFocusedRow: boolean } | null>(null)
-    const [searchResultAnnouncement, setSearchResultAnnouncement] = useState('')
+    // Set directly, like the highlight: as state, the text would only change once the list catches up.
+    const searchResultStatusRef = useRef<HTMLParagraphElement>(null)
     const searchResultsUnavailable = contentSearchActive
         && (!contentSearchReady || contentSearchLoading || contentSearchError || !contentSearchResponse)
     // Group leaders may be rendered solely to show where a match belongs.
@@ -5004,17 +5076,23 @@ export function SessionList(props: {
         const matches = machineFilteredSessions.filter(session => !queryMatchIds || queryMatchIds.has(session.id))
         return new Set(matches.map(session => session.id))
     }, [searchDialogOpen, normalizedQuery, visibleSessions, machineFilteredSessions])
+    // A ref, because a key press can bring the list up to date and then needs its new rows.
+    const keyboardMatchIdsRef = useRef(keyboardMatchIds)
+    useLayoutEffect(() => {
+        keyboardMatchIdsRef.current = keyboardMatchIds
+    }, [keyboardMatchIds])
     const getSearchRows = useCallback((includeContext = false) => {
         const container = scrollContainerRef.current
         if (!container) return []
+        const matchIds = keyboardMatchIdsRef.current
         return Array.from(container.querySelectorAll<HTMLButtonElement>('[data-session-row-id] > button.session-list-item'))
             .filter(row => {
-                if (row.disabled || (!includeContext && keyboardMatchIds && !keyboardMatchIds.has(row.dataset.sessionId ?? ''))) return false
+                if (row.disabled || (!includeContext && matchIds && !matchIds.has(row.dataset.sessionId ?? ''))) return false
                 const hiddenAncestor = row.closest('.collapsible-panel:not([data-open]), [hidden], [inert], [aria-hidden="true"]')
                 // A nested dialog temporarily hides the search dialog from assistive technology.
                 return !hiddenAncestor || !container.contains(hiddenAncestor)
             })
-    }, [keyboardMatchIds])
+    }, [])
 
     const showSearchResult = useCallback((rows: HTMLButtonElement[], index: number) => {
         const row = rows[index] ?? null
@@ -5023,14 +5101,17 @@ export function SessionList(props: {
             searchResultRef.current = row
         }
         if (row && !row.hasAttribute('data-search-highlighted')) row.setAttribute('data-search-highlighted', '')
-        setSearchResultAnnouncement(row ? `${index + 1}/${rows.length} — ${row.dataset.searchResultLabel ?? ''}` : '')
+        const status = searchResultStatusRef.current
+        const announcement = row ? `${index + 1}/${rows.length} — ${row.dataset.searchResultLabel ?? ''}` : ''
+        if (status && status.textContent !== announcement) status.textContent = announcement
     }, [])
 
-    useLayoutEffect(() => {
+    const resetSearchResult = useCallback(() => {
         searchResultKey.current = undefined
         enterResult.current = null
         showSearchResult([], -1)
-    }, [searchExpanded, searchQuery, searchMode, searchDialogOpen, showSearchResult])
+    }, [showSearchResult])
+    useLayoutEffect(resetSearchResult, [searchExpanded, searchQuery, searchMode, searchDialogOpen, resetSearchResult])
 
     // Reconcile after either scope renders new rows, including live metadata changes.
     useLayoutEffect(() => {
@@ -5050,6 +5131,7 @@ export function SessionList(props: {
             || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
         if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp' && event.key !== 'Enter') return
         if (searchResultsUnavailable) return
+        applyTypedText()
 
         // Use the same visible order and click behavior as the regular sidebar.
         const rows = getSearchRows(Boolean(focusedRow))
@@ -5352,7 +5434,8 @@ export function SessionList(props: {
         // repeated clicks rather than being skipped forever.
         const fallbackOrder = [...blockedIds.slice(cursor), ...blockedIds.slice(0, cursor)]
         const targetId = chooseBlockedJumpTarget({
-            direction: blockedDirection,
+            // The arrow is a frame behind if the click has just brought the list up to date.
+            direction: blockedJumpDirection(above.length, below.length),
             above,
             below,
             visited,
@@ -5604,16 +5687,17 @@ export function SessionList(props: {
         }
     }, [measureOffscreenBlockers, machineFilteredSessions])
 
-    const blockedDirection: BlockedJumpDirection = blockedOffscreen.above > 0 && blockedOffscreen.below > 0
-        ? 'both'
-        : blockedOffscreen.above > 0
-            ? 'up'
-            : blockedOffscreen.below > 0
-                ? 'down'
-                : 'none'
+    const blockedDirection = blockedJumpDirection(blockedOffscreen.above, blockedOffscreen.below)
 
     const list = (
-        <div ref={sessionListRef} className="flex min-h-0 w-full flex-1 flex-col">
+        <div
+            ref={sessionListRef}
+            className="flex min-h-0 w-full flex-1 flex-col"
+            // The focus must not move to a session that disappears once the list catches up.
+            onKeyDownCapture={(event) => {
+                if (event.key === 'Tab') applyTypedText()
+            }}
+        >
             {deleteTarget && <SidebarDeleteDialog key={deleteTarget.id} session={deleteTarget} api={api} onClose={() => setDeleteTarget(null)} />}
             <div className="session-list-scrollbar-offset mx-auto w-full max-w-content shrink-0">
             {showHeaderRow ? (
@@ -5648,10 +5732,11 @@ export function SessionList(props: {
                     }}
                 >
                     {showSearch ? (
-                        <SessionListSearch
+                        <SessionSearchField
                             searchRef={setSearchNode}
-                            value={searchQuery}
+                            latestSearch={latestSearch}
                             onChange={setSearchQuery}
+                            onCatchUp={applyTypedText}
                             expanded={searchExpanded}
                             onExpandedChange={setSearchExpanded}
                             keepExpandedOnBlur={props.keepSearchExpanded}
@@ -5696,6 +5781,7 @@ export function SessionList(props: {
                                     count={blockedCount}
                                     direction={blockedDirection}
                                     alerting={blockedAlerting}
+                                    onBeforeJump={applyTypedText}
                                     onJump={jumpToNextBlocked}
                                 />
                             ) : null}
@@ -5873,6 +5959,7 @@ export function SessionList(props: {
                                                     count={blockedCount}
                                                     direction={blockedDirection}
                                                     alerting={blockedAlerting}
+                                                    onBeforeJump={applyTypedText}
                                                     onJump={jumpToNextBlocked}
                                                 />
                                             </div>
@@ -5934,7 +6021,15 @@ export function SessionList(props: {
                     </span>
                 </div>
             ) : null}
-            <div ref={scrollContainerRef} className="app-scroll-y session-list-scrollbar-left scrollbar-auto-hide min-h-0 flex-1">
+            <div
+                ref={scrollContainerRef}
+                className="app-scroll-y session-list-scrollbar-left scrollbar-auto-hide min-h-0 flex-1"
+                onClickCapture={applyTypedTextBeforeFold}
+                // A click opens the session it points at, but the focus can still be on one that the typed text hides.
+                onKeyDownCapture={(event) => {
+                    if (event.key === 'Enter' || event.key === ' ') applyTypedText()
+                }}
+            >
             <QuickUnpinFocusContext.Provider value={quickUnpinFocusRef}>
             <BlockedDialogHoldContext.Provider value={holdBlockedDialog}>
             <UnblockDialogRequestContext.Provider value={requestUnblockDialog}>
@@ -6277,7 +6372,7 @@ export function SessionList(props: {
                 }}
             >
                 <DialogTitle className="sr-only">{t('settings.shortcuts.action.sessionSearch')}</DialogTitle>
-                <p role="status" aria-atomic="true" className="sr-only" data-testid="search-result-announcement">{searchResultAnnouncement}</p>
+                <p ref={searchResultStatusRef} role="status" aria-atomic="true" className="sr-only" data-testid="search-result-announcement" />
                 {list}
             </DialogContent>
         </Dialog>
