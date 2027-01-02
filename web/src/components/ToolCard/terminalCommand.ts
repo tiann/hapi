@@ -48,7 +48,9 @@ function scan(source: string): Step[] | null {
     let best = 3
 
     function finishInner() {
-        if (inner.trim()) best = Math.min(best, rank(inner.trim().replace(/^\(+/, '')))
+        const command = inner.trim().replace(/^\(+/, '')
+        // A loop header only names its list.
+        if (command && !/^(?:for|select)\s/.test(command)) best = Math.min(best, rank(command))
         inner = ''
     }
     function flush(next: string) {
