@@ -139,7 +139,8 @@ export type ScheduleQuotaSource = {
 
 function LimitResetOption(props: { source: ScheduleQuotaSource; onPick: (ms: number) => void }) {
     const { t } = useTranslation()
-    const query = useMachineAgentQuotas(props.source.machineId)
+    // The last reading may be from just before the limit was hit.
+    const query = useMachineAgentQuotas(props.source.machineId, { refetchOnMount: 'always' })
     // Drawn once per opening, so the time on the button is the time that gets scheduled.
     const [delay] = useState(randomResetDelay)
     if (query.isError) return null

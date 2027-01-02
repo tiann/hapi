@@ -53,7 +53,7 @@ The queued-message bar works the same way, with **Steer**, **Edit**, and **Cance
 
 ## Scheduled send
 
-Use the **clock** button in the composer toolbar to send a message later.
+Use the **clock** button in the composer toolbar to send a message later. In the web app:
 
 - **After limit reset**: shortly after your agent's usage limit resets. HAPI waits for the limit you have used up (the later reset if both are), or for the next reset if none is. It adds a random 1 to 5 minutes, so that several sessions do not all send at once, and shows the resulting time. This option appears only when the agent reports a reset within 7 days.
 - **Custom time**: any time up to 7 days ahead. The field starts at a full hour about an hour from now.

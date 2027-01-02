@@ -2,6 +2,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { I18nProvider } from '@/lib/i18n-context'
+import { queryKeys } from '@/lib/query-keys'
 import { ScheduleTimePicker, type ScheduleQuotaSource } from './ScheduleTimePicker'
 
 const getMachineAgentQuotas = vi.fn()
@@ -10,12 +11,12 @@ vi.mock('@/lib/app-context', () => ({
     useAppContext: () => ({ api: { getMachineAgentQuotas } })
 }))
 
-function renderPicker(quotaSource?: ScheduleQuotaSource) {
+function renderPicker(quotaSource?: ScheduleQuotaSource, client = new QueryClient()) {
     const onSchedule = vi.fn()
     const onClose = vi.fn()
     const onParentKeyDown = vi.fn()
     render(
-        <QueryClientProvider client={new QueryClient()}>
+        <QueryClientProvider client={client}>
             <I18nProvider>
                 <div onKeyDown={onParentKeyDown}>
                     <ScheduleTimePicker
@@ -63,7 +64,10 @@ describe('ScheduleTimePicker interactions', () => {
                 buckets: [{ id: '5h', label: '5h', window: '5h', usedPercent: 100, remainingPercent: 0, resetsAt }],
             }],
         })
-        const { onSchedule } = renderPicker({ machineId: 'm1', agentFlavor: 'claude' })
+        // A fresh reading from before the limit was hit must not decide the time.
+        const client = new QueryClient()
+        client.setQueryData(queryKeys.machineAgentQuotas('m1'), { fetchedAt: 0, accounts: [] })
+        const { onSchedule } = renderPicker({ machineId: 'm1', agentFlavor: 'claude' }, client)
 
         fireEvent.click(await screen.findByRole('button', { name: /After limit reset/ }))
 

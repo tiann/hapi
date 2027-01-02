@@ -899,10 +899,8 @@ export function HappyComposer(props: {
         restoredErrorIdRef.current = sendError.id
         restoredErrorSnapshotRef.current = { id: sendError.id, text: sendError.text, observed: false }
         api.composer().setText(sendError.text)
-        // `scheduledAt` is already absolute, so
-        // restore it through the normal controlled schedule path in the same
-        // effect as text. For a pre-mutation rejection this updates the still
-        // present source schedule to its send-time absolute instant.
+        // Restore `scheduledAt` through the normal controlled schedule path in
+        // the same effect as text.
         if (sendError.scheduledAt !== null && onScheduleProp) {
             onScheduleProp({ type: 'absolute', ms: sendError.scheduledAt })
         }
