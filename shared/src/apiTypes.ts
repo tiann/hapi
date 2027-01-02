@@ -645,8 +645,8 @@ export type SessionGroupResponse = {
 
 /** POST /api/sessions/:id/archive */
 export const ArchiveSessionRequestSchema = z.object({
-    /** Archive only while the session is still a member of this leader. */
-    groupLeaderId: z.string().min(1).optional()
+    /** Archive only while the session is still a member of this leader, or with `null` while it is in no group. */
+    groupLeaderId: z.string().min(1).nullable().optional()
 })
 
 /**

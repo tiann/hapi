@@ -1134,10 +1134,11 @@ export class ApiClient {
         )
     }
 
-    async archiveSession(sessionId: string, groupLeaderId?: string): Promise<void> {
+    /** With `groupLeaderId` the hub refuses once the session is no longer in that group (`null`: in no group). */
+    async archiveSession(sessionId: string, groupLeaderId?: string | null): Promise<void> {
         await this.request(`/api/sessions/${encodeURIComponent(sessionId)}/archive`, {
             method: 'POST',
-            body: JSON.stringify(groupLeaderId ? { groupLeaderId } : {})
+            body: JSON.stringify({ groupLeaderId })
         })
     }
 

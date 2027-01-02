@@ -43,7 +43,7 @@ function ToastList() {
 
 function renderDialog(options: {
     members?: SessionSummary[]
-    archiveSession: (id: string, groupLeaderId?: string) => Promise<void>
+    archiveSession: (id: string, groupLeaderId?: string | null) => Promise<void>
     getSessions?: () => Promise<{ sessions: SessionSummary[] }>
 }) {
     const archiveSession = vi.fn(options.archiveSession)
@@ -84,7 +84,7 @@ afterEach(() => {
 })
 
 describe('DissolveGroupDialog', () => {
-    it('sends groupLeaderId for members only and archives the leader without it', async () => {
+    it('archives members only while in this group and the leader only while in no group', async () => {
         const archivedIds = new Set<string>()
         const { archiveSession, onClose } = renderDialog({
             archiveSession: async (id) => { archivedIds.add(id) },
@@ -101,7 +101,7 @@ describe('DissolveGroupDialog', () => {
         expect(archiveSession.mock.calls).toEqual([
             ['member-a', 'leader'],
             ['member-b', 'leader'],
-            ['leader', undefined],
+            ['leader', null],
         ])
     })
 
@@ -122,8 +122,27 @@ describe('DissolveGroupDialog', () => {
         expect(archiveSession.mock.calls).toEqual([
             ['member-a', 'leader'],
             ['member-b', 'leader'],
-            ['leader', undefined],
+            ['leader', null],
         ])
+        expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+        expect(localStorage.getItem('hapi.dissolve-unconfirmed.v1:test')).toBe('{}')
+    })
+
+    it('leaves a leader that moved into another group running', async () => {
+        const body = JSON.stringify({ error: 'Session group changed', code: 'group_changed' })
+        const { archiveSession, onClose } = renderDialog({
+            archiveSession: async (id, groupLeaderId) => {
+                if (id === 'leader' && groupLeaderId === null) {
+                    throw new ApiError(`HTTP 409 Conflict: ${body}`, 409, 'group_changed', body)
+                }
+            },
+            getSessions: async () => ({ sessions: [leader] }),
+        })
+
+        fireEvent.click(screen.getByRole('button', { name: 'Archive' }))
+        await waitFor(() => expect(onClose).toHaveBeenCalledOnce())
+
+        expect(archiveSession).toHaveBeenLastCalledWith('leader', null)
         expect(screen.queryByRole('alert')).not.toBeInTheDocument()
         expect(localStorage.getItem('hapi.dissolve-unconfirmed.v1:test')).toBe('{}')
     })

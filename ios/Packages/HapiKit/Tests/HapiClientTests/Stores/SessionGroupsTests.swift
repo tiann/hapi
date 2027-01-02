@@ -292,6 +292,26 @@ struct SessionGroupsTests {
         #expect(store.unconfirmedIds(forLeaderId: "leader").isEmpty)
     }
 
+    @Test @MainActor func dissolveLeavesALeaderThatMovedIntoAnotherGroup() async {
+        let leader = makeSession("leader", active: true)
+        let member = makeSession("member", active: true, groupLeaderId: "leader")
+        let store = SessionGroupDissolveStore(scope: "test", defaults: nil)
+
+        let outcome = await GroupDissolver.dissolve(
+            leader: leader,
+            allMembers: [member],
+            store: store,
+            archiveSession: { id, leaderId in
+                if id == "leader", leaderId == nil { throw APIError(status: 409, code: "group_changed") }
+            },
+            fetchSessions: { [leader] },
+            refreshSessions: {}
+        )
+
+        #expect(outcome == .succeeded)
+        #expect(store.unconfirmedIds(forLeaderId: "leader").isEmpty)
+    }
+
     @Test func keepsLeaderRunningWhenMemberArchiveFails() async {
         let leader = makeSession("leader", active: true)
         let memberA = makeSession("member-a", active: true, groupLeaderId: "leader")

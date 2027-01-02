@@ -130,8 +130,8 @@ export function DissolveGroupDialog(props: {
             // Per-session archive key so row spinners and the delete dialog's
             // waiting-for-archive guard see each request.
             // Recorded before the request and cleared on success or once the
-            // session has already left the group.
-            const archive = async (session: SessionSummary, groupLeaderId?: string) => {
+            // session has already moved elsewhere.
+            const archive = async (session: SessionSummary, groupLeaderId: string | null) => {
                 updateUnconfirmed(scope, leader.id, ids => ids.add(session.id))
                 const observer = new MutationObserver(queryClient, {
                     mutationKey: sessionArchiveMutationKey(session.id),
@@ -179,7 +179,7 @@ export function DissolveGroupDialog(props: {
                 return
             }
             try {
-                await archive(leader)
+                await archive(leader, null)
             } catch {
                 report(t('dialog.archiveAll.failed', { n: 1, total: live.length }))
             } finally {

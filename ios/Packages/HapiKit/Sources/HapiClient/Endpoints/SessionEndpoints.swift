@@ -107,10 +107,28 @@ extension APIClient {
     }
 
     /// `POST /api/sessions/:id/archive` (409 for a plain inactive session).
-    /// With `groupLeaderId` the hub refuses (409 `group_changed`) once the
-    /// session is no longer a member of that leader.
-    public func archiveSession(id: String, groupLeaderId: String? = nil) async throws {
-        struct Body: Encodable { var groupLeaderId: String? }
+    public func archiveSession(id: String) async throws {
+        try await requestVoid(
+            .post,
+            "/api/sessions/\(encodePathComponent(id))/archive",
+            body: EmptyRequestBody()
+        )
+    }
+
+    /// Archives the session only while it is a member of `groupLeaderId`, or
+    /// with `nil` only while it is in no group; otherwise 409 `group_changed`.
+    public func archiveSession(id: String, groupLeaderId: String?) async throws {
+        struct Body: Encodable {
+            let groupLeaderId: String?
+
+            enum CodingKeys: String, CodingKey { case groupLeaderId }
+
+            func encode(to encoder: Encoder) throws {
+                var container = encoder.container(keyedBy: CodingKeys.self)
+                // `nil` is sent as an explicit null; leaving the key out means no condition.
+                try container.encode(groupLeaderId, forKey: .groupLeaderId)
+            }
+        }
         try await requestVoid(
             .post,
             "/api/sessions/\(encodePathComponent(id))/archive",

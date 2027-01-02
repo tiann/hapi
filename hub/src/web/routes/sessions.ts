@@ -1266,9 +1266,17 @@ export function createSessionsRoutes(
         const { groupLeaderId } = parsed.data
         const currentLeaderId = sessionResult.session.metadata?.groupLeaderId
         if (groupLeaderId !== undefined && groupLeaderId !== currentLeaderId) {
-            // The caller's list may still name the leader by the id it had before a merge.
-            const leader = engine.resolveSessionAccess(groupLeaderId, c.get('namespace'), { followRedirects: true })
-            if (!leader.ok || leader.sessionId !== currentLeaderId) {
+            const namespace = c.get('namespace')
+            let unchanged: boolean
+            if (groupLeaderId === null) {
+                // A session whose leader was deleted is in no group.
+                unchanged = !currentLeaderId || !engine.resolveSessionAccess(currentLeaderId, namespace).ok
+            } else {
+                // The caller's list may still name the leader by the id it had before a merge.
+                const leader = engine.resolveSessionAccess(groupLeaderId, namespace, { followRedirects: true })
+                unchanged = leader.ok && leader.sessionId === currentLeaderId
+            }
+            if (!unchanged) {
                 return c.json({ error: 'Session group changed', code: 'group_changed' }, 409)
             }
         }

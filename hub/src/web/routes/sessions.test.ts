@@ -92,6 +92,8 @@ function createApp(session: Session, opts?: {
     changeSessionGroup?: SyncEngine['changeSessionGroup']
     /** Ids of merged rows and the session that replaced each. */
     mergedInto?: Record<string, string>
+    /** Ids no session has anymore. */
+    deletedIds?: string[]
     namespace?: string
 }) {
     const applySessionConfigCalls: Array<[string, Record<string, unknown>]> = []
@@ -161,7 +163,7 @@ function createApp(session: Session, opts?: {
     const engine = {
         resolveSessionAccess: (sessionId: string, _namespace: string, options?: { followRedirects?: boolean }) => options?.followRedirects && opts?.mergedInto?.[sessionId]
             ? { ok: true as const, sessionId: opts.mergedInto[sessionId], session }
-            : sessionExists
+            : sessionExists && !opts?.deletedIds?.includes(sessionId)
             ? { ok: true, sessionId: session.id, session }
             : { ok: false, reason: 'not-found' },
         applySessionConfig,
@@ -3798,6 +3800,25 @@ describe('archive group guard', () => {
         expect(res.status).toBe(409)
         expect(await res.json()).toEqual({ error: 'Session group changed', code: 'group_changed' })
         expect(called).toBe(false)
+    })
+
+    it.each([
+        ['in no group', undefined, 200],
+        ['whose leader was deleted', 'deleted-leader', 200],
+        ['in a group', 'leader-1', 409]
+    ] as const)('with null answers for a session %s', async (_, groupLeaderId, status) => {
+        const calls: string[] = []
+        const { app } = createApp(createSession({ metadata: { path: '/tmp', host: 'localhost', flavor: 'codex', groupLeaderId } as any }), {
+            archiveSession: async (id) => { calls.push(id) },
+            deletedIds: ['deleted-leader']
+        })
+        const res = await app.request('/api/sessions/session-1/archive', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ groupLeaderId: null })
+        })
+        expect(res.status).toBe(status)
+        expect(calls).toEqual(status === 200 ? ['session-1'] : [])
     })
 
     it('accepts the id the leader had before it was merged into another row', async () => {

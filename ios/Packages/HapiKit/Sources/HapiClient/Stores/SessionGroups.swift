@@ -481,6 +481,11 @@ public enum GroupDissolver {
             store.clearUnconfirmed(sessionId: leader.id, leaderId: leader.id)
             await refreshSessions()
             return .succeeded
+        } catch let error as APIError where error.code == "group_changed" {
+            // It was moved into another group, which this dissolve does not cover.
+            store.clearUnconfirmed(sessionId: leader.id, leaderId: leader.id)
+            await refreshSessions()
+            return .succeeded
         } catch {
             await refreshSessions()
             return .leaderFailed(total: targets.live.count)

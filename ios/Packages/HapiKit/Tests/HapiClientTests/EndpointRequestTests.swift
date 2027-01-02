@@ -58,12 +58,14 @@ struct EndpointRequestTests {
         let harness = try makeHarness(jwt: freshJWT())
         await harness.performer.enqueue(json: "{\"ok\":true}")
         await harness.performer.enqueue(json: "{\"ok\":true}")
+        await harness.performer.enqueue(json: "{\"ok\":true}")
 
         try await harness.client.archiveSession(id: "abc")
         try await harness.client.archiveSession(id: "abc", groupLeaderId: "lead")
+        try await harness.client.archiveSession(id: "abc", groupLeaderId: nil)
 
         let requests = await harness.performer.requests
-        #expect(requests.map { bodyString($0) } == ["{}", #"{"groupLeaderId":"lead"}"#])
+        #expect(requests.map { bodyString($0) } == ["{}", #"{"groupLeaderId":"lead"}"#, #"{"groupLeaderId":null}"#])
     }
 
     @Test func sendMessageWithDeliveryMode() async throws {
