@@ -26,6 +26,11 @@ describe('terminal commands', () => {
             .toBe("git commit -m 'Fruit' && ls")
     })
 
+    it('keeps the wrapper when the outer command continues, and ignores a bare tool name', () => {
+        const input = { command: "bash -lc 'echo hi';ls", description: 'bash' }
+        expect(getToolPresentation({ ...base, toolName: 'functions.exec_command', input }).title).toBe("bash -lc 'echo hi'; ls")
+    })
+
     it('does not split the arguments of a command array into steps', () => {
         const input = { command: ['git', 'commit', '-m', 'ok; git push'] }
         expect(getToolPresentation({ ...base, input }).title).toBe("git commit -m 'ok; git push'")

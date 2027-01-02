@@ -13,7 +13,7 @@ private val safeArgument = Regex("""[a-zA-Z0-9_./:=@%+,~-]+""")
 internal fun quoteArgument(arg: String) = if (safeArgument.matches(arg)) arg else "'" + arg.replace("'", "'\\''") + "'"
 
 private val shell = Regex("""^(?:/[\w./-]+/)?(?:bash|sh|zsh)\s+-l?c\s+""")
-private val part = Regex("""'([^']*)'|"((?:[^"\\]|\\[\s\S])*+)"|\\([\s\S])|([^\s'"\\]+)""")
+private val part = Regex("""'([^']*)'|"((?:[^"\\]|\\[\s\S])*+)"|\\([\s\S])|([^\s'"\\;&|<>()]+)""")
 private val escape = Regex("""\\([$`"\\])""")
 
 internal fun unwrapShell(raw: String): String {

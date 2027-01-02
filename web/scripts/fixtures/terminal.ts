@@ -10,6 +10,7 @@ const cases: [Record<string, unknown>, string?, string?][] = [
     [{ command: ['bash', '-lc', "echo 'hi'; git diff --stat"] }, 'CodexBash'],
     [{ command: `/bin/zsh -lc 'printf '"'"'green'"'"'; ls'` }, 'CodexBash'],
     [{ command: "sh -c 'echo one' two" }],
+    [{ cmd: "bash -lc 'echo hi';ls", description: 'BaSh' }, 'functions.exec_command', 'Terminal'],
     [{ command: 'cat sky.md', command_actions: [{ type: 'read', path: '/sky.md', name: 'sky.md' }] }, 'CodexBash'],
     [{ command: 'bash -lc date', command_actions: [{ type: 'unknown', command: 'date -u' }] }, 'CodexBash'],
     [{ command: 'cd src && make test', cwd: '/other' }],
