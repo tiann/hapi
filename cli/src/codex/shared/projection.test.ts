@@ -288,6 +288,62 @@ describe('shared history projection', () => {
             await rm(dir, { recursive: true, force: true });
         }
     });
+    it('projects web searches live and from unseen history, but not into turns an earlier run stored', async () => {
+        const send = vi.fn();
+        const session = {
+            getMetadata: () => ({ conversationHistoryTurns: { prompt: 'stored' } }), sendAgentMessage: send, updateMetadata: vi.fn()
+        } as unknown as ApiSessionClient;
+        const search = (id: string) => ({
+            id, type: 'webSearch', query: 'example', action: { type: 'search', query: 'example', queries: null },
+            results: [{ type: 'text_result', title: 'Example', url: 'https://example.com/' }]
+        });
+        const call = { type: 'tool-call', name: 'WebSearch', callId: 'live', input: { query: 'example' } };
+        const result = { type: 'tool-call-result', callId: 'live', output: '- [Example](https://example.com/)', is_error: false };
+        const projection = new SharedCodexProjection(session, 'thread', async () => {});
+        await projection.notification('item/completed', { threadId: 'thread', turnId: 'new', item: search('live') });
+        expect(send.mock.calls.map(([body]) => body)).toEqual([expect.objectContaining(call), expect.objectContaining(result)]);
+
+        const live = send.mock.calls.slice();
+        projection.resetAfterHubReconnect(); send.mockClear();
+        await projection.history({ id: 'thread', turns: [
+            { id: 'stored', status: 'completed', items: [search('old'), { id: 'answer', type: 'agentMessage', text: 'Stored answer' }] },
+            { id: 'new', status: 'completed', items: [search('live')] }
+        ] });
+        expect(send.mock.calls[0][0]).toMatchObject({ type: 'message', message: 'Stored answer' });
+        expect(send.mock.calls.slice(1)).toEqual(live);
+    });
+    it.each(['reset', 'resetAfterHubReconnect'] as const)('%s replays a search seen live in a turn an earlier run stored', async reset => {
+        const send = vi.fn();
+        const session = {
+            getMetadata: () => ({ conversationHistoryTurns: { prompt: 'stored' } }), sendAgentMessage: send, updateMetadata: vi.fn()
+        } as unknown as ApiSessionClient;
+        const search = (id: string) => ({ id, type: 'webSearch', query: id, action: { type: 'search', query: id, queries: null }, results: [] });
+        const projection = new SharedCodexProjection(session, 'thread', async () => {});
+        await projection.notification('item/completed', { threadId: 'thread', turnId: 'stored', item: search('live') });
+        const live = send.mock.calls.slice();
+        expect(live.map(([body]) => body.type)).toEqual(['tool-call', 'tool-call-result']);
+        // The hub may have stored only the call before the connection dropped.
+        projection[reset](); send.mockClear();
+        await projection.history({ id: 'thread', turns: [{ id: 'stored', status: 'completed', items: [search('old'), search('live')] }] });
+        expect(send.mock.calls).toEqual(live);
+    });
+    it('replays only finished web searches while their turn is still running', async () => {
+        const send = vi.fn();
+        const session = { getMetadata: () => ({}), sendAgentMessage: send, updateMetadata: vi.fn() } as unknown as ApiSessionClient;
+        const projection = new SharedCodexProjection(session, 'thread', async () => {});
+        const running = { id: 'running', type: 'webSearch', query: '', action: null, results: null, startedAtMs: 3_000, completedAtMs: null };
+        const done = { id: 'done', type: 'webSearch', query: 'done', action: { type: 'search', query: 'done', queries: null }, results: [], startedAtMs: 1_000, completedAtMs: 2_000 };
+        await projection.notification('item/completed', { threadId: 'thread', turnId: 'turn', item: done });
+        const live = send.mock.calls.slice();
+        projection.resetAfterHubReconnect(); send.mockClear();
+        await projection.history({ id: 'thread', turns: [{ id: 'turn', status: 'inProgress', items: [done, running] }] });
+        expect(live.map(([body]) => body.type)).toEqual(['tool-call', 'tool-call-result']);
+        expect(send.mock.calls).toEqual(live);
+        // The running search is still reported once it finishes.
+        await projection.notification('item/completed', { threadId: 'thread', turnId: 'turn',
+            item: { ...running, query: 'late', action: { type: 'search', query: 'late', queries: null }, completedAtMs: 4_000 } });
+        expect(send.mock.calls.slice(2).map(([body]) => [body.type, body.callId])).toEqual([['tool-call', 'running'], ['tool-call-result', 'running']]);
+    });
     it.each([undefined, 'root'])('projects command outcomes for live output and replay (parent: %s)', async parentThreadId => {
         const send = vi.fn();
         const session = { getMetadata: () => ({}), sendAgentMessage: send } as unknown as ApiSessionClient;

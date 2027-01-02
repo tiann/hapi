@@ -59,6 +59,12 @@ export class SharedCodexProjection {
     private readonly turns = new Map<string, string>();
     private readonly firstUserByTurn = new Map<string, string>();
     private readonly historyPoints = new Set<string>();
+    /** Turns an earlier run already stored in this session. */
+    private readonly recordedTurns = new Set<string>();
+    /** Child turns started by this time belong to those turns. */
+    recordedUntil?: number;
+    /** Searches this run sent itself. Survives reset, so replay can repair them. */
+    private readonly liveSearches = new Set<string>();
     private historyUpdateQueued = false;
     private readonly turnModels = new Map<string, string>();
     // Unlike transcript emission, title side effects survive reset/replay.
@@ -79,6 +85,7 @@ export class SharedCodexProjection {
             const metadata = session.getMetadata();
             for (const [id, turn] of Object.entries(metadata?.conversationHistoryTurns ?? {})) {
                 this.turns.set(id, turn);
+                this.recordedTurns.add(turn);
                 if (!this.firstUserByTurn.has(turn)) this.firstUserByTurn.set(turn, id);
             }
             for (const [id, enabled] of Object.entries(metadata?.conversationHistoryPoints ?? {})) {
@@ -293,6 +300,12 @@ export class SharedCodexProjection {
         if (this.parentThreadId && (method === 'turn/started' || method === 'turn/completed')) {
             this.projectChildLifecycle(method, record(p.turn), turnId, fromHistory);
         }
+        if (item.type === 'webSearch' && turnId && itemId) {
+            // Older versions stored no web searches. The hub appends new rows, so
+            // replaying a stored turn would put its searches after later messages.
+            if (!fromHistory) this.liveSearches.add(itemId);
+            else if (this.recordedTurns.has(turnId) && !this.liveSearches.has(itemId)) return;
+        }
         const events = this.converter.handleNotification(method, params);
         // Only a live root-turn feed reaches the generation ledger: history
         // replays re-project old items, and child threads summarize nowhere.
@@ -448,15 +461,32 @@ export class SharedCodexProjection {
         this.generation.noteTokenUsage(0);
     }
 
-    async history(thread: unknown, replayChildLifecycle = true): Promise<void> {
+    async history(thread: unknown, replayChildLifecycle = true, rootRecordedUntil?: number): Promise<void> {
         if (record(thread).id === this.threadId) this.setSummaryThread(thread);
         const turns = record(thread).turns;
         if (!Array.isArray(turns)) return;
+        this.noteRecordedTurns(turns.map(record), rootRecordedUntil);
         const legacy = this.session.getMetadata()?.codexLegacyTurns;
         // Until bind captures the legacy turns, any replay (e.g. a hub reconnect) would re-insert them (#2086).
         if (legacy && !legacy[this.parentThreadId ?? this.threadId]) return;
         try { await this.projectHistory(turns, legacy?.[this.threadId], replayChildLifecycle); }
         finally { this.publishHistoryMetadata(); }
+    }
+
+    /** Only root turns are recorded by id, so child turns are matched by time. Without timing, assume stored. */
+    private noteRecordedTurns(turns: Record<string, unknown>[], rootRecordedUntil?: number): void {
+        if (!this.parentThreadId) {
+            const last = turns.map(turn => this.recordedTurns.has(string(turn.id) ?? '')).lastIndexOf(true);
+            // A turn without an end time lasted at most until the next one started.
+            const nextStart = turns.slice(last + 1).map(turn => turnTimestamp(turn.startedAt)).find(start => start !== undefined);
+            this.recordedUntil = last < 0 ? undefined
+                : turnTimestamp(turns[last]!.completedAt) ?? (nextStart !== undefined ? nextStart - 1 : Infinity);
+        } else if (rootRecordedUntil !== undefined) {
+            for (const turn of turns) {
+                const id = string(turn.id);
+                if (id && (turnTimestamp(turn.startedAt) ?? -Infinity) <= rootRecordedUntil) this.recordedTurns.add(id);
+            }
+        }
     }
 
     private async projectHistory(turns: unknown[], stored: string[] | undefined, replayChildLifecycle: boolean): Promise<void> {
@@ -478,6 +508,8 @@ export class SharedCodexProjection {
                 // Active snapshots can contain partial assistant text. Do not
                 // settle it under the final stable id and suppress completion.
                 if (turn.status !== 'inProgress' || record(item).status === 'completed' || record(item).type === 'userMessage'
+                    // Web searches have no status, only a completion time.
+                    || (record(item).type === 'webSearch' && typeof record(item).completedAtMs === 'number')
                     || asyncQuestionsForItem(this.threadId, item).length > 0) {
                     if (!this.parentThreadId) {
                         const title = successfulTitle(record(item));

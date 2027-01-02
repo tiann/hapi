@@ -299,6 +299,41 @@ function normalizeCodexAgentToolName(value: unknown): string | null {
     return null;
 }
 
+/** Character references stay literal everywhere. A backslash escape such as `\[` would start math in the web client. */
+function escapeMarkdown(text: string, special: RegExp): string {
+    return text.replace(special, char => `&#${char.charCodeAt(0)};`);
+}
+
+/** Titles and URLs are page content: show and open them exactly as given. */
+function formatWebSearchResult(value: unknown): string | null {
+    const result = asRecord(value);
+    const rawUrl = asString(result?.url);
+    const url = rawUrl && /^https?:\/\//i.test(rawUrl) && URL.canParse(rawUrl)
+        ? new URL(rawUrl).href
+        : null;
+    const title = (asString(result?.title) ?? '').replace(/\s+/g, ' ').trim() || url;
+    if (!title) return null;
+    // After the first set: a title without a link must not become a link, heading or list.
+    const label = escapeMarkdown(title, /[\\`*_[\]<>&~$]|:(?=\/\/)|^[#+-]|(?<=^\d+)[.)]/g);
+    return url ? `- [${label}](${escapeMarkdown(url, /[\\()]|&(?=#?\w+;)/g)})` : `- ${label}`;
+}
+
+/** Show a native webSearch item with the clients' existing web tool cards. */
+function describeWebSearch(item: Record<string, unknown>): { name: string; input: Record<string, unknown>; output: string | null } {
+    const action = asRecord(item.action);
+    const actionType = normalizeItemType(action?.type);
+    const url = asString(action?.url);
+    const results = Array.isArray(item.results) ? item.results.map(formatWebSearchResult).filter(line => line !== null) : [];
+    const output = results.length > 0 ? results.join('\n') : null;
+    if ((actionType === 'openpage' || actionType === 'findinpage') && url) {
+        const pattern = asString(action?.pattern);
+        return { name: 'WebFetch', input: { url, ...(pattern ? { pattern } : {}) }, output };
+    }
+    const queries = Array.isArray(action?.queries) ? action.queries.filter(query => asString(query) !== null) : [];
+    const query = asString(item.query) ?? asString(action?.query) ?? asString(queries[0]);
+    return { name: 'WebSearch', input: { ...(query ? { query } : {}), ...(queries.length > 1 ? { queries } : {}) }, output };
+}
+
 function normalizeCollabAgentToolName(value: unknown): string | null {
     const toolName = normalizeCodexAgentToolName(value);
     return toolName === 'spawn_agent'
@@ -1136,6 +1171,32 @@ export class AppServerEventConverter {
                     }));
                 }
 
+                return events;
+            }
+
+            if (itemType === 'websearch') {
+                // The query and action are only known once the search completes,
+                // so the call and its result are emitted together.
+                if (method === 'item/completed') {
+                    const startedAtMs = asNumber(item.startedAtMs ?? item.started_at_ms);
+                    const completedAtMs = asNumber(item.completedAtMs ?? item.completed_at_ms);
+                    const { name, input, output } = describeWebSearch(item);
+                    events.push(scoped({
+                        type: 'codex_tool_call_begin',
+                        call_id: itemId,
+                        name,
+                        ...(startedAtMs !== null ? { started_at_ms: startedAtMs } : {}),
+                        input
+                    }));
+                    events.push(scoped({
+                        type: 'codex_tool_call_end',
+                        call_id: itemId,
+                        name,
+                        ...(completedAtMs !== null ? { completed_at_ms: completedAtMs } : {}),
+                        output,
+                        is_error: false
+                    }));
+                }
                 return events;
             }
 
