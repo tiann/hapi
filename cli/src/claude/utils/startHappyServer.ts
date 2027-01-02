@@ -13,11 +13,13 @@ import { logger } from "@/ui/logger";
 import { ApiSessionClient } from "@/api/apiSession";
 import { randomUUID } from "node:crypto";
 import {
+    MAX_GENERATED_IMAGE_BYTES,
     detectDisplayMediaMimeType,
     detectImageMimeType,
     detectVideoMimeType,
     readBoundedRegularFile,
     registerGeneratedImage,
+    registerStreamedMedia,
 } from "@/modules/common/generatedImages";
 import type { InlineMediaSource } from "@/modules/common/inlineMediaSource";
 import { DISPLAY_IMAGE_TOOL_DESCRIPTION, DISPLAY_LINKS_TOOL_DESCRIPTION, DISPLAY_MEDIA_TOOL_DESCRIPTION, DISPLAY_VIDEO_TOOL_DESCRIPTION } from "@/modules/common/displayToolDescriptions";
@@ -600,8 +602,6 @@ function createHapiMcpServer(
         replyVia: z.enum(['caller', 'hub']).optional().describe(PEER_REPLY_VIA_PARAM_DESCRIPTION),
     });
 
-    const maxInlineMediaBytes = 25 * 1024 * 1024;
-
     // HAPI_DISABLE_PEER_TOOLS=1: peer tools are neither registered nor
     // advertised, so wrapped agents cannot browse or message other sessions.
     const peerToolsDisabled = isPeerToolsDisabled();
@@ -652,7 +652,31 @@ function createHapiMcpServer(
         mediaKind: 'image' | 'video' | 'media',
         toolName: 'display_image' | 'display_video' | 'display_media'
     ) {
-        const bytes = await readBoundedRegularFile(args.path, maxInlineMediaBytes);
+        const source: InlineMediaSource = {
+            ingress: 'mcp',
+            toolName,
+        };
+
+        const streamed = mediaKind === 'image' ? null : await registerStreamedMedia({
+            sessionId: client.sessionId,
+            path: args.path,
+            fileName: args.title,
+            videoOnly: mediaKind === 'video',
+        });
+        if (streamed) {
+            client.sendAgentMessage({
+                type: 'generated-image',
+                imageId: streamed.id,
+                fileName: streamed.fileName,
+                mimeType: streamed.mimeType,
+                stream: streamed.stream,
+                id: randomUUID(),
+                source,
+            });
+            return streamed;
+        }
+
+        const bytes = await readBoundedRegularFile(args.path, MAX_GENERATED_IMAGE_BYTES);
         const mimeType = mediaKind === 'video'
             ? detectVideoMimeType(bytes)
             : mediaKind === 'image'
@@ -669,11 +693,6 @@ function createHapiMcpServer(
             mimeType,
             bytes
         });
-
-        const source: InlineMediaSource = {
-            ingress: 'mcp',
-            toolName,
-        };
 
         client.sendAgentMessage({
             type: 'generated-image',

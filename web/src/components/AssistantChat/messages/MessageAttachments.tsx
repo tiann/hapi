@@ -1,7 +1,12 @@
+import { useState } from 'react'
+import { getPlayableMedia } from '@hapi/protocol'
 import type { AttachmentMetadata } from '@/types/api'
+import { useHappyChatContext } from '@/components/AssistantChat/context'
 import { FileIcon } from '@/components/FileIcon'
+import { ArrowRightIcon } from '@/components/icons'
 import { isImageMimeType } from '@/lib/fileAttachments'
 import { ImagePreview } from '@/components/ImagePreview'
+import { SessionMedia } from '@/components/SessionMedia'
 
 function formatFileSize(bytes: number): string {
     if (bytes < 1024) return `${bytes} B`
@@ -9,7 +14,7 @@ function formatFileSize(bytes: number): string {
     return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
 }
 
-function ImageAttachment(props: { attachment: AttachmentMetadata }) {
+function ImageAttachment(props: { attachment: AttachmentMetadata; onError: () => void }) {
     const { attachment } = props
     return (
         <ImagePreview
@@ -19,6 +24,7 @@ function ImageAttachment(props: { attachment: AttachmentMetadata }) {
             fileSize={attachment.size}
             buttonClassName="relative overflow-hidden rounded-lg text-left cursor-zoom-in"
             imageClassName="max-h-48 max-w-full object-contain"
+            onThumbnailError={props.onError}
             caption={(
                 <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/60 to-transparent px-2 py-1.5">
                     <span className="text-xs text-white/90 line-clamp-1">
@@ -32,8 +38,11 @@ function ImageAttachment(props: { attachment: AttachmentMetadata }) {
 
 function FileAttachment(props: { attachment: AttachmentMetadata }) {
     const { attachment } = props
-    return (
-        <div className="flex items-center gap-2 rounded-lg bg-[var(--app-bg)] px-3 py-2">
+    const { api, sessionId } = useHappyChatContext()
+    const [open, setOpen] = useState(false)
+    const playable = Boolean(attachment.path && getPlayableMedia(attachment.path))
+    const content = (
+        <>
             <FileIcon fileName={attachment.filename} size={24} />
             <div className="min-w-0 flex-1">
                 <div className="truncate text-base font-medium text-[var(--app-fg)]">
@@ -43,16 +52,44 @@ function FileAttachment(props: { attachment: AttachmentMetadata }) {
                     {formatFileSize(attachment.size)}
                 </div>
             </div>
+        </>
+    )
+    const className = 'flex items-center gap-2 rounded-lg bg-[var(--app-bg)] px-3 py-2'
+    if (!playable) return <div className={className}>{content}</div>
+    return (
+        <div className="flex flex-col gap-2">
+            <div className={`relative ${className} pr-9`}>
+                {content}
+                {/* Covers the card instead of wrapping it: shared screenshots drop buttons but keep the file name. */}
+                <button
+                    type="button"
+                    className="absolute inset-0 flex items-center justify-end rounded-lg px-3"
+                    aria-label={attachment.filename}
+                    aria-expanded={open}
+                    onClick={() => setOpen(!open)}
+                >
+                    <ArrowRightIcon className={`h-4 w-4 text-[var(--app-hint)] transition-transform ${open ? 'rotate-90' : ''}`} />
+                </button>
+            </div>
+            {/* Nothing is downloaded until the user opens the file. */}
+            {open ? (
+                <div data-hapi-share-exclude="true">
+                    <SessionMedia api={api} sessionId={sessionId} path={attachment.path} fileName={attachment.filename} autoPlay />
+                </div>
+            ) : null}
         </div>
     )
 }
 
 export function MessageAttachments(props: { attachments: AttachmentMetadata[] }) {
     const { attachments } = props
+    const [failedPreviewIds, setFailedPreviewIds] = useState<readonly string[]>([])
     if (!attachments || attachments.length === 0) return null
 
-    const images = attachments.filter(a => isImageMimeType(a.mimeType) && a.previewUrl)
-    const files = attachments.filter(a => !isImageMimeType(a.mimeType) || !a.previewUrl)
+    const hasPreview = (a: AttachmentMetadata) =>
+        isImageMimeType(a.mimeType) && Boolean(a.previewUrl) && !failedPreviewIds.includes(a.id)
+    const images = attachments.filter(hasPreview)
+    const files = attachments.filter(a => !hasPreview(a))
 
     return (
         <div className="mt-2 flex flex-col gap-2">
@@ -62,7 +99,11 @@ export function MessageAttachments(props: { attachments: AttachmentMetadata[] })
                     data-hapi-image-count={images.length}
                 >
                     {images.map(attachment => (
-                        <ImageAttachment key={attachment.id} attachment={attachment} />
+                        <ImageAttachment
+                            key={attachment.id}
+                            attachment={attachment}
+                            onError={() => setFailedPreviewIds((ids) => [...ids, attachment.id])}
+                        />
                     ))}
                 </div>
             )}

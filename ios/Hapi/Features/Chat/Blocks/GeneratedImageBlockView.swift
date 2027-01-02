@@ -54,6 +54,12 @@ private struct GeneratedMediaCard: View {
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel(content.block.fileName)
+                if content.originalFailed {
+                    Text("Couldn't load media.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                shareOriginalButton
             } else if let file = content.file {
                 loadedFile(file)
             } else if content.loadFailed {
@@ -61,6 +67,7 @@ private struct GeneratedMediaCard: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
                 Button("Retry", systemImage: "arrow.clockwise") { loadAttempt += 1 }
+                shareOriginalButton
             } else if loader != nil && (content.kind == .image || content.isLoading) {
                 ProgressView()
                     .frame(maxWidth: .infinity, minHeight: 120)
@@ -98,6 +105,15 @@ private struct GeneratedMediaCard: View {
         }
         .sheet(isPresented: $shareOpen) {
             if let file = content.file { GeneratedMediaShareSheet(file: file) }
+        }
+    }
+
+    @ViewBuilder
+    private var shareOriginalButton: some View {
+        if content.offersOriginal, let loader {
+            Button("Save or share", systemImage: "square.and.arrow.up") {
+                Task { shareOpen = await content.loadOriginal(using: loader) }
+            }
         }
     }
 

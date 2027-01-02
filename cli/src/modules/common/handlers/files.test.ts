@@ -1,9 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { chmod, mkdir, rm, stat, symlink, truncate, writeFile } from 'fs/promises'
-import { join } from 'path'
+import { chmod, mkdir, rm, stat, symlink, truncate, utimes, writeFile } from 'fs/promises'
+import { dirname, join } from 'path'
 import { tmpdir } from 'os'
 import { RpcHandlerManager } from '../../../api/rpc/RpcHandlerManager'
+import { registerStreamedMedia } from '../generatedImages'
 import { registerFileHandlers } from './files'
+import { cleanupUploadDir, registerUploadHandlers } from './uploads'
 
 async function createTempDir(prefix: string): Promise<string> {
     const path = join(tmpdir(), `${prefix}-${Date.now()}-${Math.random().toString(16).slice(2)}`)
@@ -45,6 +47,79 @@ describe('file RPC handlers', () => {
         expect(parsed.content).toBe(Buffer.from('# test').toString('base64'))
         expect(parsed.size).toBe(expectedStats.size)
         expect(parsed.modified).toBe(expectedStats.mtime.getTime())
+    })
+
+    it('reads ranges from the workspace and from this session\'s uploads only', async () => {
+        registerUploadHandlers(rpc)
+        const call = async (method: string, params: object) => JSON.parse(await rpc.handleRequest({
+            method: `session-test:${method}`,
+            params: JSON.stringify(params)
+        })) as { success: boolean; path?: string; content?: string; size?: number; reason?: string }
+        await writeFile(join(rootDir, 'clip.mp4'), '0123456789')
+        const upload = await call('uploadFile', {
+            sessionId: 'range-a',
+            filename: 'clip.mp4',
+            content: Buffer.from('abcdefghij').toString('base64'),
+            mimeType: 'video/mp4'
+        })
+        try {
+            const inWorkspace = await call('readFileRange', { sessionId: 'range-a', path: 'clip.mp4', offset: 8, length: 5 })
+            expect(inWorkspace).toMatchObject({ content: Buffer.from('89').toString('base64'), size: 10 })
+
+            const uploaded = await call('readFileRange', { sessionId: 'range-a', path: upload.path, offset: 2, length: 3 })
+            expect(uploaded).toMatchObject({ content: Buffer.from('cde').toString('base64'), size: 10 })
+
+            const link = join(dirname(upload.path!), 'link')
+            await symlink(rootDir, link)
+            const throughLink = await call('readFileRange', { sessionId: 'range-a', path: join(link, 'clip.mp4'), offset: 0, length: 3 })
+            expect(throughLink.success).toBe(false)
+
+            const otherSession = await call('readFileRange', { sessionId: 'range-b', path: upload.path, offset: 0, length: 3 })
+            expect(otherSession).toMatchObject({ success: false, reason: 'outside-workspace' })
+        } finally {
+            await cleanupUploadDir('range-a')
+        }
+    })
+
+    it('reads large media outside the workspace only for the session that was shown it', async () => {
+        const outsideDir = await createTempDir('hapi-shown-media')
+        try {
+            const writeVideo = async (path: string) => {
+                await writeFile(path, '\0\0\0\x18ftypisom')
+                await truncate(path, 25 * 1024 * 1024 + 1)
+                return (await registerStreamedMedia({ sessionId: 'shown-a', path }))!.stream.path
+            }
+            const file = await writeVideo(join(outsideDir, 'long.mp4'))
+            const read = async (sessionId: string, path = file) => JSON.parse(await rpc.handleRequest({
+                method: 'session-test:readFileRange',
+                params: JSON.stringify({ sessionId, path, offset: 4, length: 4 })
+            })) as { success: boolean; content?: string; version?: string; reason?: string }
+
+            expect(await read('shown-a')).toMatchObject({ content: Buffer.from('ftyp').toString('base64') })
+            expect(await read('shown-b')).toMatchObject({ success: false, reason: 'outside-workspace' })
+
+            registerUploadHandlers(rpc)
+            const upload = JSON.parse(await rpc.handleRequest({
+                method: 'session-test:uploadFile',
+                params: JSON.stringify({ sessionId: 'shown-a', filename: 'a.mp4', content: 'YQ==', mimeType: 'video/mp4' })
+            })) as { path: string }
+            const besideUpload = await writeVideo(join(dirname(upload.path), 'edited.mp4'))
+            expect((await read('shown-a', besideUpload)).success).toBe(true)
+
+            // Another render of the same size, in place and with the same modification time.
+            const time = new Date(1_700_000_000_000)
+            await utimes(file, time, time)
+            await registerStreamedMedia({ sessionId: 'shown-a', path: file })
+            const { version } = await read('shown-a')
+            await writeFile(file, 'new', { flag: 'r+' })
+            await utimes(file, time, time)
+            expect((await read('shown-a')).success).toBe(false)
+            await registerStreamedMedia({ sessionId: 'shown-a', path: file })
+            expect((await read('shown-a')).version).not.toBe(version)
+        } finally {
+            await cleanupUploadDir('shown-a')
+            await rm(outsideDir, { recursive: true, force: true })
+        }
     })
 
     it('marks rejected traversal as outside-workspace', async () => {

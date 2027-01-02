@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState, type ComponentPropsWithoutRef
 import * as DialogPrimitive from '@radix-ui/react-dialog'
 import { useRouter } from '@tanstack/react-router'
 import { ArrowLeftIcon, ArrowRightIcon, CloseIcon, MinusIcon, PlusIcon } from '@/components/icons'
+import { useHeicFallback } from '@/hooks/useHeicFallback'
 import { formatFileSize } from '@/lib/file-metadata'
 
 const MIN_IMAGE_SCALE = 0.25
@@ -71,8 +72,11 @@ export function ImagePreview(props: {
     onTriggerPointerDown?: (event: PointerEvent<HTMLButtonElement>) => void
     onTriggerContextMenu?: (event: MouseEvent<HTMLButtonElement>) => void
     onTriggerClick?: (event: MouseEvent<HTMLButtonElement>) => void
+    /** `src` is a media URL from the hub, so HEIC may be fetched and decoded. */
+    fromHub?: boolean
 }) {
     const router = useRouter({ warn: false })
+    const image = useHeicFallback(props.src, props.onThumbnailError, props.fromHub)
     const [viewerOpen, setViewerOpen] = useState(false)
     const [previewImages, setPreviewImages] = useState<PreviewImage[]>([])
     const [previewIndex, setPreviewIndex] = useState(0)
@@ -323,11 +327,13 @@ export function ImagePreview(props: {
     }, [closeViewer, previewImages.length, previewIndex, resetView, showPreview, viewerOpen, zoomBy])
 
     const activePreview = previewImages[previewIndex] ?? {
-        src: props.src,
+        src: image.src,
         fileName: props.fileName,
         label: props.label,
         fileSize: props.fileSize
     }
+    // The gallery snapshot may hold a HEIC source whose thumbnail is still converting.
+    const activeImage = useHeicFallback(viewerOpen ? activePreview.src : '', undefined, props.fromHub)
     const activeImageDimensions = imageDimensions?.src === activePreview.src ? imageDimensions : null
     const activeImageFileSize = formatFileSize(activePreview.fileSize)
     const imageMetadata = [
@@ -361,15 +367,16 @@ export function ImagePreview(props: {
             >
                 <img
                     {...props.thumbnailProps}
-                    src={props.src}
+                    src={image.src}
                     alt={props.label}
+                    aria-busy={image.converting || undefined}
                     loading={props.loading}
                     referrerPolicy={props.referrerPolicy}
                     className={props.imageClassName ?? 'max-h-[calc(100vh-14rem)] max-w-full object-contain transition-transform group-hover:scale-[1.01]'}
                     style={props.imageStyle}
                     draggable={false}
                     onLoad={props.onThumbnailLoad}
-                    onError={props.onThumbnailError}
+                    onError={image.onError}
                 />
                 {props.caption}
                 <span className="sr-only">{props.fileName}</span>
@@ -488,8 +495,10 @@ export function ImagePreview(props: {
                         onDoubleClick={resetView}
                     >
                         <img
-                            src={activePreview.src}
+                            src={activeImage.src}
                             alt={activePreview.label}
+                            aria-busy={activeImage.converting || undefined}
+                            onError={activeImage.onError}
                             draggable={false}
                             referrerPolicy={props.referrerPolicy}
                             onLoad={(event) => {

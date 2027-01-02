@@ -1,6 +1,9 @@
-import { fireEvent, render, screen, within } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 import { ImagePreview } from './ImagePreview'
+
+const heicTo = vi.hoisted(() => vi.fn())
+vi.mock('heic-to/csp', () => ({ heicTo }))
 
 function renderGallery() {
     render(
@@ -240,5 +243,114 @@ describe('ImagePreview gallery navigation', () => {
         expect(onTriggerContextMenu).toHaveBeenCalledTimes(1)
         expect(onTriggerClick).toHaveBeenCalledTimes(1)
         expect(screen.getByRole('dialog', { name: 'Drag image' })).toBeInTheDocument()
+    })
+})
+
+describe('ImagePreview HEIC fallback', () => {
+    const heicSource = (id: string) => `data:image/heic;base64,${btoa(`\0\0\0\x18ftypheic\0\0\0\0mif1heic${id}`)}`
+
+    it('converts a HEIC image the browser cannot decode, and reports only a failed conversion', async () => {
+        const createObjectURL = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:converted')
+        const revokeObjectURL = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {})
+        heicTo.mockResolvedValueOnce(new Blob(['jpeg'], { type: 'image/jpeg' }))
+        const onThumbnailError = vi.fn()
+        const view = render(<ImagePreview src={heicSource('a')} fileName="a.heic" label="Photo" onThumbnailError={onThumbnailError} />)
+
+        fireEvent.error(screen.getByRole('img', { name: 'Photo' }))
+        await waitFor(() => expect(screen.getByRole('img', { name: 'Photo' })).toHaveAttribute('src', 'blob:converted'))
+        expect(onThumbnailError).not.toHaveBeenCalled()
+        view.unmount()
+        expect(revokeObjectURL).toHaveBeenCalledWith('blob:converted')
+
+        heicTo.mockRejectedValueOnce(new Error('corrupt'))
+        render(<ImagePreview src={heicSource('b')} fileName="b.heic" label="Broken" onThumbnailError={onThumbnailError} />)
+        fireEvent.error(screen.getByRole('img', { name: 'Broken' }))
+        await waitFor(() => expect(onThumbnailError).toHaveBeenCalledTimes(1))
+        createObjectURL.mockRestore()
+        revokeObjectURL.mockRestore()
+    })
+
+    it('releases every converted URL when the viewer closes, even after leaving an image mid-conversion', async () => {
+        let created = 0
+        const createObjectURL = vi.spyOn(URL, 'createObjectURL').mockImplementation(() => `blob:converted-${created++}`)
+        const revokeObjectURL = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {})
+        let finish: (blob: Blob) => void = () => {}
+        heicTo.mockReset().mockReturnValue(new Promise<Blob>((resolve) => { finish = resolve }))
+        render(
+            <>
+                <ImagePreview src={heicSource('leave')} fileName="leave.heic" label="Leave" />
+                <ImagePreview src="/other.png" fileName="other.png" label="Other" />
+            </>
+        )
+
+        fireEvent.click(screen.getByRole('button', { name: /leave/i }))
+        const dialog = within(screen.getByRole('dialog'))
+        fireEvent.error(dialog.getByRole('img', { name: 'Leave' }))
+        await waitFor(() => expect(heicTo).toHaveBeenCalledTimes(1))
+        fireEvent.click(screen.getByRole('button', { name: 'Next image' }))
+        fireEvent.click(screen.getByRole('button', { name: 'Previous image' }))
+        fireEvent.error(dialog.getByRole('img', { name: 'Leave' }))
+        finish(new Blob(['jpeg'], { type: 'image/jpeg' }))
+        await waitFor(() => expect(dialog.getByRole('img', { name: 'Leave' })).toHaveAttribute('src', expect.stringContaining('blob:converted')))
+
+        fireEvent.click(screen.getByTitle('Close'))
+        const urls = createObjectURL.mock.results.map((result) => result.value)
+        expect(revokeObjectURL.mock.calls.map(([url]) => url)).toEqual(urls)
+        createObjectURL.mockRestore()
+        revokeObjectURL.mockRestore()
+    })
+
+    it('shows a converted image again after navigating away and back', async () => {
+        let created = 0
+        const createObjectURL = vi.spyOn(URL, 'createObjectURL').mockImplementation(() => `blob:converted-${created++}`)
+        const revokeObjectURL = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {})
+        heicTo.mockReset().mockResolvedValue(new Blob(['jpeg'], { type: 'image/jpeg' }))
+        const src = heicSource('return')
+        render(
+            <>
+                <ImagePreview src={src} fileName="return.heic" label="Return" />
+                <ImagePreview src="/other.png" fileName="other.png" label="Other" />
+            </>
+        )
+
+        fireEvent.click(screen.getByRole('button', { name: /return/i }))
+        const dialog = within(screen.getByRole('dialog'))
+        const shown = () => dialog.getByRole('img', { name: 'Return' })
+        fireEvent.error(shown())
+        await waitFor(() => expect(shown()).toHaveAttribute('src', 'blob:converted-0'))
+
+        fireEvent.click(screen.getByRole('button', { name: 'Next image' }))
+        fireEvent.click(screen.getByRole('button', { name: 'Previous image' }))
+        expect(shown()).toHaveAttribute('src', src)
+        fireEvent.error(shown())
+        await waitFor(() => expect(shown()).toHaveAttribute('src', 'blob:converted-1'))
+        createObjectURL.mockRestore()
+        revokeObjectURL.mockRestore()
+    })
+
+    it('fetches a URL to decode only when it comes from the hub', async () => {
+        const fetchSpy = vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('offline'))
+        const src = 'https://example.com/api/media/photo.heic'
+        render(<><ImagePreview src={src} fileName="a" label="Remote" /><ImagePreview src={src} fileName="b" label="Hub" fromHub /></>)
+
+        fireEvent.error(screen.getByRole('img', { name: 'Remote' }))
+        expect(fetchSpy).not.toHaveBeenCalled()
+        fireEvent.error(screen.getByRole('img', { name: 'Hub' }))
+        await waitFor(() => expect(fetchSpy).toHaveBeenCalledTimes(1))
+        fetchSpy.mockRestore()
+    })
+
+    it('does not read an oversized file into memory', async () => {
+        const arrayBuffer = vi.fn()
+        const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue({
+            ok: true, headers: new Headers({ 'content-length': String(26 * 1024 * 1024) }), arrayBuffer
+        } as unknown as Response)
+        const onThumbnailError = vi.fn()
+        render(<ImagePreview src="blob:huge" fileName="huge.heic" label="Huge" onThumbnailError={onThumbnailError} />)
+
+        fireEvent.error(screen.getByRole('img', { name: 'Huge' }))
+        await waitFor(() => expect(onThumbnailError).toHaveBeenCalledTimes(1))
+        expect(arrayBuffer).not.toHaveBeenCalled()
+        fetchSpy.mockRestore()
     })
 })

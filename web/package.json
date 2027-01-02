@@ -38,6 +38,7 @@
         "clsx": "^2.1.1",
         "diff": "^8.0.2",
         "hast-util-to-jsx-runtime": "^2.3.6",
+        "heic-to": "1.6.7",
         "html2canvas-pro": "^2.0.4",
         "katex": "^0.18.2",
         "mermaid": "^11.12.0",

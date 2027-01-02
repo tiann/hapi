@@ -33,6 +33,12 @@ function linkedPath(node: TestNode): string | null {
 }
 
 describe('remarkFilePathLinks', () => {
+    it('links a video that the file page can play', () => {
+        const link = transform('Rendered output/demo.mp4.').find((node) => node.type === 'link')
+
+        expect(link && linkedPath(link)).toBe('output/demo.mp4')
+    })
+
     it('links relative code paths and strips line suffixes from the target path', () => {
         const nodes = transform('Open web/src/router.tsx:42 please')
         const link = nodes.find((node) => node.type === 'link')

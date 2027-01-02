@@ -86,6 +86,7 @@ describe('markdown file assets', () => {
         expect(getMarkdownImageMimeType('images/animation.apng')).toBe('image/apng')
         expect(getMarkdownImageMimeType('images/scan.tif')).toBe('image/tiff')
         expect(getMarkdownImageMimeType('images/scan.tiff')).toBe('image/tiff')
+        expect(getMarkdownImageMimeType('images/photo.HEIC')).toBe('image/heic')
         expect(getMarkdownImageMimeType('docs/readme.md')).toBeNull()
     })
 
@@ -102,14 +103,14 @@ describe('markdown file assets', () => {
         })
     })
     it('classifies an unrecognized image extension as an unsupported format', () => {
-        expect(resolveMarkdownFileImage('notes/readme.md', 'images/photo.heic')).toEqual({
+        expect(resolveMarkdownFileImage('notes/readme.md', 'images/photo.jxl')).toEqual({
             kind: 'inert',
-            href: 'images/photo.heic',
+            href: 'images/photo.jxl',
             reason: 'unsupported-image',
         })
-        expect(resolveMarkdownFileImage('notes/readme.md', '/etc/photo.heic', { workspacePath: '/workspace' })).toEqual({
+        expect(resolveMarkdownFileImage('notes/readme.md', '/etc/photo.jxl', { workspacePath: '/workspace' })).toEqual({
             kind: 'inert',
-            href: '/etc/photo.heic',
+            href: '/etc/photo.jxl',
             reason: 'blocked',
         })
     })

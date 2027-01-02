@@ -1,9 +1,10 @@
 import { basename, extname } from 'node:path'
-import { constants } from 'node:fs'
+import { constants, type Stats } from 'node:fs'
 import { fileURLToPath } from 'node:url'
-import { open } from 'node:fs/promises'
+import { open, realpath, type FileHandle } from 'node:fs/promises'
 import { randomUUID } from 'node:crypto'
-import { asString, isObject } from '@hapi/protocol'
+import { asString, getPlayableMedia, isHeicImage, isObject } from '@hapi/protocol'
+import { FILE_RANGE_MAX_BYTES, type FileReadResponse } from '@hapi/protocol/apiTypes'
 
 export type BoundedFileReadFailureReason = 'too-large' | 'not-regular-file' | 'file-changed'
 
@@ -19,6 +20,57 @@ export class BoundedFileReadError extends Error {
 }
 
 /**
+ * O_NONBLOCK prevents opening a POSIX FIFO without a writer from hanging the
+ * file RPC before the regular-file check can run. Windows does not expose the
+ * same FIFO open semantics, so retain its normal read flag.
+ */
+async function openWithoutBlocking(path: string): Promise<FileHandle> {
+    const flags = process.platform === 'win32'
+        ? 'r'
+        : constants.O_RDONLY | (constants.O_NONBLOCK ?? 0)
+    return await open(path, flags)
+}
+
+/** Tells one revision of a file from any later one, including a rewrite that keeps its size and modification time. */
+export function getFileVersion(info: Stats): string {
+    return [info.dev, info.ino, info.size, info.mtimeMs, info.ctimeMs].join('-')
+}
+
+/** Read one piece of a regular file, for media that is streamed instead of loaded whole. */
+export async function readFileRange(
+    path: string,
+    offset: number,
+    length: number,
+    authorizeOpenedFile?: (info: Stats) => boolean,
+): Promise<FileReadResponse> {
+    if (!Number.isSafeInteger(offset) || offset < 0 || !Number.isSafeInteger(length) || length < 0) {
+        throw new Error('Invalid file range')
+    }
+    const handle = await openWithoutBlocking(path)
+    try {
+        const info = await handle.stat()
+        if (!info.isFile() || (authorizeOpenedFile && !authorizeOpenedFile(info))) {
+            throw new BoundedFileReadError('not-regular-file', 'Path is not a regular file')
+        }
+        const bytes = Buffer.alloc(Math.min(length, FILE_RANGE_MAX_BYTES, Math.max(0, info.size - offset)))
+        const { bytesRead } = await handle.read(bytes, 0, bytes.length, offset)
+        const version = getFileVersion(info)
+        if (getFileVersion(await handle.stat()) !== version) {
+            throw new BoundedFileReadError('file-changed', 'File changed while reading', info.size)
+        }
+        return {
+            success: true,
+            content: bytes.toString('base64', 0, bytesRead),
+            size: info.size,
+            modified: info.mtime.getTime(),
+            version,
+        }
+    } finally {
+        await handle.close()
+    }
+}
+
+/**
  * Read a regular file through one open descriptor: size is taken from the fd
  * (not a separate pathname `lstat`), then the buffer is allocated to that size
  * only. Rejects if the file grows/shrinks while reading so a TOCTOU swap cannot
@@ -26,13 +78,7 @@ export class BoundedFileReadError extends Error {
  * or other special file from hanging the caller before its type can be checked.
  */
 export async function readBoundedRegularFile(path: string, maxBytes: number): Promise<Buffer> {
-    // O_NONBLOCK prevents opening a POSIX FIFO without a writer from hanging
-    // the session file RPC before the regular-file check can run. Windows does
-    // not expose the same FIFO open semantics, so retain its normal read flag.
-    const flags = process.platform === 'win32'
-        ? 'r'
-        : constants.O_RDONLY | (constants.O_NONBLOCK ?? 0)
-    const handle = await open(path, flags)
+    const handle = await openWithoutBlocking(path)
     try {
         const info = await handle.stat()
         if (!info.isFile()) {
@@ -122,6 +168,10 @@ export function detectImageMimeType(bytes: Uint8Array): string | null {
         && ascii(bytes, 4, 8) === 'ftyp'
         && (ascii(bytes, 8, 12) === 'avif' || ascii(bytes, 8, 12) === 'avis')) {
         return 'image/avif'
+    }
+
+    if (isHeicImage(bytes)) {
+        return 'image/heic'
     }
 
     return null
@@ -369,6 +419,53 @@ function evictOldGeneratedImages(): void {
     }
 }
 
+/** The version of each file that was shown, so that later contents of the same path are not served. */
+const streamedMedia = new Map<string, string>()
+
+/** Checks the first bytes, because a large file is never read whole. */
+function isPlayableContainer(head: Uint8Array): boolean {
+    const isAac = head[0] === 0xff && (head[1] & 0xf6) === 0xf0
+    return isAac || ascii(head, 4, 8) === 'ftyp' || detectVideoMimeType(head) !== null || detectAudioMimeType(head) !== null
+}
+
+function streamedMediaKey(sessionId: string, path: string): string {
+    return `${sessionId}\0${path}`
+}
+
+/**
+ * Let a session stream a video or audio file that is too large to keep in memory.
+ * The file stays where it is. Returns null if it is not playable or fits in memory.
+ */
+export async function registerStreamedMedia(args: {
+    sessionId: string
+    path: string
+    fileName?: string | null
+    videoOnly?: boolean
+}): Promise<{ id: string; stream: { path: string; version: string }; fileName: string; mimeType: string } | null> {
+    const path = await realpath(args.path)
+    const media = getPlayableMedia(path)
+    const canStream = media?.kind === 'video' || (media?.kind === 'audio' && !args.videoOnly)
+    if (!media || !canStream) return null
+
+    const file = await readFileRange(path, 0, 4096)
+    if (file.size! <= MAX_GENERATED_IMAGE_BYTES) return null
+    if (!isPlayableContainer(Buffer.from(file.content!, 'base64'))) {
+        throw new Error('The file content is not a supported video or audio format')
+    }
+    const version = file.version!
+    streamedMedia.set(streamedMediaKey(args.sessionId, path), version)
+    return {
+        id: randomUUID(),
+        stream: { path, version },
+        fileName: preserveSourceExtension(args.fileName || basename(path), path),
+        mimeType: media.mimeType,
+    }
+}
+
+export function getStreamedMediaVersion(sessionId: string, path: string): string | null {
+    return streamedMedia.get(streamedMediaKey(sessionId, path)) ?? null
+}
+
 export function getGeneratedImage(id: string): GeneratedImageMetadata | null {
     return generatedImages.get(id) ?? null
 }
@@ -458,7 +555,7 @@ export function registerGeneratedImageFromAcpBlock(block: unknown): GeneratedIma
             return null
         }
         const localPath = uri ? parseAcpImageUri(uri) : null
-        const fileName = safeAcpFileName(uri) ?? `generated-${randomUUID()}.png`
+        const fileName = safeAcpFileName(uri) ?? `generated-${randomUUID()}.${sniffedMimeType === 'image/heic' ? 'heic' : 'png'}`
         return registerGeneratedImage({
             id: randomUUID(),
             path: localPath ?? fileName,

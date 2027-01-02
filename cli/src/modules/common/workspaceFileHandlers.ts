@@ -7,13 +7,14 @@ import type {
     FileReadResponse,
     ListDirectoryResponse,
     StatFilesResponse,
+    WorkspaceReadFileRangeRequest,
 } from '@hapi/protocol/apiTypes'
 import { RPC_METHODS } from '@hapi/protocol/rpcMethods'
 import type { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager'
 import { resolveThroughDanglingLinks } from '@/api/machinePathPolicy'
 import { runGitCommand } from './handlers/git'
 import { run as runRipgrep, runFileSearch, type FileSearchOptions } from '@/modules/ripgrep/index'
-import { MAX_GENERATED_IMAGE_BYTES, readBoundedRegularFile } from './generatedImages'
+import { MAX_GENERATED_IMAGE_BYTES, readBoundedRegularFile, readFileRange } from './generatedImages'
 import { classifyFileReadError, FileReadFailureError } from './fileReadFailures'
 import { getErrorMessage, rpcError } from './rpcResponses'
 
@@ -240,6 +241,23 @@ export function registerWorkspaceFileHandlers(
                 return rpcError(getErrorMessage(error, 'Failed to read file'), {
                     reason: failure.reason,
                     ...(failure.size === undefined ? {} : { size: failure.size }),
+                })
+            }
+        },
+    )
+
+    rpcHandlerManager.registerHandler<WorkspaceReadFileRangeRequest, FileReadResponse>(
+        RPC_METHODS.WorkspaceReadFileRange,
+        async (data) => {
+            try {
+                const resolved = await resolveWorkspacePath(pathPolicy, data.cwd, data.path)
+                if ('error' in resolved) {
+                    return rpcError(resolved.error, { reason: 'outside-workspace' as const })
+                }
+                return await readFileRange(resolved.path, data.offset, data.length)
+            } catch (error) {
+                return rpcError(getErrorMessage(error, 'Failed to read file'), {
+                    reason: classifyFileReadError(error).reason,
                 })
             }
         },

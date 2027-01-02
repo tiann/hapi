@@ -3,7 +3,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js'
 import { ToolListChangedNotificationSchema } from '@modelcontextprotocol/sdk/types.js'
 import { writeFileSync } from 'node:fs'
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, realpath, rm, truncate, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { ApiSessionClient } from '@/api/apiSession'
@@ -455,6 +455,25 @@ describe('startHappyServer skill_lookup', () => {
             fileName: 'sample.wav',
             mimeType: 'audio/wav',
             source: { ingress: 'mcp', toolName: 'display_media' }
+        }))
+    })
+
+    it('streams a video that is too large to keep in memory', async () => {
+        const path = join(sandboxDir, 'long.mp4')
+        await writeFile(path, '')
+        await truncate(path, 25 * 1024 * 1024 + 1)
+        const mcp = await connect(false)
+
+        const display = async () => await mcp.callTool({ name: 'display_video', arguments: { path } }) as ToolResult
+        expect((await display()).isError).toBe(true)
+
+        await writeFile(path, '\0\0\0\x18ftypisom', { flag: 'r+' })
+        expect((await display()).isError).toBe(false)
+        expect(sendAgentMessage).toHaveBeenCalledWith(expect.objectContaining({
+            type: 'generated-image',
+            fileName: 'long.mp4',
+            mimeType: 'video/mp4',
+            stream: { path: await realpath(path), version: expect.any(String) }
         }))
     })
 

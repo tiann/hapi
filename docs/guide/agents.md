@@ -118,7 +118,9 @@ Local Markdown images must meet these requirements:
 - The file has a supported image extension and can be decoded by the browser.
 - The normalized path remains within the session workspace. Out-of-workspace paths and `file:`, `data:`, or `blob:` URLs are not supported.
 
-Recognized extensions are APNG, AVIF, BMP, GIF, ICO, JPEG, JPG, PNG, SVG, TIF, TIFF, and WebP. Recognizing an extension does not guarantee browser decoding; for example, Chromium does not normally display TIFF images. PNG, JPEG, GIF, and WebP are recommended for broad browser compatibility.
+Recognized extensions are APNG, AVIF, BMP, GIF, HEIC, HEIF, ICO, JPEG, JPG, PNG, SVG, TIF, TIFF, and WebP. Recognizing an extension does not guarantee browser decoding; for example, Chromium does not normally display TIFF images. PNG, JPEG, GIF, and WebP are recommended for broad browser compatibility.
+
+HEIC photos are shown in every browser: when the browser cannot decode one, HAPI Web converts a copy for display only. The file itself is never changed, and agents receive the original. Whether the model can read it depends on the agent, so an image that HAPI shows is not always one the model can see.
 
 Local images are read through the authenticated session file API. The referenced file and the session file-reading connection must remain available. A Markdown reference does not create a permanent attachment.
 
@@ -152,6 +154,14 @@ Normally show each image once. Do not deliver the same image through both Markdo
 
 Check each method's own requirements before using it. Do not switch delivery methods to bypass denied file access or tool approval.
 
+
+### Playing video and audio
+
+In Web/PWA, uploaded videos and audio, and those in the session workspace, play in the chat or on the file page. They are streamed from the session's machine, so that machine must be online and the file must still exist. Uploads are temporary files; workspace files remain playable after the session ends while the machine's runner is connected.
+
+Agents receive the original file. HAPI does not transcode it, so playback depends on the formats the browser supports; anything it cannot play can still be downloaded.
+
+Video and audio over 25 MiB that an agent sends with `display_video` or `display_media` are streamed from the original file instead of copied. The card stops working if that file is changed, moved or deleted, or, for a file outside the workspace, when the session ends. The native apps cannot play these yet.
 
 ### Mathematical formulas in HAPI Markdown
 

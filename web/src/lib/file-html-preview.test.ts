@@ -135,7 +135,7 @@ describe('inlineHtmlAssets', () => {
         const out = await inlineHtmlAssets(`<head>
             <link rel="stylesheet" href="config.json">
             <style>body { background: url(keys/id_rsa) }</style>
-            </head><body><script src="secrets.json"></script><img src="notes.txt"></body>`, 'index.html', read)
+            </head><body><script src="secrets.json"></script><img src="notes.txt"><img src="photo.heic"></body>`, 'index.html', read)
 
         expect(read).not.toHaveBeenCalled()
         expect(out).not.toContain(encodeBase64('secret'))

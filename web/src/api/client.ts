@@ -62,6 +62,7 @@ import type {
     DeleteUploadResponse,
     DshModelsResponse,
     FileReadResponse,
+    MediaUrlResponse,
     GitCommandResponse,
     GrokModelsResponse,
     KimiModelsResponse,
@@ -920,6 +921,14 @@ export class ApiClient {
         if (maxBytes !== undefined) params.set('maxBytes', String(maxBytes))
         const url = `/api/sessions/${encodeURIComponent(sessionId)}/file?${params.toString()}`
         return await this.request<FileReadResponse>(url, signal ? { signal } : undefined)
+    }
+
+    /** Short-lived URL for media elements, which cannot send the auth header. */
+    async getSessionMediaUrl(sessionId: string, path: string, version?: string): Promise<MediaUrlResponse> {
+        const response = await this.request<MediaUrlResponse>(
+            `/api/sessions/${encodeURIComponent(sessionId)}/media-url?${new URLSearchParams({ path, ...(version ? { version } : {}) })}`
+        )
+        return response.success ? { ...response, url: this.buildUrl(response.url) } : response
     }
 
     async listSessionDirectory(sessionId: string, path?: string): Promise<ListDirectoryResponse> {
