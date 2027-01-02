@@ -1296,6 +1296,16 @@ describe('computeSessionReceiptOutcome', () => {
         })
     })
 
+    it('does not take a usage-limit warning for the reply, but does report a limit that was reached', () => {
+        const h = makeHarness()
+        session(h, 'worker')
+        childTakes(h, 'worker', 'task-1', ['the answer', 'Claude AI usage limit warning|1799168400|84|seven_day'])
+        const outcome = () => computeSessionReceiptOutcome(h.store, { childSessionId: 'worker', taskLocalId: 'task-1', childActive: true })
+        expect(outcome()).toEqual({ type: 'replied', text: 'the answer' })
+        says(h, 'worker', 'Claude AI usage limit reached|1799168400|seven_day', 600)
+        expect(outcome()).toEqual({ type: 'replied', text: 'Claude AI usage limit reached|1799168400|seven_day' })
+    })
+
     it('never attributes a preceding turn’s answer to a task queued before that answer landed', () => {
         const h = makeHarness()
         session(h, 'worker')
