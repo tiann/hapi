@@ -146,7 +146,7 @@ struct SessionListView: View {
             presenting: dissolveTarget
         ) { prompt in
             Button("Archive", role: .destructive) {
-                model.dissolveGroup(leaderId: prompt.leaderId)
+                model.dissolveGroup(prompt)
             }
             Button("Cancel", role: .cancel) {}
         } message: { prompt in

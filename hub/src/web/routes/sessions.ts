@@ -40,6 +40,8 @@ import {
     supportsModelChange,
     supportsEffort,
     SetSessionBlockedAckRequestSchema,
+    ArchiveSessionRequestSchema,
+    SessionGroupRequestSchema,
     usesEffortWithModelChange,
     usesModelReasoningEffort,
     toSessionSummary,
@@ -47,7 +49,7 @@ import {
     UploadFileRequestSchema
 } from '@hapi/protocol'
 import { RPC_TARGET_MISSING_ERROR_CODE } from '@hapi/protocol/rpcMethods'
-import type { SlashCommand } from '@hapi/protocol/apiTypes'
+import type { ArchiveGroupErrorCode, SessionGroupErrorCode, SlashCommand } from '@hapi/protocol/apiTypes'
 import { Hono, type Context } from 'hono'
 import { getConfiguration } from '../../configuration'
 import { bodyLimit } from 'hono/body-limit'
@@ -73,6 +75,17 @@ const UPLOAD_ID_RE = /^[A-Za-z0-9_-]{1,128}$/
 // scope itself remains bounded by MAX_CONTENT_SEARCH_SESSION_SCOPE_BYTES.
 const MAX_CONTENT_SEARCH_REQUEST_BYTES = MAX_CONTENT_SEARCH_SESSION_SCOPE_BYTES + 4 * 1024
 const MAX_CONTENT_SEARCH_QUERY_CHARACTERS = 200
+const ARCHIVE_GROUP_ERRORS: Record<ArchiveGroupErrorCode, string> = {
+    group_changed: 'Session group changed',
+    group_members_running: 'A member of this group is still running'
+}
+
+const GROUP_ERRORS: Record<SessionGroupErrorCode, { status: 404 | 409 | 500; error: string }> = {
+    group_leader_not_found: { status: 404, error: 'The target session does not exist' },
+    group_leader_invalid: { status: 409, error: 'Choose another session that is not a member of a group' },
+    group_has_members: { status: 409, error: 'Ungroup this session before moving it' },
+    group_update_failed: { status: 500, error: 'The group could not be saved' }
+}
 
 export type SessionsRouteOptions = {
     isGithubPrAwarenessEnabled?: () => boolean
@@ -1241,9 +1254,26 @@ export function createSessionsRoutes(
             return engine
         }
 
+        const rawBody = await readOptionalJsonBody(c)
+        if (rawBody instanceof Response) {
+            return rawBody
+        }
+        const parsed = ArchiveSessionRequestSchema.safeParse(rawBody.value)
+        if (!parsed.success) {
+            return c.json({ error: 'Invalid body' }, 400)
+        }
+
         const sessionResult = requireSessionFromParam(c, engine)
         if (sessionResult instanceof Response) {
             return sessionResult
+        }
+
+        const { groupLeaderId } = parsed.data
+        if (groupLeaderId !== undefined) {
+            const code = engine.checkArchiveGroup(sessionResult.sessionId, groupLeaderId, c.get('namespace'))
+            if (code) {
+                return c.json({ error: ARCHIVE_GROUP_ERRORS[code], code }, 409)
+            }
         }
 
         const lifecycleState = sessionResult.session.metadata?.lifecycleState
@@ -1271,6 +1301,32 @@ export function createSessionsRoutes(
             throw error
         }
         return c.json({ ok: true })
+    })
+
+    app.post('/sessions/:id/group', async (c) => {
+        const engine = requireSyncEngine(c, getSyncEngine)
+        if (engine instanceof Response) {
+            return engine
+        }
+
+        const body = await c.req.json().catch(() => null)
+        const parsed = SessionGroupRequestSchema.safeParse(body)
+        if (!parsed.success) {
+            return c.json({ error: 'Invalid body' }, 400)
+        }
+
+        // After the body: the session can be merged into another row while it arrives.
+        const sessionResult = requireSessionFromParam(c, engine)
+        if (sessionResult instanceof Response) {
+            return sessionResult
+        }
+
+        const result = engine.changeSessionGroup(sessionResult.sessionId, parsed.data, c.get('namespace'))
+        if (result.ok) {
+            return c.json(result)
+        }
+        const { status, error } = GROUP_ERRORS[result.code]
+        return c.json({ error, code: result.code }, status)
     })
 
     app.post('/sessions/:id/model-error/acknowledge', async (c) => {

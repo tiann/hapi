@@ -81,12 +81,13 @@ Source: `hub/src/web/routes/sessions.ts`; request schemas in `shared/src/apiType
 | `POST /api/sessions/:id/resume` | `{permissionMode?}` (`ResumeSessionRequestSchema`) | `{type: 'success', sessionId}`. The body mode must be valid for the session (agy `auto` only when `metadata.agyAvailableModes` advertises it or it echoes the session's stored mode, else 400) and is resolved onto a launchable mode before the agent is launched (agy `auto` → `request-review`). |
 | `POST /api/sessions/:id/reopen` | `{}` | `{ok: true, sessionId, resumed: boolean, cursorSessionProtocol?}` (`ReopenSessionResponseSchema`); `422 {error, missing[]}` if metadata is incomplete |
 | `POST /api/sessions/:id/abort` | `{}` | `{ok: true}` (active sessions only) |
-| `POST /api/sessions/:id/archive` | `{}` | `{ok: true}` or `{ok: true, alreadyArchived: true}`; 409 for a plain inactive session; unconfirmed Runner cleanup returns 409 `archive-cleanup-unconfirmed` or 503 `archive-cleanup-unavailable` / `archive-cleanup-timeout` |
+| `POST /api/sessions/:id/archive` | `{groupLeaderId?}` (`ArchiveSessionRequestSchema`) | `{ok: true}` or `{ok: true, alreadyArchived: true}`; 409 for a plain inactive session, `group_changed` when the session is not in the group of `groupLeaderId` anymore (`null`: when it is in a group), or `group_members_running` when it is `null` and a member of the session is running or starting; unconfirmed Runner cleanup returns 409 `archive-cleanup-unconfirmed` or 503 `archive-cleanup-unavailable` / `archive-cleanup-timeout` |
 | `DELETE /api/sessions/:id` | — | `{ok: true}`; 409 while active (archive first) |
 | `PATCH /api/sessions/:id` | `{name?, titleLocked?}` (at least one; name: 1–255 chars; lock: boolean) | `{ok: true}` (rename) |
 | `PATCH /api/sessions/:id/summary` | `{text, titleLocked?}` (text: 1–255 chars; lock: boolean) | `{ok: true}` |
 | `PUT /api/sessions/:id/pin` | `{mode: 'none'\|'project'\|'global'}` | `{ok: true}` |
 | `POST /api/sessions/:id/switch` | `{}` | `{ok: true}` — hands terminal-controlled session over to remote control |
+| `POST /api/sessions/:id/group` | `SessionGroupRequestSchema` (`join` + `leaderId`, `leave`, or `ungroup`) | `SessionGroupResponse` (`{ok: true, groupLeaderId?}` or `{ok: true, released}`); 400 invalid body; 404 `group_leader_not_found`; 409 `group_leader_invalid` / `group_has_members`; 500 `group_update_failed` |
 | `POST /api/sessions/:id/clear` | `{}` | `{sessionId}` — shared sessions only; resume inactive sessions through the Runner first, then create a new root; navigate only the initiating view |
 | `POST /api/sessions/:id/title-suggestion` | — | `{title}`; errors pass through 422/429/500/503 |
 | `GET /api/sessions/:id/slash-commands` | — | `SlashCommandsResponse` `{success, commands?, error?}` |
@@ -437,9 +438,10 @@ order `name`, `summary`, `promptTitle`, then the path fallback. Because
 `promptTitle` is separate from `summary`, it never blocks generated or native titles.
 
 `metadata.groupLeaderId` is an optional, Hub-owned session id carried on both
-the session and its list summary. It is set once, when the session is created
-through `POST /api/machines/:id/spawn` with a `parentSessionId`, and agent
-metadata writes cannot set or clear it. The session it names is the leader of
+the session and its list summary. It is set when the session is created through
+`POST /api/machines/:id/spawn` with a `parentSessionId` and changed through
+`POST /api/sessions/:id/group`. Agent metadata writes cannot set or clear it.
+The session it names is the leader of
 a two-level group and never has a `groupLeaderId` of its own. Clients may nest
 members under the leader; a client that ignores the field lists them as
 ordinary sessions. The leader can be deleted, so the id may not resolve.

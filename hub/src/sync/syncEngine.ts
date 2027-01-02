@@ -12,7 +12,7 @@ import {
     cliBinaryUpdatedOnDisk,
     isMachineCapabilitySkewed,
 } from '@hapi/protocol/runnerCapabilities'
-import type { AbortChunkedUploadResponse, CursorChatStoreStatus, CursorMigrateOutcome, CursorMigrateToAcpRequest, InitChunkedUploadRequest, InitChunkedUploadResponse, MessageContextResponse, MessageDeliveryMode, MessagesResponse, PermissionDecisionResponse, QueuedStateResponse, RewindConversationErrorCode, SlashCommandsResponse, UploadChunkResponse } from '@hapi/protocol/apiTypes'
+import type { AbortChunkedUploadResponse, CursorChatStoreStatus, CursorMigrateOutcome, CursorMigrateToAcpRequest, InitChunkedUploadRequest, InitChunkedUploadResponse, MessageContextResponse, MessageDeliveryMode, MessagesResponse, PermissionDecisionResponse, QueuedStateResponse, RewindConversationErrorCode, SessionGroupRequest, SlashCommandsResponse, UploadChunkResponse } from '@hapi/protocol/apiTypes'
 import { FORK_PREVIEW_TAIL_ROWS, type ForkBoundary, type ForkBoundaryErrorCode, type ForkPreviewRequest, type ForkPreviewResponse, type ForkPreviewRow } from '@hapi/protocol/forkBoundary'
 import type { UsageQueryAgent, UsageQueryAgentSettings, UsageQueryResult, UsageQuerySettingsResponse, UsageQueryTemplate } from '@hapi/protocol/usageQuery'
 import type { SteerQueuedMessageResponse } from '@hapi/protocol/schemas'
@@ -5570,6 +5570,14 @@ export class SyncEngine {
 
     async renameSession(sessionId: string, name: string | undefined, titleLocked?: boolean): Promise<void> {
         await this.sessionCache.renameSession(sessionId, name, titleLocked)
+    }
+
+    changeSessionGroup(sessionId: string, request: SessionGroupRequest, namespace: string): ReturnType<SessionCache['changeGroup']> {
+        return this.sessionCache.changeGroup(sessionId, request, namespace)
+    }
+
+    checkArchiveGroup(sessionId: string, groupLeaderId: string | null, namespace: string): ReturnType<SessionCache['checkArchiveGroup']> {
+        return this.sessionCache.checkArchiveGroup(sessionId, groupLeaderId, namespace)
     }
 
     async setSessionExternalRefs(sessionId: string, externalRefs: ExternalRef[]): Promise<void> {

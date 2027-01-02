@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'bun:test'
 import { Hono } from 'hono'
+import { FOLLOW_SESSION_REDIRECTS_HEADER } from '@hapi/protocol'
 import type { Session, SyncEngine } from '../../sync/syncEngine'
 import type { WebAppEnv } from '../middleware/auth'
 import { createSessionsRoutes } from './sessions'
@@ -88,6 +89,10 @@ function createApp(session: Session, opts?: {
     setSessionPinned?: (sessionId: string, pinned: boolean) => void
     setSessionPinMode?: (sessionId: string, mode: 'none' | 'project' | 'global') => void
     acknowledgeSessionBlocked?: SyncEngine['acknowledgeSessionBlocked']
+    changeSessionGroup?: SyncEngine['changeSessionGroup']
+    /** Ids of merged rows and the session that replaced each. */
+    mergedInto?: Record<string, string>
+    checkArchiveGroup?: SyncEngine['checkArchiveGroup']
     namespace?: string
 }) {
     const applySessionConfigCalls: Array<[string, Record<string, unknown>]> = []
@@ -155,7 +160,9 @@ function createApp(session: Session, opts?: {
     const archiveSessionMock = opts?.archiveSession ?? (async () => {})
     const acknowledgeModelErrorMock = opts?.acknowledgeModelError ?? (async () => {})
     const engine = {
-        resolveSessionAccess: () => sessionExists
+        resolveSessionAccess: (sessionId: string, _namespace: string, options?: { followRedirects?: boolean }) => options?.followRedirects && opts?.mergedInto?.[sessionId]
+            ? { ok: true as const, sessionId: opts.mergedInto[sessionId], session }
+            : sessionExists
             ? { ok: true, sessionId: session.id, session }
             : { ok: false, reason: 'not-found' },
         applySessionConfig,
@@ -185,6 +192,8 @@ function createApp(session: Session, opts?: {
             status: { onDisk: true, store: 'acp' as const }
         })),
         archiveSession: archiveSessionMock,
+        changeSessionGroup: opts?.changeSessionGroup,
+        checkArchiveGroup: opts?.checkArchiveGroup,
         setSessionExternalRefs: opts?.setSessionExternalRefs ?? (async () => {}),
         mutateSessionExternalRefs: opts?.mutateSessionExternalRefs ?? (async (_sessionId, mutate) => mutate([])),
         setSessionPinned: opts?.setSessionPinned ?? (() => {}),
@@ -3699,4 +3708,118 @@ describe('per-flavor model and effort config gates', () => {
             })
         }
     }
+})
+
+describe('session group routes', () => {
+    const post = (app: ReturnType<typeof createApp>['app'], body: unknown) => app.request('/api/sessions/session-1/group', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(body)
+    })
+
+    it.each([
+        [{ action: 'join', leaderId: 'leader-1' }, { ok: true, groupLeaderId: 'leader-1' }],
+        [{ action: 'leave' }, { ok: true, groupLeaderId: null }],
+        [{ action: 'ungroup' }, { ok: true, released: 2 }]
+    ] as const)('passes %j on and returns its result', async (request, response) => {
+        const calls: unknown[] = []
+        const { app } = createApp(createSession(), {
+            changeSessionGroup: (...args) => { calls.push(args); return response }
+        })
+        const res = await post(app, request)
+        expect(res.status).toBe(200)
+        expect(await res.json()).toEqual(response)
+        expect(calls).toEqual([['session-1', request, 'default']])
+    })
+
+    it('changes the row the session was merged into while the body arrived', async () => {
+        const calls: unknown[] = []
+        const mergedInto: Record<string, string> = {}
+        const { app } = createApp(createSession(), {
+            changeSessionGroup: (...args) => { calls.push(args); return { ok: true, groupLeaderId: null } },
+            mergedInto
+        })
+        const body = new ReadableStream({
+            pull(controller) {
+                mergedInto['session-1'] = 'survivor'
+                controller.enqueue(new TextEncoder().encode(JSON.stringify({ action: 'leave' })))
+                controller.close()
+            }
+        }, { highWaterMark: 0 })
+        const res = await app.request('/api/sessions/session-1/group', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json', [FOLLOW_SESSION_REDIRECTS_HEADER]: '1' },
+            body,
+            duplex: 'half'
+        } as RequestInit)
+        expect(res.status).toBe(200)
+        expect(calls).toEqual([['survivor', { action: 'leave' }, 'default']])
+    })
+
+    it.each([{ action: 'join' }, { action: 'join', leaderId: '' }, { action: 'lead' }, {}])('refuses the body %j', async (request) => {
+        const res = await post(createApp(createSession()).app, request)
+        expect(res.status).toBe(400)
+        expect(await res.json()).toEqual({ error: 'Invalid body' })
+    })
+
+    it.each([
+        ['group_leader_not_found', 404],
+        ['group_leader_invalid', 409],
+        ['group_has_members', 409],
+        ['group_update_failed', 500]
+    ] as const)('answers %s with %i', async (code, status) => {
+        const { app } = createApp(createSession(), { changeSessionGroup: () => ({ ok: false, code }) })
+        const res = await post(app, { action: 'leave' })
+        expect(res.status).toBe(status)
+        expect(await res.json()).toEqual({ error: expect.any(String), code })
+    })
+})
+
+describe('archive group guard', () => {
+    it('archives without the field unchanged', async () => {
+        const calls: string[] = []
+        const { app } = createApp(createSession({ metadata: { path: '/tmp', host: 'localhost', flavor: 'codex', groupLeaderId: 'leader-1' } as any }), {
+            archiveSession: async (id) => { calls.push(id) }
+        })
+        const res = await app.request('/api/sessions/session-1/archive', { method: 'POST' })
+        expect(res.status).toBe(200)
+        expect(await res.json()).toEqual({ ok: true })
+        expect(calls).toEqual(['session-1'])
+    })
+
+    it.each([
+        ['leader-1', null, 200],
+        ['leader-1', 'group_changed', 409],
+        [null, null, 200],
+        [null, 'group_changed', 409],
+        [null, 'group_members_running', 409]
+    ] as const)('with groupLeaderId %p and the check answering %p returns %i', async (groupLeaderId, code, status) => {
+        const archived: string[] = []
+        const checked: unknown[] = []
+        const { app } = createApp(createSession(), {
+            archiveSession: async (id) => { archived.push(id) },
+            checkArchiveGroup: (...args) => { checked.push(args); return code }
+        })
+        const res = await app.request('/api/sessions/session-1/archive', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ groupLeaderId })
+        })
+        expect(res.status).toBe(status)
+        expect(await res.json()).toEqual(code ? { error: expect.any(String), code } : { ok: true })
+        expect(checked).toEqual([['session-1', groupLeaderId, 'default']])
+        expect(archived).toEqual(code ? [] : ['session-1'])
+    })
+
+    it.each([{ groupLeaderId: 7 }, { groupLeaderId: '' }, 'leader-1'])('refuses the body %p without archiving', async (body) => {
+        const archived: string[] = []
+        const { app } = createApp(createSession(), { archiveSession: async (id) => { archived.push(id) } })
+        const res = await app.request('/api/sessions/session-1/archive', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify(body)
+        })
+        expect(res.status).toBe(400)
+        expect(archived).toEqual([])
+    })
 })
