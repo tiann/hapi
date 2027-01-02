@@ -2,7 +2,7 @@ import { act, cleanup, render, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import type { ApiClient } from '@/api/client'
 import { GrokVoiceSession } from './QwenVoiceSession'
-import { isVoiceSessionStarted, startRealtimeSession, stopRealtimeSession } from './RealtimeSession'
+import { getVoiceSession, isVoiceSessionStarted, startRealtimeSession, stopRealtimeSession } from './RealtimeSession'
 import { realtimeClientTools } from './realtimeClientTools'
 
 vi.mock('./gemini/audioRecorder', () => ({
@@ -32,14 +32,16 @@ const fetchGrokToken = vi.fn(async () => allowed)
 const api = { fetchGrokToken, getAuthToken: () => 'jwt' } as unknown as ApiClient
 
 /** Start voice and return its connected socket, with the greeting already dropped. */
-async function connect(): Promise<FakeSocket> {
+async function connect(streamChunks?: string[]): Promise<FakeSocket> {
     const count = FakeSocket.all.length
-    const started = startRealtimeSession('session-1', '')
+    const started = startRealtimeSession('session-1', { bootstrap: '', streamChunks })
     await waitFor(() => expect(FakeSocket.all.length).toBe(count + 1))
     const socket = FakeSocket.all[count]!
     await act(async () => {
         socket.deliver({ type: 'session.updated' })
         await started
+        socket.deliver({ type: 'response.created' })
+        socket.deliver({ type: 'response.done' })
     })
     socket.sent = []
     return socket
@@ -75,9 +77,16 @@ it('asks Grok to continue once, after every tool call of the turn has an output'
     socket.deliver({ type: 'response.done' })
     await waitFor(() => expect(socket.sent).toHaveLength(1))
 
+    // A permission prompt that arrives now must wait for the tools and the model's answer to them.
+    getVoiceSession()!.sendTextMessage('permission needed')
     finishSlowTool(toolResult)
     await waitFor(() => expect(socket.sent).toHaveLength(3))
     expect(socket.sent.map((e) => e.item?.call_id ?? e.type)).toEqual(['fast', 'slow', 'response.create'])
+
+    socket.sent = []
+    socket.deliver({ type: 'response.created' })
+    socket.deliver({ type: 'response.done' })
+    expect(socket.sent.map((e) => e.type)).toEqual(['conversation.item.create', 'response.create'])
 })
 
 it('drops a tool result whose voice session was stopped and restarted', async () => {
@@ -93,6 +102,20 @@ it('drops a tool result whose voice session was stopped and restarted', async ()
     await act(async () => finishTool(toolResult))
 
     expect(first.sent).toEqual([])
+    expect(second.sent).toEqual([])
+})
+
+it('keeps old history out of a voice session that was restarted', async () => {
+    void startRealtimeSession('session-1', { bootstrap: '', streamChunks: Array(50).fill('old') })
+    await waitFor(() => expect(FakeSocket.all).toHaveLength(1))
+    const first = FakeSocket.all[0]!
+    first.deliver({ type: 'session.updated' })
+    await waitFor(() => expect(first.sent.length).toBeGreaterThan(0))
+
+    await stopRealtimeSession()
+    const second = await connect()
+    await new Promise((resolve) => setTimeout(resolve, 150))
+
     expect(second.sent).toEqual([])
 })
 

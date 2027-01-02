@@ -27,8 +27,11 @@ interface RealtimeProvider {
     proxyPath: string
     fetchToken: (api: ApiClient) => Promise<QwenTokenResponse>
     resolveVoice: (voiceName?: string | null) => string
-    /** Grok: one response.create after every tool call of the turn has its output. */
-    batchToolCalls: boolean
+    /**
+     * Grok: response.create may only be sent when no response is running and every tool call of
+     * the turn has its output. Messages that arrive in between are queued.
+     */
+    oneResponseAtATime: boolean
     /** Grok: most `error` events are recoverable, and a fatal one closes the socket. */
     errorsAreRecoverable: boolean
 }
@@ -39,7 +42,7 @@ const QWEN: RealtimeProvider = {
     proxyPath: '/api/voice/qwen-ws',
     fetchToken: fetchQwenToken,
     resolveVoice: resolveQwenRealtimeVoice,
-    batchToolCalls: false,
+    oneResponseAtATime: false,
     errorsAreRecoverable: false
 }
 
@@ -49,7 +52,7 @@ const GROK: RealtimeProvider = {
     proxyPath: '/api/voice/grok-ws',
     fetchToken: fetchGrokToken,
     resolveVoice: resolveGrokVoice,
-    batchToolCalls: true,
+    oneResponseAtATime: true,
     errorsAreRecoverable: true
 }
 
@@ -64,7 +67,31 @@ interface QwenState {
     micMuted: boolean
     /** Bumped by cleanup(), so a start that was stopped while awaiting knows to give up. */
     attempt: number
+    turn: TurnState
 }
+
+/** Where the conversation is, for providers with oneResponseAtATime. */
+interface TurnState {
+    /** response.create sent, response.created not seen yet. */
+    requested: boolean
+    /** Between response.created and response.done. */
+    active: boolean
+    /** The response is over, but its tools are still running. */
+    awaitingTools: boolean
+    /** Every tool output is sent; the model still has to be asked to go on. */
+    continueAfterTools: boolean
+    toolCalls: Promise<void>[]
+    queuedMessages: string[]
+}
+
+const newTurn = (): TurnState => ({
+    requested: false,
+    active: false,
+    awaitingTools: false,
+    continueAfterTools: false,
+    toolCalls: [],
+    queuedMessages: []
+})
 
 const state: QwenState = {
     ws: null,
@@ -75,7 +102,8 @@ const state: QwenState = {
     apiKey: null,
     wsBaseUrl: null,
     micMuted: false,
-    attempt: 0
+    attempt: 0,
+    turn: newTurn()
 }
 
 let eventCounter = 0
@@ -85,6 +113,7 @@ function nextEventId(): string {
 
 function cleanup() {
     state.attempt++
+    state.turn = newTurn()
     if (state.recorder) {
         state.recorder.dispose()
         state.recorder = null
@@ -114,6 +143,30 @@ function sendEvent(type: string, payload?: Record<string, unknown>): void {
     }))
 }
 
+function sendUserMessage(text: string): void {
+    sendEvent('conversation.item.create', {
+        item: {
+            type: 'message',
+            role: 'user',
+            content: [{ type: 'input_text', text }]
+        }
+    })
+}
+
+/** Ask for the next response that is due, unless one is still in progress. */
+function requestNextResponse(): void {
+    const { turn } = state
+    if (turn.requested || turn.active || turn.awaitingTools) return
+    if (turn.continueAfterTools) {
+        turn.continueAfterTools = false
+    } else if (turn.queuedMessages.length > 0) {
+        turn.queuedMessages.splice(0).forEach(sendUserMessage)
+    } else {
+        return
+    }
+    turn.requested = true
+    sendEvent('response.create')
+}
 
 class RealtimeProxyVoiceSession implements VoiceSession {
     private currentInstructions: string | null = null
@@ -200,7 +253,6 @@ class RealtimeProxyVoiceSession implements VoiceSession {
 
         return new Promise<void>((resolve, reject) => {
             let sessionReady = false
-            let pendingToolCalls: Promise<void>[] = []
 
             ws.onopen = () => {
                 if (DEBUG) console.log(`[${label}] WebSocket connected`)
@@ -247,7 +299,9 @@ class RealtimeProxyVoiceSession implements VoiceSession {
                     await deliverVoiceSessionContextAfterConnect({
                         streamContextChunks: config.streamContextChunks,
                         initialContext: config.initialContext,
-                        sendChunk: (chunk) => this.sendContextualUpdate(chunk)
+                        sendChunk: (chunk) => {
+                            if (state.ws === ws) this.sendContextualUpdate(chunk)
+                        }
                     })
 
                     if (state.ws !== ws) return
@@ -263,6 +317,12 @@ class RealtimeProxyVoiceSession implements VoiceSession {
                     }
 
                     resolve()
+                    return
+                }
+
+                if (eventType === 'response.created') {
+                    state.turn.requested = false
+                    state.turn.active = true
                     return
                 }
 
@@ -313,8 +373,8 @@ class RealtimeProxyVoiceSession implements VoiceSession {
                             }
                         })
                     }
-                    if (provider.batchToolCalls) {
-                        pendingToolCalls.push(runTool())
+                    if (provider.oneResponseAtATime) {
+                        state.turn.toolCalls.push(runTool())
                         return
                     }
                     await runTool()
@@ -333,12 +393,18 @@ class RealtimeProxyVoiceSession implements VoiceSession {
                 }
 
                 // Response done
-                if (eventType === 'response.done' && pendingToolCalls.length > 0) {
-                    const toolCalls = pendingToolCalls
-                    pendingToolCalls = []
-                    await Promise.all(toolCalls)
-                    if (state.ws !== ws) return
-                    sendEvent('response.create')
+                if (eventType === 'response.done' && provider.oneResponseAtATime) {
+                    const { turn } = state
+                    turn.active = false
+                    if (turn.awaitingTools) return
+                    if (turn.toolCalls.length > 0) {
+                        turn.awaitingTools = true
+                        while (turn.toolCalls.length > 0) await Promise.all(turn.toolCalls.splice(0))
+                        if (state.ws !== ws) return
+                        turn.awaitingTools = false
+                        turn.continueAfterTools = true
+                    }
+                    requestNextResponse()
                     return
                 }
 
@@ -354,7 +420,12 @@ class RealtimeProxyVoiceSession implements VoiceSession {
                     const err = data.error as { message?: string } | undefined
                     const message = err?.message || 'Realtime session setup failed'
                     console.error(`[${label}] Server error:`, message)
-                    if (sessionReady && provider.errorsAreRecoverable) return
+                    if (sessionReady && provider.errorsAreRecoverable) {
+                        // A refused response.create never gets a response.done.
+                        state.turn.requested = false
+                        requestNextResponse()
+                        return
+                    }
                     state.statusCallback?.('error', message)
                     if (!sessionReady) {
                         reject(new Error(message))
@@ -399,14 +470,13 @@ class RealtimeProxyVoiceSession implements VoiceSession {
     }
 
     sendTextMessage(message: string): void {
-        // The realtime protocol requires a user conversation item before response.create.
-        sendEvent('conversation.item.create', {
-            item: {
-                type: 'message',
-                role: 'user',
-                content: [{ type: 'input_text', text: message }]
-            }
-        })
+        if (this.provider.oneResponseAtATime) {
+            state.turn.queuedMessages.push(message)
+            requestNextResponse()
+            return
+        }
+        // Qwen Realtime requires a user conversation item before response.create.
+        sendUserMessage(message)
         sendEvent('response.create')
     }
 
