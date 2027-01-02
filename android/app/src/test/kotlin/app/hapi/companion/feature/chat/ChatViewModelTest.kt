@@ -229,6 +229,7 @@ internal open class FakeMessagesApi : ChatSessionApi {
         app.hapi.protocol.wire.PiModelsResponse(success = false, error = "not scripted")
     override suspend fun getSessionCursorModels(sessionId: String) =
         app.hapi.protocol.wire.CursorModelsResponse(success = false, error = "not scripted")
+    override suspend fun getMachineAgentQuotas(machineId: String) = app.hapi.protocol.wire.AgentQuotasResponse(emptyList())
     override suspend fun getMachineCursorModels(machineId: String) =
         app.hapi.protocol.wire.CursorModelsResponse(success = false, error = "not scripted")
     override suspend fun getSlashCommands(sessionId: String): app.hapi.protocol.wire.SlashCommandsResponse =

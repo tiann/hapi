@@ -18,6 +18,18 @@ export function formatScheduledTime(scheduledAt: number): string {
     return date.toLocaleString(undefined, opts)
 }
 
+/** 24-hour time short enough for a toolbar button, with the weekday unless it is today: "13:45", "Wed 13:45". */
+export function formatShortScheduledTime(scheduledAt: number): string {
+    const date = new Date(scheduledAt)
+    const isToday = date.toDateString() === new Date().toDateString()
+    return date.toLocaleString(undefined, {
+        ...(isToday ? {} : { weekday: 'short' }),
+        hour: '2-digit',
+        minute: '2-digit',
+        hourCycle: 'h23',
+    })
+}
+
 /** Relative countdown until a future epoch-ms, e.g. "in 5m". Returns null when invalid. */
 export function formatFutureRelativeTime(
     value: number,

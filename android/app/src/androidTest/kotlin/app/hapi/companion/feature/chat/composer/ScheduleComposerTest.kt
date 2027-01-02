@@ -28,7 +28,7 @@ import org.junit.Test
  * Instrumented state-transition coverage for the schedule picker (B-M16b,
  * PR review asks): the schedule×attachment mutual exclusion at the composer
  * surface (panel dismissed when a chip lands, clock disabled) and the
- * digit-IME entry of the Specific `YYYY-MM-DD` / `HH:mm` fields through the
+ * digit-IME entry of the `YYYY-MM-DD` / `HH:mm` fields through the
  * real text-input pipeline ([androidx.compose.ui.test.performTextInput]
  * injects through the IME channel, so the masks are exercised the way the
  * soft keyboard drives them).
@@ -52,6 +52,7 @@ class ScheduleComposerTest {
     private fun mountComposer(
         attachments: MutableState<List<ComposerAttachmentUi>>,
         onSchedule: (PendingSchedule) -> Unit,
+        limitResetAt: Long? = null,
     ) {
         compose.setContent {
             HapiTheme {
@@ -65,6 +66,7 @@ class ScheduleComposerTest {
                         attachments = attachments.value,
                         onAddAttachment = {},
                         pendingSchedule = null,
+                        loadLimitResetAt = { limitResetAt },
                         onScheduleSelected = onSchedule,
                         onClearSchedule = {},
                     )
@@ -88,27 +90,28 @@ class ScheduleComposerTest {
         mountComposer(attachments, onSchedule = {})
 
         openPicker()
-        compose.onNodeWithText("Relative").assertIsDisplayed()
+        compose.onNodeWithTag("schedule-panel").assertIsDisplayed()
 
         // "+ → pick a file" while the panel is open: the still-interactive
         // panel must dismiss the moment the chip appears (every pick in it
         // would arm the illegal schedule+attachments combo), and the clock
         // entry point disables with the non-empty tray.
         compose.runOnIdle { attachments.value = listOf(shotChip()) }
-        compose.onNodeWithText("Relative").assertDoesNotExist()
+        compose.onNodeWithTag("schedule-panel").assertDoesNotExist()
         compose.onNodeWithContentDescription("Schedule send").assertIsNotEnabled()
     }
 
     @Test
-    fun presetTapDeliversThePickAndClosesThePanel() {
+    fun limitResetTapDeliversThePickAndClosesThePanel() {
         val picked = mutableListOf<PendingSchedule>()
-        mountComposer(mutableStateOf(emptyList()), onSchedule = { picked += it })
+        val resetAt = System.currentTimeMillis() + 3_600_000
+        mountComposer(mutableStateOf(emptyList()), onSchedule = { picked += it }, limitResetAt = resetAt)
 
         openPicker()
-        compose.onNodeWithText("+30m").performClick()
+        compose.onNodeWithText("After limit reset").performClick()
 
-        assertEquals(listOf(PendingSchedule.Preset("+30m")), picked)
-        compose.onNodeWithText("Relative").assertDoesNotExist()
+        assertTrue(picked.single().ms - resetAt in 60_000L..300_000L)
+        compose.onNodeWithTag("schedule-panel").assertDoesNotExist()
     }
 
     @Test
@@ -117,7 +120,6 @@ class ScheduleComposerTest {
         mountComposer(mutableStateOf(emptyList()), onSchedule = { picked += it })
 
         openPicker()
-        compose.onNodeWithText("Specific").performClick()
 
         // A digit-only IME (Gboard's number pad has no `-` or `:` key) types
         // the raw digits; the masks must grow the separators in live. The
@@ -135,12 +137,10 @@ class ScheduleComposerTest {
         compose.waitForIdle()
         // The pick resolves to the typed wall time in the device zone —
         // exactly the epoch the parser computed from the masked fields.
-        val pick = picked.single()
-        assertTrue(pick is PendingSchedule.Absolute)
         assertEquals(
             java.time.ZonedDateTime.of(tomorrow, LocalTime.of(14, 30), ZoneId.systemDefault())
                 .toInstant().toEpochMilli(),
-            (pick as PendingSchedule.Absolute).ms,
+            picked.single().ms,
         )
     }
 
@@ -149,7 +149,6 @@ class ScheduleComposerTest {
         mountComposer(mutableStateOf(emptyList()), onSchedule = {})
 
         openPicker()
-        compose.onNodeWithText("Specific").performClick()
 
         // Half-typed shapes are non-blank, so Submit is tappable — the
         // unparseable pair must surface the inline invalid error instead of

@@ -64,6 +64,7 @@ import {
     isComposerPrimaryFillHeight,
 } from '@/components/AssistantChat/ComposerButtons'
 import type { PendingSchedule } from '@/components/AssistantChat/ScheduleTimePicker'
+import { resolveQuotaModel } from '@/components/AssistantChat/AgentQuotaStatus'
 import { SortableComposerAttachments } from '@/components/AssistantChat/SortableComposerAttachments'
 import { ComposerParkingContext } from '@/components/AssistantChat/composerParkingContext'
 import type { ScratchlistParkResult } from '@/lib/scratchlistAttachmentFlow'
@@ -898,10 +899,8 @@ export function HappyComposer(props: {
         restoredErrorIdRef.current = sendError.id
         restoredErrorSnapshotRef.current = { id: sendError.id, text: sendError.text, observed: false }
         api.composer().setText(sendError.text)
-        // `scheduledAt` is already absolute (presets resolve at send time), so
-        // restore it through the normal controlled schedule path in the same
-        // effect as text. For a pre-mutation rejection this updates the still
-        // present source schedule to its send-time absolute instant.
+        // Restore `scheduledAt` through the normal controlled schedule path in
+        // the same effect as text.
         if (sendError.scheduledAt !== null && onScheduleProp) {
             onScheduleProp({ type: 'absolute', ms: sendError.scheduledAt })
         }
@@ -2821,6 +2820,7 @@ export function HappyComposer(props: {
                                 pendingSchedule={pendingSchedule}
                                 onSchedule={handleUserSchedule}
                                 onClearSchedule={onUserClearSchedule}
+                                scheduleQuotaSource={machineId ? { machineId, agentFlavor, model: resolveQuotaModel(model, contextModel) } : null}
                                 hasAttachments={blocksScheduling}
                                 attachmentsEnabled={props.attachmentsEnabled}
                                 modelValueLabel={modelValueLabel}

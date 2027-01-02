@@ -486,7 +486,8 @@ process.exit(2)
         expect(extractClaudeUsageBuckets({
             five_hour: { utilization: 37.5, resets_at: '2026-11-16T18:49:59.838Z' },
             seven_day: { utilization: 120, resets_at: null },
-            seven_day_opus: { utilization: 50, resets_at: null },
+            seven_day_opus: null,
+            model_scoped: [{ display_name: 'Fable', utilization: 50, resets_at: null }],
             extra_usage: { is_enabled: false, utilization: null }
         })).toEqual([
             {
@@ -506,7 +507,8 @@ process.exit(2)
                 usedPercent: 100,
                 remainingPercent: 0,
                 resetsAt: null
-            }
+            },
+            expect.objectContaining({ id: 'claude-seven_day_fable', label: 'Weekly (7d, fable)', group: 'fable', window: 'weekly', usedPercent: 50 })
         ])
         expect(extractClaudeUsageBuckets(null)).toEqual([])
         expect(extractClaudeUsageBuckets({ five_hour: { utilization: null, resets_at: null }, seven_day: null })).toEqual([])
@@ -625,6 +627,31 @@ process.exit(2)
         const third = await getAgentQuotasResponse({ env: {} })
         expect(availabilitySpy).toHaveBeenCalledTimes(8)
         expect(third.accounts).toHaveLength(4)
+    })
+
+    it('starts a new read when a limit event arrives after the running one started', async () => {
+        const hapiHome = mkdtempSync(join(tmpdir(), 'hapi-inflight-quotas-'))
+        try {
+            const env = { HAPI_HOME: hapiHome }
+            const probe = vi.spyOn(agentAvailability, 'getAgentAvailability')
+                .mockImplementation((agent) => ({ agent, available: false }))
+            let now = Date.now()
+            vi.spyOn(Date, 'now').mockImplementation(() => now)
+
+            const running = [getAgentQuotasResponse({ env }), getAgentQuotasResponse({ env })]
+            expect(probe).toHaveBeenCalledTimes(4)
+            now += 1
+            recordClaudeRateLimitEvent({
+                status: 'rejected',
+                rateLimitType: 'seven_day',
+                resetsAt: Math.floor(now / 1000) + 3600
+            }, env, 'userA@example.com')
+            running.push(getAgentQuotasResponse({ env }))
+            expect(probe).toHaveBeenCalledTimes(8)
+            await Promise.all(running)
+        } finally {
+            rmSync(hapiHome, { recursive: true, force: true })
+        }
     })
 
     it('handles unavailable status in probeAgyQuota and probeClaudeQuota directly', async () => {

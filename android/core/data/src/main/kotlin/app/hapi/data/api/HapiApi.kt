@@ -4,6 +4,7 @@ import app.hapi.protocol.wire.SessionReadStateRequest
 import app.hapi.protocol.wire.SessionReadStateResponse
 import app.hapi.data.auth.HubUrls
 import app.hapi.protocol.wire.AgentAvailabilityResponse
+import app.hapi.protocol.wire.AgentQuotasResponse
 import app.hapi.protocol.wire.ApprovePermissionRequest
 import app.hapi.protocol.wire.AuthRequest
 import app.hapi.protocol.wire.AuthResponse
@@ -925,6 +926,10 @@ class HapiApi internal constructor(
     /** `GET /api/machines/:id/cursor-models` — also merged into the session cursor catalog. */
     override suspend fun getMachineCursorModels(machineId: String): CursorModelsResponse =
         request("GET", url("api", "machines", machineId, "cursor-models").build())
+
+    /** `GET /api/machines/:id/agent-quotas` — the limits of the machine's agent accounts. */
+    override suspend fun getMachineAgentQuotas(machineId: String): AgentQuotasResponse =
+        request("GET", url("api", "machines", machineId, "agent-quotas").build())
 
     /** `GET /api/machines/:id/opencode-models?cwd=` — catalog is cwd-scoped. */
     suspend fun getMachineOpencodeModels(machineId: String, cwd: String): OpencodeModelsResponse {

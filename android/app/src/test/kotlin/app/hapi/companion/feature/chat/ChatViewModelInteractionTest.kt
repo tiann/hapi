@@ -33,6 +33,7 @@ import app.hapi.data.store.SessionScratchlist
 import app.hapi.data.store.StoreSyncTargets
 import app.hapi.protocol.catalog.PermissionMode
 import app.hapi.protocol.window.MessageStatus
+import app.hapi.protocol.wire.AgentQuotasResponse
 import app.hapi.protocol.wire.AgentState
 import app.hapi.protocol.wire.AgentStateRequest
 import app.hapi.protocol.wire.ApprovePermissionRequest
@@ -387,6 +388,7 @@ private class RecordingChatApi : ChatSessionApi {
     var machineCursorModelsResult: CursorModelsResponse =
         CursorModelsResponse(success = false, error = "not scripted")
     override suspend fun getMachineCursorModels(machineId: String): CursorModelsResponse = machineCursorModelsResult
+    override suspend fun getMachineAgentQuotas(machineId: String) = AgentQuotasResponse(emptyList())
 
     var slashCommandsResult: SlashCommandsResponse = SlashCommandsResponse(success = false, error = "not scripted")
     val slashCommandsCalls = MutableStateFlow(0)
@@ -1296,17 +1298,16 @@ class ChatViewModelInteractionTest {
     // ------------------------------------------------------ scheduled send --
 
     @Test
-    fun `scheduled send resolves the preset at the send instant and clears the pick`() = runTest {
+    fun `scheduled send carries the picked time and clears the pick`() = runTest {
         val harness = InteractionHarness(this)
         harness.viewModel.start()
 
         harness.viewModel.setComposerText("later please")
-        harness.viewModel.setPendingSchedule(PendingSchedule.Preset("+30m"))
-        assertEquals(PendingSchedule.Preset("+30m"), harness.viewModel.pendingSchedule.value)
+        harness.viewModel.setPendingSchedule(PendingSchedule(1_801_000))
+        assertEquals(PendingSchedule(1_801_000), harness.viewModel.pendingSchedule.value)
         harness.viewModel.sendMessage()
 
         val (_, request) = harness.api.sendCalls.first { it.isNotEmpty() }.single()
-        // The now() fixture is 1_000 — a preset anchors to the Send tap.
         assertEquals(1_801_000L, request.scheduledAt)
         assertEquals("queue", request.deliveryMode)
         assertNull(harness.viewModel.pendingSchedule.value)
@@ -1323,7 +1324,7 @@ class ChatViewModelInteractionTest {
         harness.viewModel.start()
 
         harness.viewModel.setComposerText("steer later")
-        harness.viewModel.setPendingSchedule(PendingSchedule.Absolute(50_000))
+        harness.viewModel.setPendingSchedule(PendingSchedule(50_000))
         harness.viewModel.sendMessage(steer = true)
 
         val (_, request) = harness.api.sendCalls.first { it.isNotEmpty() }.single()
@@ -1340,30 +1341,23 @@ class ChatViewModelInteractionTest {
         harness.viewModel.start()
 
         // now() fixture is 1_000 → this pick is 4_000 ms out.
-        harness.viewModel.setPendingSchedule(PendingSchedule.Absolute(5_000))
-        assertEquals(PendingSchedule.Absolute(5_000), harness.viewModel.pendingSchedule.value)
+        harness.viewModel.setPendingSchedule(PendingSchedule(5_000))
+        assertEquals(PendingSchedule(5_000), harness.viewModel.pendingSchedule.value)
         testScheduler.advanceTimeBy(3_999)
         testScheduler.runCurrent()
-        assertEquals(PendingSchedule.Absolute(5_000), harness.viewModel.pendingSchedule.value)
+        assertEquals(PendingSchedule(5_000), harness.viewModel.pendingSchedule.value)
         testScheduler.advanceTimeBy(2)
         testScheduler.runCurrent()
         assertNull(harness.viewModel.pendingSchedule.value)
-
-        // Presets are send-relative; they never expire on a timer.
-        harness.viewModel.setPendingSchedule(PendingSchedule.Preset("+5m"))
-        testScheduler.advanceTimeBy(60_000_000)
-        testScheduler.runCurrent()
-        assertEquals(PendingSchedule.Preset("+5m"), harness.viewModel.pendingSchedule.value)
     }
 
     @Test
-    fun `within-grace past absolute pick clears immediately`() = runTest {
+    fun `a past pick clears immediately`() = runTest {
         val harness = InteractionHarness(this)
         harness.viewModel.start()
 
-        // 500 < now() = 1_000, but within the 30 s validation grace: the
-        // web's `remaining <= 0` branch clears it the moment it is picked.
-        harness.viewModel.setPendingSchedule(PendingSchedule.Absolute(500))
+        // The now() fixture is 1_000.
+        harness.viewModel.setPendingSchedule(PendingSchedule(500))
         assertNull(harness.viewModel.pendingSchedule.value)
     }
 
@@ -1382,7 +1376,7 @@ class ChatViewModelInteractionTest {
 
         harness.viewModel.editQueuedMessage("srv-4")
         harness.viewModel.composer.first { it.text == "scheduled edit" }
-        assertEquals(PendingSchedule.Absolute(99_999), harness.viewModel.pendingSchedule.value)
+        assertEquals(PendingSchedule(99_999), harness.viewModel.pendingSchedule.value)
         assertEquals(listOf("srv-4"), harness.api.cancelCalls.value)
     }
 
@@ -1394,7 +1388,7 @@ class ChatViewModelInteractionTest {
             listOf(app.hapi.protocol.window.WindowMessage(queuedServerRow("srv-5", "l-5", "plain edit"))),
         )
         harness.viewModel.queuedRows.first { rows -> rows.any { it.id == "srv-5" } }
-        harness.viewModel.setPendingSchedule(PendingSchedule.Preset("+1h"))
+        harness.viewModel.setPendingSchedule(PendingSchedule(3_601_000))
 
         // The web restores unconditionally (computeEditPendingSchedule(null)
         // → null), so the re-send goes out immediately.
@@ -1447,10 +1441,10 @@ class ChatViewModelInteractionTest {
         // The edit snapshots the pick at tap time (null); the operator
         // re-picks on the clock while the cancel round-trip is in flight.
         harness.viewModel.editQueuedMessage("srv-7")
-        harness.viewModel.setPendingSchedule(PendingSchedule.Preset("+1h"))
+        harness.viewModel.setPendingSchedule(PendingSchedule(3_601_000))
 
         harness.viewModel.composer.first { it.text == "mid-flight pick" }
-        assertEquals(PendingSchedule.Preset("+1h"), harness.viewModel.pendingSchedule.value)
+        assertEquals(PendingSchedule(3_601_000), harness.viewModel.pendingSchedule.value)
     }
 
     @Test
@@ -1465,7 +1459,7 @@ class ChatViewModelInteractionTest {
         harness.viewModel.start()
 
         harness.viewModel.setComposerText("/clear")
-        harness.viewModel.setPendingSchedule(PendingSchedule.Preset("+5m"))
+        harness.viewModel.setPendingSchedule(PendingSchedule(301_000))
         harness.viewModel.sendMessage()
 
         // With a schedule pending the /clear goes out as a queued scheduled
@@ -1488,9 +1482,9 @@ class ChatViewModelInteractionTest {
         harness.viewModel.attachments.add(preparedShot())
         harness.awaitAttachmentsReady()
 
-        harness.viewModel.setPendingSchedule(PendingSchedule.Preset("+30m"))
+        harness.viewModel.setPendingSchedule(PendingSchedule(1_801_000))
         assertNull(harness.viewModel.pendingSchedule.value)
-        harness.viewModel.setPendingSchedule(PendingSchedule.Absolute(999_999))
+        harness.viewModel.setPendingSchedule(PendingSchedule(999_999))
         assertNull(harness.viewModel.pendingSchedule.value)
 
         // Clearing stays allowed over a non-empty tray (it only disarms).
@@ -1510,13 +1504,19 @@ class ChatViewModelInteractionTest {
         val harness = InteractionHarness(this)
         harness.viewModel.start()
         harness.viewModel.setComposerText("with chips")
-        harness.viewModel.setPendingSchedule(PendingSchedule.Preset("+5m"))
+        harness.viewModel.setPendingSchedule(PendingSchedule(301_000))
         // The reverse order (pick armed first, chip lands after — share
         // import or the still-open panel) must refuse BEFORE the draft
         // clears or the tray consumes, keeping both recoverable instead of
         // crashing later on the wire invariant.
         harness.viewModel.attachments.add(preparedShot())
-        harness.awaitAttachmentsReady()
+        // Poll without suspending: a suspended test skips virtual time past the pick's expiry.
+        repeat(2_000) {
+            if (harness.viewModel.attachments.hasUnsettled()) {
+                testScheduler.runCurrent()
+                Thread.sleep(1)
+            }
+        }
 
         val notices = mutableListOf<ChatNotice>()
         val collector = launch { harness.viewModel.events.collect { if (it is ChatEvent.Notice) notices += it.notice } }
@@ -1527,7 +1527,7 @@ class ChatViewModelInteractionTest {
 
         assertEquals<List<ChatNotice>>(listOf(ChatNotice.ScheduleAttachmentConflict), notices)
         assertEquals("with chips", harness.viewModel.composer.value.text)
-        assertEquals(PendingSchedule.Preset("+5m"), harness.viewModel.pendingSchedule.value)
+        assertEquals(PendingSchedule(301_000), harness.viewModel.pendingSchedule.value)
         assertTrue(harness.api.sendCalls.value.isEmpty())
         assertEquals(1, harness.viewModel.attachments.items.value.size, "the refused send must not consume the chip")
     }
@@ -1544,13 +1544,13 @@ class ChatViewModelInteractionTest {
         // t+8_000. Registration is one critical section: the second apply
         // always observes and cancels the first timer, and the revision
         // guard is the second layer if it ever raced through.
-        harness.viewModel.setPendingSchedule(PendingSchedule.Absolute(5_000))
-        harness.viewModel.setPendingSchedule(PendingSchedule.Absolute(9_000))
-        assertEquals(PendingSchedule.Absolute(9_000), harness.viewModel.pendingSchedule.value)
+        harness.viewModel.setPendingSchedule(PendingSchedule(5_000))
+        harness.viewModel.setPendingSchedule(PendingSchedule(9_000))
+        assertEquals(PendingSchedule(9_000), harness.viewModel.pendingSchedule.value)
 
         testScheduler.advanceTimeBy(4_000)
         testScheduler.runCurrent()
-        assertEquals(PendingSchedule.Absolute(9_000), harness.viewModel.pendingSchedule.value)
+        assertEquals(PendingSchedule(9_000), harness.viewModel.pendingSchedule.value)
 
         testScheduler.advanceTimeBy(4_001)
         testScheduler.runCurrent()
@@ -1559,7 +1559,7 @@ class ChatViewModelInteractionTest {
 
     @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
     @Test
-    fun `a preset picked after a restored absolute survives the restore's deadline`() = runTest {
+    fun `a later pick survives the deadline of a restored one`() = runTest {
         val harness = InteractionHarness(this)
         harness.viewModel.start()
         harness.window().ingestSseMessages(
@@ -1572,18 +1572,17 @@ class ChatViewModelInteractionTest {
         harness.viewModel.queuedRows.first { rows -> rows.any { it.id == "srv-8" } }
 
         // The edit re-arms the row's absolute pick (deadline t+4_000), then
-        // the operator re-picks a preset. The restored pick's timer must not
-        // clear the newer preset at its deadline — the review's "next Send
-        // goes out immediately despite the newer preset" symptom.
+        // the operator picks a later time. The restored pick's timer must not
+        // clear it, or the next Send would go out immediately.
         harness.viewModel.editQueuedMessage("srv-8")
-        harness.viewModel.pendingSchedule.first { it == PendingSchedule.Absolute(5_000) }
-        harness.viewModel.setPendingSchedule(PendingSchedule.Preset("+5m"))
+        harness.viewModel.pendingSchedule.first { it == PendingSchedule(5_000) }
+        harness.viewModel.setPendingSchedule(PendingSchedule(301_000))
 
         testScheduler.advanceTimeBy(4_100)
         testScheduler.runCurrent()
-        assertEquals(PendingSchedule.Preset("+5m"), harness.viewModel.pendingSchedule.value)
+        assertEquals(PendingSchedule(301_000), harness.viewModel.pendingSchedule.value)
 
-        // And the send under it still resolves the preset, not immediate.
+        // And the send under it is still scheduled, not immediate.
         harness.viewModel.setComposerText("still scheduled")
         harness.viewModel.sendMessage()
         val (_, request) = harness.api.sendCalls.first { it.isNotEmpty() }.single()
@@ -1604,14 +1603,14 @@ class ChatViewModelInteractionTest {
         harness.viewModel.queuedRows.first { rows -> rows.any { it.id == "srv-9" } }
 
         // Edit taps with no pending pick; while the cancel round-trip hangs,
-        // the operator picks a preset and explicitly clears it. The slot is
+        // the operator picks a time and explicitly clears it. The slot is
         // null again — value equality would call it "unchanged" and restore
         // the row's old schedule over the explicit clear.
         harness.api.cancelGate = CompletableDeferred()
         harness.viewModel.editQueuedMessage("srv-9")
         testScheduler.runCurrent()
         assertEquals(listOf("srv-9"), harness.api.cancelCalls.value)
-        harness.viewModel.setPendingSchedule(PendingSchedule.Preset("+1h"))
+        harness.viewModel.setPendingSchedule(PendingSchedule(3_601_000))
         harness.viewModel.setPendingSchedule(null)
         harness.api.cancelGate!!.complete(Unit)
 
@@ -1621,7 +1620,7 @@ class ChatViewModelInteractionTest {
     }
 
     @Test
-    fun `edit restore loses to a clear and same-preset reselection made mid-flight`() = runTest {
+    fun `edit restore loses to a clear and same-time reselection made mid-flight`() = runTest {
         val harness = InteractionHarness(this)
         harness.viewModel.start()
         harness.window().ingestSseMessages(
@@ -1633,17 +1632,17 @@ class ChatViewModelInteractionTest {
         )
         harness.viewModel.queuedRows.first { rows -> rows.any { it.id == "srv-10" } }
 
-        // The slot starts AND ends at Preset("+1h") — value equal — but the
+        // The slot starts AND ends at the same time — value equal — but the
         // clear→reselect interactions in between are newer than the Edit
         // tap, so the revision must keep the restore off the slot.
-        harness.viewModel.setPendingSchedule(PendingSchedule.Preset("+1h"))
+        harness.viewModel.setPendingSchedule(PendingSchedule(3_601_000))
         harness.viewModel.editQueuedMessage("srv-10")
         harness.viewModel.setPendingSchedule(null)
-        harness.viewModel.setPendingSchedule(PendingSchedule.Preset("+1h"))
+        harness.viewModel.setPendingSchedule(PendingSchedule(3_601_000))
 
         harness.viewModel.composer.first { it.text == "reselect same" }
         testScheduler.runCurrent()
-        assertEquals(PendingSchedule.Preset("+1h"), harness.viewModel.pendingSchedule.value)
+        assertEquals(PendingSchedule(3_601_000), harness.viewModel.pendingSchedule.value)
     }
 
     // --------------------------------------------------------- permissions --
@@ -4022,7 +4021,7 @@ class ChatViewModelInteractionTest {
         vm.setScratchlistMode(true)
         vm.composer.first { it.routesToScratchlist }
 
-        vm.setPendingSchedule(PendingSchedule.Preset("+30m"))
+        vm.setPendingSchedule(PendingSchedule(1_801_000))
         assertFalse(vm.composer.first { !it.routesToScratchlist }.routesToScratchlist)
 
         // The mode itself stayed on — only the routing followed the schedule.
@@ -4043,7 +4042,7 @@ class ChatViewModelInteractionTest {
         val vm = harness.viewModel
 
         vm.setScratchlistMode(true)
-        vm.setPendingSchedule(PendingSchedule.Preset("+30m"))
+        vm.setPendingSchedule(PendingSchedule(1_801_000))
         val pending = vm.composer.first { !it.routesToScratchlist && it.scratchlistMode }
         assertFalse(pending.routesToScratchlist, "Send still delivers the scheduled message")
         assertTrue(pending.scratchlistMode, "the mode itself is still on — this is what the toggle shows")
@@ -4051,7 +4050,7 @@ class ChatViewModelInteractionTest {
         vm.toggleScratchlistMode()
         assertFalse(vm.composerScratchlistMode.value, "the toggle leaves the mode while the schedule stays pending")
         assertFalse(vm.composer.first { !it.scratchlistMode }.scratchlistMode, "and the composer state follows")
-        assertEquals(PendingSchedule.Preset("+30m"), vm.pendingSchedule.value)
+        assertEquals(PendingSchedule(1_801_000), vm.pendingSchedule.value)
     }
 
     @Test
@@ -4687,7 +4686,7 @@ class ChatViewModelInteractionTest {
         )
         vm.composer.first { it.isRestoringAttachments }
 
-        vm.setPendingSchedule(PendingSchedule.Preset("+30m"))
+        vm.setPendingSchedule(PendingSchedule(1_801_000))
         assertNull(vm.pendingSchedule.value, "cannot arm a schedule while promoted attachments are loading")
 
         fetchGate.complete(Unit)

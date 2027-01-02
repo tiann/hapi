@@ -72,6 +72,9 @@ data class AgentQuotaBucket(
     val remainingPercent: Double,
     val usedPercent: Double,
     val resetsAt: Long? = null,
+    val window: String? = null,
+    /** The model or model family the limit belongs to; null for the whole account. */
+    val group: String? = null,
 )
 
 @Serializable
@@ -85,6 +88,10 @@ data class AgentQuotaAccount(
     val creditsLabel: String? = null,
     val note: String? = null,
 )
+
+/** `GET /api/machines/:id/agent-quotas`. */
+@Serializable
+data class AgentQuotasResponse(val accounts: List<AgentQuotaAccount>)
 
 @Serializable
 data class UsageMachineQuotas(

@@ -42,7 +42,7 @@ const CLAUDE_INIT_REQ_ID = 'hapi-claude-quota-init'
 const CLAUDE_STATUS_REQ_ID = 'hapi-claude-quota-status'
 const CLAUDE_USAGE_REQ_ID = 'hapi-claude-quota-usage'
 // Plan windows read from the CLI `get_usage` control request, in display order.
-const CLAUDE_USAGE_WINDOW_KEYS = ['five_hour', 'seven_day'] as const
+const CLAUDE_USAGE_WINDOW_KEYS = ['five_hour', 'seven_day', 'seven_day_opus', 'seven_day_sonnet'] as const
 
 type RecordValue = Record<string, unknown>
 
@@ -204,6 +204,7 @@ type PersistedLiveQuotaState = {
 
 let cachedResponse: { startedAt: number; expiresAt: number; response: AgentQuotasResponse } | null = null
 let inflightPromise: Promise<AgentQuotasResponse> | null = null
+let inflightStartedAt = 0
 const liveClaudeBuckets = new Map<string, LiveClaudeBucketRecord>()
 let liveAgyTierLabel: string | null = null
 // The latest finished read, good or failed, reused by ordinary polls until it expires.
@@ -424,8 +425,10 @@ export function recordCodexRateLimitsUpdate(params: unknown, env: NodeJS.Process
     }
 }
 
-function describeClaudeRateLimitWindow(rateLimitType: string): { window: string; label: string } {
+function describeClaudeRateLimitWindow(rateLimitType: string): { window: string; label: string; group: string | null } {
     const lowerType = rateLimitType.toLowerCase()
+    // The model of a single-model weekly limit, which keeps it apart from the account-wide windows.
+    const group = lowerType.startsWith('seven_day_') ? lowerType.slice('seven_day_'.length) : null
     const window = lowerType.includes('5h') || lowerType.includes('five_hour')
         ? '5h'
         : lowerType.includes('7d') || lowerType.includes('seven_day') || lowerType.includes('week')
@@ -434,9 +437,9 @@ function describeClaudeRateLimitWindow(rateLimitType: string): { window: string;
     const label = window === '5h'
         ? '5h window'
         : window === 'weekly'
-            ? 'Weekly (7d)'
+            ? `Weekly (7d${group ? `, ${group}` : ''})`
             : `Limit (${rateLimitType})`
-    return { window, label }
+    return { window, label, group }
 }
 
 export function recordClaudeRateLimitEvent(
@@ -475,12 +478,12 @@ export function recordClaudeRateLimitEvent(
         ? 100
         : clampPercent(effectiveUtilization <= 1 ? effectiveUtilization * 100 : effectiveUtilization)
     const remainingPercent = clampPercent(100 - usedPercent)
-    const { window, label } = describeClaudeRateLimitWindow(rateLimitType)
+    const { window, label, group } = describeClaudeRateLimitWindow(rateLimitType)
 
     const bucketRecord: LiveClaudeBucketRecord = {
         id: `claude-${rateLimitType}`,
         label,
-        group: null,
+        group,
         window,
         usedPercent,
         remainingPercent,
@@ -962,16 +965,22 @@ export function extractClaudeUsageBuckets(rateLimits: unknown): AgentQuotaBucket
     const record = asRecord(rateLimits)
     if (!record) return []
     const buckets: AgentQuotaBucket[] = []
-    for (const key of CLAUDE_USAGE_WINDOW_KEYS) {
-        const entry = asRecord(record[key])
+    const windows = new Map<string, unknown>(CLAUDE_USAGE_WINDOW_KEYS.map((key) => [key, record[key]]))
+    // Newer models list their weekly limit here, e.g. { display_name: 'Fable', utilization, resets_at }.
+    for (const item of Array.isArray(record.model_scoped) ? record.model_scoped : []) {
+        const model = asNonEmptyString(asRecord(item)?.display_name)
+        if (model) windows.set(`seven_day_${model.toLowerCase()}`, item)
+    }
+    for (const [key, value] of windows) {
+        const entry = asRecord(value)
         const utilization = asFiniteNumber(entry?.utilization)
         if (!entry || utilization === null) continue
         const usedPercent = clampPercent(utilization)
-        const { window, label } = describeClaudeRateLimitWindow(key)
+        const { window, label, group } = describeClaudeRateLimitWindow(key)
         buckets.push({
             id: `claude-${key}`,
             label,
-            group: null,
+            group,
             window,
             usedPercent,
             remainingPercent: clampPercent(100 - usedPercent),
@@ -1342,7 +1351,8 @@ export async function getAgentQuotasResponse(options?: {
         return cachedResponse.response
     }
 
-    if (!refresh && inflightPromise) {
+    // A read that started before the latest limit event can miss it.
+    if (!refresh && inflightPromise && latestLiveUpdateAt <= inflightStartedAt) {
         return await inflightPromise
     }
 
@@ -1374,6 +1384,7 @@ export async function getAgentQuotasResponse(options?: {
     })
 
     inflightPromise = promise
+    inflightStartedAt = startedAt
     return await promise
 }
 

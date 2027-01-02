@@ -1358,9 +1358,9 @@ struct ChatInteractorTests {
 
     // MARK: Scheduled send
 
-    @Test func presetScheduleResolvesAtSendAndQueuesWithoutSteer() async throws {
+    @Test func scheduledSendQueuesWithoutSteer() async throws {
         let harness = try await ChatInteractionHarness(detail: chatDetail(thinking: true))
-        harness.interactor.setPendingSchedule(.delay(minutes: 30))
+        harness.interactor.setPendingSchedule(PendingSchedule(ms: 1_801_000))
         harness.interactor.setComposerText("ship it")
 
         harness.interactor.sendMessage(as: .steer)
@@ -1379,16 +1379,14 @@ struct ChatInteractorTests {
         let harness = try await ChatInteractionHarness()
         harness.interactor.setComposerText("later")
 
-        harness.interactor.setPendingSchedule(.at(1_000 - 31_000))
+        harness.interactor.setPendingSchedule(PendingSchedule(ms: 1_000))
         harness.interactor.sendMessage()
         #expect(harness.events.contains(.notice("Scheduled time must be in the future")))
 
-        harness.interactor.setPendingSchedule(.at(1_000 + 8 * 24 * 60 * 60_000))
+        harness.interactor.setPendingSchedule(PendingSchedule(ms: 1_000 + 8 * 24 * 60 * 60_000))
         harness.interactor.sendMessage()
         #expect(harness.events.contains(.notice("Scheduled sends can be at most 7 days ahead")))
 
-        // Within the 30 s grace a minute-resolution pick still goes out.
-        #expect(PendingSchedule.validate(1_000 - 29_000, now: 1_000) == nil)
         #expect(harness.interactor.composerText == "later")
         #expect(harness.interactor.pendingSchedule != nil)
         try? await Task.sleep(for: .milliseconds(30))

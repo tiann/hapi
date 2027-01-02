@@ -303,9 +303,10 @@ struct ChatComposerView: View {
             }
         }
         .sheet(isPresented: $schedulePickerOpen) {
-            ScheduleTimeSheet { date in
-                interactor.setPendingSchedule(.at(Int(date.timeIntervalSince1970 * 1000)))
-            }
+            ScheduleTimeSheet(
+                limitResetAt: { await interactor.limitResetAt(usageModel: contextMetrics?.model) },
+                onSchedule: { interactor.setPendingSchedule(PendingSchedule(ms: $0)) }
+            )
         }
         .sheet(isPresented: $skillsPickerOpen) {
             SessionSkillsSheet(skills: skills) { skill in
@@ -470,32 +471,14 @@ struct ChatComposerView: View {
         }
     }
 
-    /// Web clock: relative presets (resolved at Send) or a specific time
-    /// within 7 days. Unavailable with attachments — the hub rejects them.
+    /// Opens the send-time sheet; the chip above the input clears a choice.
+    /// Unavailable with attachments — the hub rejects them.
     private func scheduleButton(hasAttachments: Bool) -> some View {
-        let active = interactor.pendingSchedule != nil
-        return Menu {
-            Section("Schedule send") {
-                ForEach(PendingSchedule.presets, id: \.self) { preset in
-                    Button(ScheduledSendChip.presetLabel(preset)) {
-                        interactor.setPendingSchedule(preset)
-                    }
-                }
-                Button("Pick a Time…", systemImage: "calendar") {
-                    schedulePickerOpen = true
-                }
-            }
-            if active {
-                Button("Don't Schedule", systemImage: "xmark") {
-                    interactor.setPendingSchedule(nil)
-                }
-            }
+        Button {
+            schedulePickerOpen = true
         } label: {
-            toolGlyph("clock", active: active ? AnyShapeStyle(.tint) : nil)
+            toolGlyph("clock", active: interactor.pendingSchedule != nil ? AnyShapeStyle(.tint) : nil)
         }
-        // Menu labels inherit the accent as their foreground, which tints
-        // the relative `.secondary` style and reads as "on".
-        .menuStyle(.button)
         .buttonStyle(.plain)
         .disabled(hasAttachments || interactor.scratchlistBusy)
         .accessibilityLabel("Schedule send")
@@ -949,30 +932,19 @@ private struct SlashCommandList: View {
     }
 }
 
+private func scheduledTimeLabel(_ ms: Int) -> String {
+    Date(timeIntervalSince1970: Double(ms) / 1000).formatted(date: .abbreviated, time: .shortened)
+}
+
 /// The pending send time above the input, with × to send normally again.
 private struct ScheduledSendChip: View {
     let schedule: PendingSchedule
     let onClear: () -> Void
 
-    static func presetLabel(_ schedule: PendingSchedule) -> String {
-        switch schedule {
-        case .delay(let minutes) where minutes % 60 == 0:
-            let hours = minutes / 60
-            return hours == 1
-                ? String(localized: "In 1 hour")
-                : String(format: String(localized: "In %lld hours"), Int64(hours))
-        case .delay(let minutes):
-            return String(format: String(localized: "In %lld minutes"), Int64(minutes))
-        case .at(let ms):
-            return Date(timeIntervalSince1970: Double(ms) / 1000)
-                .formatted(date: .abbreviated, time: .shortened)
-        }
-    }
-
     var body: some View {
         HStack(spacing: 6) {
             Image(systemName: "clock")
-            Text(String(format: String(localized: "Scheduled · %@"), Self.presetLabel(schedule)))
+            Text(String(format: String(localized: "Scheduled · %@"), scheduledTimeLabel(schedule.ms)))
                 .lineLimit(1)
             Spacer(minLength: 4)
             Button(action: onClear) {
@@ -993,19 +965,34 @@ private struct ScheduledSendChip: View {
     }
 }
 
-/// Specific send time: now through the hub's 7-day limit.
+/// Send after the usage limit resets, or at a custom time within the hub's
+/// 7-day limit.
 private struct ScheduleTimeSheet: View {
     @Environment(\.dismiss) private var dismiss
-    let onSchedule: (Date) -> Void
-    @State private var date = Date().addingTimeInterval(30 * 60)
+    /// When the session's limit resets; nil when unknown. Read on each opening.
+    let limitResetAt: @MainActor () async -> Int?
+    let onSchedule: (Int) -> Void
+    /// The full hour closest to one hour from now.
+    @State private var date = Calendar.current.dateInterval(of: .hour, for: Date().addingTimeInterval(90 * 60))?.start ?? Date()
+    @State private var loadingReset = true
+    @State private var sendAfterReset: Int?
 
     var body: some View {
         let now = Date()
         NavigationStack {
             Form {
+                if loadingReset || sendAfterReset != nil {
+                    Button {
+                        if let sendAfterReset { schedule(sendAfterReset) }
+                    } label: {
+                        LabeledContent("After limit reset", value: sendAfterReset.map(scheduledTimeLabel) ?? "…")
+                    }
+                    .disabled(loadingReset)
+                    .accessibilityIdentifier("chat.schedule-after-reset")
+                }
                 Section {
                     DatePicker(
-                        "Send at",
+                        "Custom time",
                         selection: $date,
                         in: now...now.addingTimeInterval(TimeInterval(PendingSchedule.maxDays * 24 * 60 * 60)),
                         displayedComponents: [.date, .hourAndMinute]
@@ -1023,13 +1010,23 @@ private struct ScheduleTimeSheet: View {
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Schedule") {
-                        onSchedule(date)
-                        dismiss()
+                        schedule(Int(date.timeIntervalSince1970 * 1000))
                     }
                 }
             }
         }
         .presentationDetents([.large])
+        .task {
+            // 1 to 5 minutes, so sessions waiting for the same reset do not all send at once.
+            sendAfterReset = await limitResetAt().map { $0 + Int.random(in: 60_000...300_000) }
+                .flatMap { PendingSchedule.validate($0, now: Int(Date().timeIntervalSince1970 * 1000)) == nil ? $0 : nil }
+            loadingReset = false
+        }
+    }
+
+    private func schedule(_ ms: Int) {
+        onSchedule(ms)
+        dismiss()
     }
 }
 

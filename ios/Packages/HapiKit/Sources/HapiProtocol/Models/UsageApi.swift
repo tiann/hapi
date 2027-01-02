@@ -133,6 +133,11 @@ public struct SqliteStorageUsageResponse: Codable, Equatable, Sendable {
     }
 }
 
+/// Body of `GET /api/machines/:id/agent-quotas`.
+public struct AgentQuotasResponse: Decodable, Sendable {
+    public let accounts: [UsageQuotasResponse.Account]
+}
+
 /// Live CLI account limits. Percentages use the 0...100 scale independently
 /// of token totals, and reset timestamps are Unix milliseconds.
 public struct UsageQuotasResponse: Decodable, Sendable {
@@ -203,6 +208,8 @@ public struct UsageQuotasResponse: Decodable, Sendable {
         public let id: String
         public let label: String
         public let window: String?
+        /// The model or model family the limit belongs to; nil for the whole account.
+        public let group: String?
         public let remainingPercent: Double
         public let usedPercent: Double
         public let resetsAt: Double?
@@ -211,6 +218,7 @@ public struct UsageQuotasResponse: Decodable, Sendable {
             id: String,
             label: String,
             window: String? = nil,
+            group: String? = nil,
             remainingPercent: Double,
             usedPercent: Double,
             resetsAt: Double? = nil
@@ -218,6 +226,7 @@ public struct UsageQuotasResponse: Decodable, Sendable {
             self.id = id
             self.label = label
             self.window = window
+            self.group = group
             self.remainingPercent = remainingPercent
             self.usedPercent = usedPercent
             self.resetsAt = resetsAt

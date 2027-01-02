@@ -50,7 +50,6 @@ import {
 } from '@/lib/composerDictateShortcut'
 import { codexModelAdvertisesFastTier, getEffectiveCodexServiceTier } from '@/components/AssistantChat/codexFastMode'
 import type { PendingSchedule } from '@/components/AssistantChat/ScheduleTimePicker'
-import { resolvePendingSchedule } from '@/components/AssistantChat/ScheduleTimePicker'
 import { HappyThread } from '@/components/AssistantChat/HappyThread'
 import { QueuedMessagesBar } from '@/components/AssistantChat/QueuedMessagesBar'
 import { getCodexQuestionSubmission, isHiddenCodexQuestionSubmission, useCodexQuestionSubmission, type CodexQuestionSubmission } from '@/components/ToolCard/CodexQuestionSubmission'
@@ -266,19 +265,6 @@ export function shouldClearReasoningEffortForModelChange(args: {
             args.model,
             args.previousModelReasoningEffort
         ) === false
-}
-
-/**
- * Returns whether a PendingSchedule should trigger an auto-clear timer.
- *
- * Only 'absolute' schedules expire (the chosen instant passes).
- * 'preset' schedules are relative to send time and have no fixed expiry.
- *
- * Used both by the auto-clear useEffect and by unit tests, so a future
- * variant of PendingSchedule only needs to update this single helper.
- */
-export function shouldAutoClearPendingSchedule(pending: PendingSchedule | null): boolean {
-    return pending !== null && pending.type === 'absolute'
 }
 
 /**
@@ -2242,9 +2228,7 @@ function SessionChatInner(props: SessionChatProps) {
 
     // Scheduled message state — lifted here so useHappyRuntime can read the ref.
     //
-    // pendingSchedule holds what the user selected (preset or absolute ms).
-    // The ref is read at send time; resolvePendingSchedule converts it to an
-    // absolute epoch-ms using Date.now() at that moment (send-time base for presets).
+    // pendingSchedule holds the time the user picked. The ref is read at send time.
     const [pendingSchedule, setPendingSchedule] = useState<PendingSchedule | null>(null)
     const [pendingScheduleRevision, setPendingScheduleRevision] = useState(0)
     const updatePendingSchedule = useCallback((next: PendingSchedule | null) => {
@@ -2281,16 +2265,11 @@ function SessionChatInner(props: SessionChatProps) {
         props.onClearSendError?.()
     }, [props.onClearSendError])
 
-    // Auto-clear absolute-type pendingSchedule when the chosen time expires so
-    // the composer clock button doesn't stay active past the scheduled instant.
-    // Preset-type schedules are relative so they don't expire until send — the
-    // shouldAutoClearPendingSchedule predicate is the single source of truth so
-    // adding a new PendingSchedule variant only needs to update that helper.
+    // Auto-clear pendingSchedule when the chosen time expires so the composer
+    // clock button doesn't stay active past the scheduled instant.
     useEffect(() => {
-        if (!shouldAutoClearPendingSchedule(pendingSchedule)) return
-        // Narrowed to 'absolute' by the predicate above.
-        const ms = (pendingSchedule as Extract<PendingSchedule, { type: 'absolute' }>).ms
-        const remaining = ms - Date.now()
+        if (!pendingSchedule) return
+        const remaining = pendingSchedule.ms - Date.now()
         if (remaining <= 0) {
             updatePendingSchedule(null)
             return

@@ -12,28 +12,24 @@ beforeEach(() => {
 })
 
 describe('queued-edit-recovery', () => {
-    it('drops invalid persisted schedules and rewrites the sanitized cache', async () => {
+    it('drops records without text and keeps the text when a schedule is unreadable', async () => {
+        const record = {
+            id: 'old',
+            text: 'queued edit',
+            pendingSchedule: { type: 'preset', preset: '+30m' },
+            composerTextAtEdit: '',
+            pendingScheduleAtEdit: { type: 'absolute', ms: null },
+        }
         sessionStorage.setItem(STORAGE_KEY, JSON.stringify({
-            badPreset: {
-                id: 'bad-preset',
-                text: 'text',
-                pendingSchedule: { type: 'preset', preset: '+99m' },
-                composerTextAtEdit: '',
-                pendingScheduleAtEdit: null,
-            },
-            badAbsolute: {
-                id: 'bad-absolute',
-                text: 'text',
-                pendingSchedule: { type: 'absolute', ms: Infinity },
-                composerTextAtEdit: '',
-                pendingScheduleAtEdit: null,
-            },
+            'session-1': record,
+            noText: { ...record, text: null },
         }))
 
         const store = await loadStore()
-        expect(store.getQueuedEditRecovery('badPreset')).toBeNull()
-        expect(store.getQueuedEditRecovery('badAbsolute')).toBeNull()
-        expect(sessionStorage.getItem(STORAGE_KEY)).toBe('{}')
+        const kept = { ...record, pendingSchedule: null, pendingScheduleAtEdit: null }
+        expect(store.getQueuedEditRecovery('session-1')).toEqual(kept)
+        expect(store.getQueuedEditRecovery('noText')).toBeNull()
+        expect(JSON.parse(sessionStorage.getItem(STORAGE_KEY)!)).toEqual({ 'session-1': kept })
     })
 
     it('notifies session listeners and returns isolated recovery copies', async () => {
@@ -43,7 +39,7 @@ describe('queued-edit-recovery', () => {
 
         store.saveQueuedEditRecovery('session-1', {
             text: 'queued edit',
-            pendingSchedule: { type: 'preset', preset: '+30m' },
+            pendingSchedule: { type: 'absolute', ms: 1_700_000_000_000 },
             composerTextAtEdit: 'before edit',
             pendingScheduleAtEdit: null,
         })
@@ -53,7 +49,7 @@ describe('queued-edit-recovery', () => {
         expect(store.beginQueuedOperation('session-1')).toBeNull()
         const first = store.getQueuedEditRecovery('session-1')!
         first.pendingSchedule = null
-        expect(store.getQueuedEditRecovery('session-1')?.pendingSchedule).toEqual({ type: 'preset', preset: '+30m' })
+        expect(store.getQueuedEditRecovery('session-1')?.pendingSchedule).toEqual({ type: 'absolute', ms: 1_700_000_000_000 })
 
         unsubscribe()
         store.saveQueuedEditRecovery('session-1', {

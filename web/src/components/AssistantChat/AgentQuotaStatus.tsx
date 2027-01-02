@@ -244,6 +244,12 @@ function useNow(intervalMs: number): number {
     return now
 }
 
+/** The model that decides which quota group applies: the chosen one, else the one in use. */
+export function resolveQuotaModel(model: string | null | undefined, contextModel: string | null | undefined) {
+    const trimmed = model?.trim()
+    return trimmed && trimmed.toLowerCase() !== 'default' ? trimmed : contextModel
+}
+
 /** Compact plan-quota readout (5h / 7d used + reset countdown) shown next to the context meter. */
 export function AgentQuotaStatus(props: {
     machineId: string

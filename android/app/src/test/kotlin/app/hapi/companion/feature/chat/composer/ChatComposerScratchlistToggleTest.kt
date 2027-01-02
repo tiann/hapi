@@ -77,7 +77,7 @@ class ChatComposerScratchlistToggleTest {
 
     @Test
     fun `the toggle shows the mode itself while a pending schedule keeps Send a chat message`() {
-        mount(scratchlistMode = true, pendingSchedule = PendingSchedule.Preset("+30m"))
+        mount(scratchlistMode = true, pendingSchedule = PendingSchedule(1_761_000_000_000))
         val toggle = compose.onNodeWithContentDescription(label)
         toggle.assertIsDisplayed()
         toggle.assertIsOn()

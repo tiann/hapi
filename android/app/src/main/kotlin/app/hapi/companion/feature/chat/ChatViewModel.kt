@@ -11,6 +11,7 @@ import app.hapi.companion.feature.share.SharedFile
 import app.hapi.companion.feature.share.SharedFileStatus
 import app.hapi.companion.feature.chat.blocks.planProposalMarkdown
 import app.hapi.companion.feature.chat.composer.ChatDrafts
+import app.hapi.companion.feature.chat.composer.LimitReset
 import app.hapi.companion.feature.chat.composer.MentionSuggestion
 import app.hapi.companion.feature.chat.composer.Mentions
 import app.hapi.companion.feature.chat.composer.PendingSchedule
@@ -515,9 +516,9 @@ sealed interface PermissionAction {
  *
  * B-M16b adds:
  * - **Scheduled send** ([pendingSchedule]/[setPendingSchedule]): the composer
- *   clock pick (web `ScheduleTimePicker`) resolves `scheduledAt` at the send
- *   instant inside [sendMessage] (a pending pick downgrades steer to queue),
- *   absolute picks auto-clear when their instant passes, and the queued
+ *   clock pick (web `ScheduleTimePicker`) becomes `scheduledAt` in
+ *   [sendMessage] (a pending pick downgrades steer to queue), picks
+ *   auto-clear when their instant passes, and the queued
  *   bar's Edit re-arms a future fire time as a new pick
  *   (`computeEditPendingSchedule`).
  *
@@ -784,9 +785,8 @@ class ChatViewModel(
 
     /**
      * Pending scheduled-send pick (B-M16b, web SessionChat `pendingSchedule`):
-     * null = immediate send; a pick makes the next Send carry
-     * `scheduledAt` resolved at the send instant. Owned here so the queued
-     * bar's Edit can re-arm it ([editQueuedMessage]) and the expiry auto-clear
+     * null = immediate send; a pick makes the next Send carry its time as
+     * `scheduledAt`. Owned here so the queued bar's Edit can re-arm it ([editQueuedMessage]) and the expiry auto-clear
      * below survives UI recomposition.
      */
     private val mutablePendingSchedule = MutableStateFlow<PendingSchedule?>(null)
@@ -817,6 +817,9 @@ class ChatViewModel(
      * can never clear a newer pick). Guarded by [scheduleMutex].
      */
     private val scheduleMutex = Mutex()
+
+    /** Model of the last message with usage: the session's model when it runs on the default one. */
+    @Volatile private var latestUsageModel: String? = null
 
     /** Expiry auto-clear job for the current pick; guarded by [scheduleMutex]. */
     private var pendingScheduleExpiryJob: Job? = null
@@ -2121,12 +2124,9 @@ class ChatViewModel(
     /**
      * Schedule-picker selection / clock-button clear (B-M16b). Mirrors the
      * web SessionChat `updatePendingSchedule`: every call — including clears
-     * — bumps [pendingScheduleRevision], and absolute picks also arm an
-     * expiry auto-clear (a pick whose instant passes stops highlighting the
-     * clock instead of silently scheduling into the past; a within-grace
-     * past pick — still valid at validation time — clears immediately, the
-     * web's exact `remaining <= 0` behavior). Presets are send-relative and
-     * never expire on a timer.
+     * — bumps [pendingScheduleRevision], and a pick also arms an expiry
+     * auto-clear (a pick whose instant passes stops highlighting the clock
+     * instead of silently scheduling into the past).
      *
      * Mutual exclusion (wire: `scheduledAt` excludes attachments): arming a
      * pick while the tray holds any chip is REJECTED here. The clock button
@@ -2152,6 +2152,26 @@ class ChatViewModel(
     }
 
     /**
+     * When the limit that can stop this session resets; null when unknown.
+     * Every call reads anew, so a limit that was hit a moment ago counts.
+     */
+    suspend fun limitResetAt(): Long? {
+        val detail = currentDetail() ?: return null
+        val machineId = detail.metadata?.machineId ?: return null
+        val flavor = currentFlavor()
+        if (flavor !in LimitReset.AGENTS) return null
+        val accounts = try {
+            api.getMachineAgentQuotas(machineId).accounts
+        } catch (cancellation: CancellationException) {
+            throw cancellation
+        } catch (_: Exception) {
+            return null
+        }
+        val model = detail.model?.takeUnless { it.isBlank() || it == "default" } ?: latestUsageModel
+        return LimitReset.nextResetAt(accounts, flavor, model, now())
+    }
+
+    /**
      * The transition itself — caller must hold [scheduleMutex]. Atomic by
      * construction: the value swap, the revision bump and the expiry-job
      * registration happen with no interleaving point between them.
@@ -2162,9 +2182,8 @@ class ChatViewModel(
         pendingScheduleExpiryJob = null
         mutablePendingSchedule.value = pending
         val armedRevision = pendingScheduleRevision.incrementAndGet()
-        if (!ScheduleSend.shouldAutoClearPendingSchedule(pending)) return
-        val ms = (pending as PendingSchedule.Absolute).ms
-        val remaining = ms - now()
+        if (pending == null) return
+        val remaining = pending.ms - now()
         if (remaining <= 0) {
             mutablePendingSchedule.value = null
             return
@@ -2215,11 +2234,9 @@ class ChatViewModel(
      * an unsettled chip (uploading/failed) blocks the send with a notice.
      * Text may be empty when attachments exist (wire: text OR attachments).
      *
-     * B-M16b: a pending schedule resolves here, at the send instant (web
-     * `resolvePendingSchedule(pending, Date.now())`) — presets are relative to
-     * the Send tap. A pending pick also downgrades a steer long-press to
-     * queue: the wire forbids `scheduledAt` + steer and the web forces the
-     * send intent to 'default' while a schedule is pending. The pick is
+     * B-M16b: a pending schedule becomes the message's `scheduledAt`. It also
+     * downgrades a steer long-press to queue: the wire forbids
+     * `scheduledAt` + steer and the web forces the send intent to 'default' while a schedule is pending. The pick is
      * cleared with the draft once the send consumes it.
      */
     fun sendMessage(steer: Boolean? = null) {
@@ -2243,7 +2260,7 @@ class ChatViewModel(
             return
         }
         val text = composerDraft.value.text.trim()
-        val scheduledAt = ScheduleSend.resolvePendingSchedule(mutablePendingSchedule.value, now())
+        val scheduledAt = mutablePendingSchedule.value?.ms
         // Mutual exclusion, checked BEFORE the draft clears or the tray
         // consumes: a scheduled send cannot carry attachments on the wire,
         // and the pre-consume order keeps both recoverable — the chips stay
@@ -3745,6 +3762,7 @@ class ChatViewModel(
         // open and syncTail) — still "loading", never a flash of empty state.
         val syncSettled = !window.isSyncingTail && window.syncGeneration > 0
         val flavor = inputs.detail?.metadata?.flavor ?: inputs.summary?.metadata?.flavor
+        latestUsageModel = reduced.latestUsage?.model
         // Composer-strip context readout rides the session-level usage
         // projection; the window falls back to a flavor/model estimate when
         // the usage signal omits one.

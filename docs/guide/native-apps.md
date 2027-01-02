@@ -172,8 +172,8 @@ JSON. On Android, the chat composer includes `$` skills autocomplete; Android
 does not yet include the remote terminal, fork, rewind or JSON export UI.
 Session history actions also depend on the agent's capabilities.
 Both apps display existing scheduled messages and can schedule new ones: the
-composer's clock schedules a text-only send up to 7 days ahead (relative
-presets or a specific time).
+composer's clock schedules a text-only send up to 7 days ahead (after
+the usage limit resets, or at a custom time).
 Android's full-text file export is a reader action,
 separate from exporting an entire session.
 

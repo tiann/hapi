@@ -7,7 +7,8 @@ import { useTranslation } from '@/lib/use-translation'
 import { ScheduleIcon } from '@/components/icons'
 import { AttachmentPicker } from './AttachmentPicker'
 import { ScheduleTimePicker } from './ScheduleTimePicker'
-import type { PendingSchedule } from './ScheduleTimePicker'
+import type { PendingSchedule, ScheduleQuotaSource } from './ScheduleTimePicker'
+import { formatShortScheduledTime } from '@/lib/scheduledTime'
 import { useFue } from '@/lib/use-fue'
 import { FueCallout, FueDot } from '@/components/Fue'
 import { Children, isValidElement, useCallback, useEffect, useRef, useState, type ReactElement, type ReactNode, type Ref } from 'react'
@@ -896,6 +897,7 @@ export function ComposerButtons(props: {
     pendingSchedule?: PendingSchedule | null
     onSchedule?: (pending: PendingSchedule) => void
     onClearSchedule?: () => void
+    scheduleQuotaSource?: ScheduleQuotaSource | null
     // The backend rejects scheduled-send + attachment combinations (the per-CLI
     // upload directory is torn down before a mature emit could read the files).
     // The composer must surface that constraint at UI time so the user never
@@ -952,6 +954,8 @@ export function ComposerButtons(props: {
     const scheduleButtonRef = useRef<HTMLButtonElement>(null)
 
     const hasSchedule = props.pendingSchedule != null
+    const scheduleTime = props.pendingSchedule ? formatShortScheduledTime(props.pendingSchedule.ms) : null
+    const scheduleLabel = scheduleTime ? t('composer.scheduleCancel', { time: scheduleTime }) : t('composer.scheduleSend')
     const hasAttachments = props.hasAttachments ?? false
     const attachmentsEnabled = props.attachmentsEnabled ?? true
     const toolbarJustifyContent = getComposerToolbarJustifyContent(layout.mode)
@@ -1162,8 +1166,8 @@ export function ComposerButtons(props: {
                         <button
                             ref={scheduleButtonRef}
                             type="button"
-                            aria-label={t('composer.scheduleSend')}
-                            title={t('composer.scheduleSend')}
+                            aria-label={scheduleLabel}
+                            title={scheduleLabel}
                             disabled={props.controlsDisabled || hasAttachments}
                             onClick={() => {
                                 if (hasSchedule && props.onClearSchedule) {
@@ -1172,13 +1176,14 @@ export function ComposerButtons(props: {
                                     setShowSchedulePicker((v) => !v)
                                 }
                             }}
-                            className={`flex h-8 w-8 items-center justify-center rounded-full transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${
+                            className={`flex h-8 items-center justify-center rounded-full transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${
                                 hasSchedule
-                                    ? 'bg-blue-500 text-white hover:bg-blue-600'
-                                    : 'text-[var(--app-fg)]/60 hover:bg-[var(--app-bg)] hover:text-[var(--app-fg)]'
+                                    ? 'gap-1 whitespace-nowrap bg-blue-500 px-2 text-xs font-medium text-white hover:bg-blue-600'
+                                    : 'w-8 text-[var(--app-fg)]/60 hover:bg-[var(--app-bg)] hover:text-[var(--app-fg)]'
                             }`}
                         >
-                            <ScheduleIcon className="h-[18px] w-[18px]" />
+                            <ScheduleIcon className="h-[18px] w-[18px] shrink-0" />
+                            {scheduleTime}
                         </button>
                         {showSchedulePicker && (
                             <ScheduleTimePicker
@@ -1188,7 +1193,7 @@ export function ComposerButtons(props: {
                                     setShowSchedulePicker(false)
                                 }}
                                 onClose={() => setShowSchedulePicker(false)}
-                                pendingSchedule={props.pendingSchedule}
+                                quotaSource={props.scheduleQuotaSource}
                             />
                         )}
                     </div>

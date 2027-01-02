@@ -20,31 +20,19 @@ const listeners = new Map<string, Set<() => void>>()
 const pendingOperationTokens = new Map<string, QueuedOperationToken>()
 const pendingOperationListeners = new Map<string, Set<() => void>>()
 
-const PRESETS = new Set<Extract<PendingSchedule, { type: 'preset' }>['preset']>([
-    '+5m',
-    '+30m',
-    '+1h',
-    '+4h',
-])
-
 function clonePendingSchedule(schedule: PendingSchedule | null): PendingSchedule | null {
-    if (schedule === null) return null
-    return schedule.type === 'preset'
-        ? { type: 'preset', preset: schedule.preset }
-        : { type: 'absolute', ms: schedule.ms }
+    return schedule && { ...schedule }
 }
 
 function isPendingSchedule(value: unknown): value is PendingSchedule {
     if (!value || typeof value !== 'object') return false
     const record = value as Record<string, unknown>
-    return (record.type === 'preset' && typeof record.preset === 'string' && PRESETS.has(record.preset as never))
-        || (record.type === 'absolute' && typeof record.ms === 'number' && Number.isFinite(record.ms))
+    return record.type === 'absolute' && typeof record.ms === 'number' && Number.isFinite(record.ms)
 }
 
-function parsePendingSchedule(value: unknown): PendingSchedule | null | undefined {
-    if (value === null) return null
-    if (!isPendingSchedule(value)) return undefined
-    return clonePendingSchedule(value)
+// An unreadable schedule becomes "none", so it never costs the queued text.
+function parsePendingSchedule(value: unknown): PendingSchedule | null {
+    return isPendingSchedule(value) ? clonePendingSchedule(value) : null
 }
 
 function hydrate(): RecoveryMap {
@@ -79,8 +67,6 @@ function hydrate(): RecoveryMap {
                 ||
                 typeof record.text !== 'string'
                 || typeof record.composerTextAtEdit !== 'string'
-                || pendingSchedule === undefined
-                || pendingScheduleAtEdit === undefined
             ) {
                 sanitized = true
                 continue
