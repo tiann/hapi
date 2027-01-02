@@ -14,6 +14,11 @@ describe('Claude session title fallback', () => {
         expect(title).toBe('a'.repeat(79) + '…')
     })
 
+    it('does not cut an emoji in half at the length limit', () => {
+        const title = createSessionTitleFallback('a'.repeat(78) + '😀' + 'b'.repeat(20))
+        expect(title).toBe('a'.repeat(78) + '…')
+    })
+
     it('writes a summary when no title exists', () => {
         const updateMetadata = vi.fn((handler) => handler({}))
 
