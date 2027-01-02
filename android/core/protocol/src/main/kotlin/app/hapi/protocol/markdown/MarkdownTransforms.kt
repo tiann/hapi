@@ -277,11 +277,12 @@ object MarkdownTransforms {
     /**
      * Same alternation as the web `PATH_PATTERN`:
      * 1. prefixed paths -- `C:\`/`C:/`, `./`, or `segment/` -- lazily up to a dotted
-     *    extension (1-12 alphanumerics or `lock`), optional `:line(:col)` suffix;
+     *    extension (1-12 alphanumerics or `lock`) that ends the path, so not `.test` in
+     *    `a/b.test.ts`, optional `:line(:col)` suffix;
      * 2. bare `name.ext`, optional `:line(:col)` suffix.
      */
     private val PATH_PATTERN = Regex(
-        """(?:[A-Za-z]:[\\/]|\./|[A-Za-z0-9_.-]+/)[^\s`"'<>]*?\.(?:[A-Za-z0-9]{1,12}|lock)(?::\d+(?::\d+)?)?|(?:[A-Za-z0-9_.-]+\.(?:[A-Za-z0-9]{1,12}|lock))(?::\d+(?::\d+)?)?"""
+        """(?:[A-Za-z]:[\\/]|\./|[A-Za-z0-9_.-]+/)[^\s`"'<>]*?\.(?:[A-Za-z0-9]{1,12}|lock)(?!\]*[.-]?[A-Za-z0-9_$/\\])(?::\d+(?::\d+)?)?|(?:[A-Za-z0-9_.-]+\.(?:[A-Za-z0-9]{1,12}|lock))(?::\d+(?::\d+)?)?"""
     )
 
     private val LINE_SUFFIX = Regex(""":(\d+)(?::(\d+))?$""")

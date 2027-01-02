@@ -59,6 +59,12 @@ struct FilePathDetectionTests {
         #expect(paths(in: "(src/a.ts)") == ["src/a.ts"])
     }
 
+    @Test func linksWholePathWithMoreThanOneDot() {
+        let text = "see web/src/App.test.tsx:42, web/vite.config.ts, docs/v1.2/intro.md and types/api.d.ts."
+        #expect(paths(in: text) == ["web/src/App.test.tsx", "web/vite.config.ts", "docs/v1.2/intro.md", "types/api.d.ts"])
+        #expect(MarkdownTransforms.detectFilePathRanges(in: text).first?.link.line == 42)
+    }
+
     @Test func linksNodeJsLikeTokens() {
         // `js` is an allowlisted extension, so `Node.js` links (web parity —
         // the allowlist exists to reject TLD lookalikes, not dotted words
@@ -97,6 +103,11 @@ struct FilePathDetectionTests {
         #expect(paths(in: "cargo build --bin foo.abcxyzqwerty").isEmpty)
     }
 
+    @Test func doesNotLinkStartOfLongerFileName() {
+        #expect(paths(in: "copy config/.env.example").isEmpty)
+        #expect(paths(in: "open dist/chart.js.map").isEmpty)
+    }
+
     // MARK: - Inline code linking
 
     @Test func linksWholeValueInlineCodePath() {
@@ -105,6 +116,11 @@ struct FilePathDetectionTests {
 
     @Test func linksBareFilenameInlineCodeWithLine() {
         #expect(MarkdownTransforms.filePathLink(forInlineCode: "README.md:12") == FilePathLink(path: "README.md", line: 12))
+    }
+
+    @Test func linksInlineCodePathWithMoreThanOneDot() {
+        #expect(MarkdownTransforms.filePathLink(forInlineCode: "web/src/App.test.tsx:42") == FilePathLink(path: "web/src/App.test.tsx", line: 42))
+        #expect(MarkdownTransforms.filePathLink(forInlineCode: "app/[...slug]/page.tsx") == FilePathLink(path: "app/[...slug]/page.tsx", line: nil))
     }
 
     @Test func linksMermaidSourceInlineCode() {
