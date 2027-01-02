@@ -302,7 +302,7 @@ final class SessionGroupListTests: XCTestCase {
         var failMember = true
         let dissolveStore = SessionGroupDissolveStore(scope: "test", defaults: nil)
         let ops = SessionGroupDissolveOperations(
-            archiveSession: { @MainActor id in
+            archiveSession: { @MainActor id, _ in
                 archived.append(id)
                 if id == "member-a" && failMember {
                     throw APIError(status: 500, code: "runner busy")
@@ -337,7 +337,7 @@ final class SessionGroupListTests: XCTestCase {
         XCTAssertTrue(prompt.description.contains("Release leader"))
 
         // First attempt fails on member-a and leaves leader running.
-        model.dissolveGroup(leaderId: "leader")
+        model.dissolveGroup(prompt)
         await waitUntil { !model.dissolvingLeaderIds.contains("leader") && model.actionError != nil }
         XCTAssertEqual(model.actionErrorTitle, String(localized: "Archive could not be confirmed"))
         XCTAssertFalse(archived.contains("leader"))
@@ -351,11 +351,46 @@ final class SessionGroupListTests: XCTestCase {
         archived.removeAll()
         model.actionError = nil
         model.actionErrorTitle = nil
-        model.dissolveGroup(leaderId: "leader")
+        model.dissolveGroup(try XCTUnwrap(model.dissolvePrompt(forLeaderId: "leader")))
         await waitUntil { !model.dissolvingLeaderIds.contains("leader") && archived == ["member-a", "leader"] }
         XCTAssertNil(model.actionError)
         XCTAssertFalse(model.canDissolveGroup(leaderId: "leader"))
         XCTAssertEqual(rowCanDissolve(in: model.listSnapshot, sessionId: "leader"), false)
         XCTAssertNil(memberBar(in: model.listSnapshot, leaderId: "leader"))
+    }
+
+    func testDissolveArchivesOnlyTheMembersTheConfirmationCounted() async throws {
+        let sessions = HomeFilterTestSessions(groupFixture())
+        var archived: [String] = []
+        let ops = SessionGroupDissolveOperations(
+            archiveSession: { @MainActor id, _ in
+                archived.append(id)
+                if let index = sessions.sessions.firstIndex(where: { $0.id == id }) {
+                    sessions.sessions[index].active = false
+                    sessions.sessions[index].metadata?.lifecycleState = SessionLifecycle.archived
+                }
+            },
+            fetchSessions: { @MainActor in sessions.sessions },
+            refreshSessions: {}
+        )
+        let model = SessionListModel(
+            sessionStore: sessions,
+            machineStore: HomeFilterTestMachines(),
+            lastSeenStore: LastSeenStore(),
+            dissolveStore: SessionGroupDissolveStore(scope: "test", defaults: nil),
+            dissolveOps: ops,
+            nowMs: { 10_000 },
+            hubUrl: "test"
+        )
+        let prompt = try XCTUnwrap(model.dissolvePrompt(forLeaderId: "leader"))
+        XCTAssertEqual(prompt.count, 3)
+
+        // Another client moves a running session into the group before the confirmation.
+        sessions.sessions.append(summary("late", name: "Late", groupLeaderId: "leader"))
+        model.dissolveGroup(prompt)
+        await waitUntil { !model.dissolvingLeaderIds.contains("leader") && model.actionError != nil }
+
+        // The leader keeps running for the member it still has.
+        XCTAssertEqual(archived.sorted(), ["member-a", "member-b"])
     }
 }

@@ -242,6 +242,16 @@ export function mergeSessionDetailSnapshot(cached: Session | undefined, incoming
     }
 }
 
+/** The cached metadata, when `incoming` was captured before a group change or rename the list already shows. */
+export function newerCachedMetadata(
+    cached: SessionSummary | undefined,
+    incoming: Pick<SessionSummary, 'metadataVersion'>
+): Partial<SessionSummary> {
+    return cached && cached.metadataVersion > incoming.metadataVersion
+        ? { metadata: cached.metadata, metadataVersion: cached.metadataVersion }
+        : {}
+}
+
 /**
  * Reconcile a (possibly delayed) REST list session against the cached list
  * summary for the same row, preferring whichever side's blocker-relevant
@@ -366,6 +376,7 @@ export function reconcileDelayedListSession(
                 thinkingRevision: priorThinkingRevision
             }
             : {}),
+        ...newerCachedMetadata(prior, incoming),
         // The pending-request fields are part of the same blocker picture:
         // keeping the newer footer while taking older pending data brought an
         // answered prompt back into Blocked and re-fired the arrival alert.
