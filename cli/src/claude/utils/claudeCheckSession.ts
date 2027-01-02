@@ -1,26 +1,8 @@
 import { logger } from "@/ui/logger";
 import { closeSync, existsSync, openSync, readdirSync, readSync, realpathSync } from "node:fs";
-import { homedir } from "node:os";
-import { isAbsolute, join, resolve } from "node:path";
+import { join, resolve } from "node:path";
+import { encodeProjectId, getClaudeProjectsDir, getProjectPath } from "./path";
 import { findClaudeSessionFileSync } from "./transcriptEntry";
-
-function encodeProjectId(workingDirectory: string): string {
-    return resolve(workingDirectory).replace(/[^a-zA-Z0-9]/g, '-');
-}
-
-function resolveClaudeConfigDir(workspacePath: string, home?: string): string {
-    const configured = process.env.CLAUDE_CONFIG_DIR?.trim();
-    if (configured) {
-        // Relative CLAUDE_CONFIG_DIR is resolved by the Claude child against
-        // its workspace cwd. The machine RPC process often has a different cwd.
-        return isAbsolute(configured) ? configured : resolve(workspacePath, configured);
-    }
-    return join(home || homedir(), '.claude');
-}
-
-function claudeProjectsRoot(workspacePath: string, home?: string): string {
-    return join(resolveClaudeConfigDir(workspacePath, home), 'projects');
-}
 
 function lineHasUuid(line: string): boolean {
     if (!line.trim()) return false;
@@ -75,9 +57,9 @@ function transcriptLooksValid(sessionFile: string): boolean {
 }
 
 function candidateProjectDirs(workspacePath: string, home?: string): string[] {
-    const projectsRoot = claudeProjectsRoot(workspacePath, home);
+    const projectsRoot = getClaudeProjectsDir(workspacePath, home);
     const dirs = new Set<string>();
-    dirs.add(join(projectsRoot, encodeProjectId(workspacePath)));
+    dirs.add(getProjectPath(workspacePath, home));
 
     try {
         const real = realpathSync(workspacePath);
@@ -108,14 +90,14 @@ export function inspectClaudeTranscript(opts: {
         return { onDisk: false };
     }
 
-    const usingProcessConfig = !opts.home || Boolean(process.env.CLAUDE_CONFIG_DIR);
-    const projectsRoot = claudeProjectsRoot(opts.workspacePath, opts.home);
+    const usingProcessConfig = !opts.home || Boolean(process.env.CLAUDE_CONFIG_DIR?.trim());
+    const projectsRoot = getClaudeProjectsDir(opts.workspacePath, opts.home);
     if (usingProcessConfig) {
         // Mainline lookup: follow a worktree-relocated transcript instead of
         // trusting the launch dir alone. Resolve relative CLAUDE_CONFIG_DIR
         // against the session workspace so a runner-cwd probe sees the same
         // root the child will use.
-        const projectDir = join(projectsRoot, encodeProjectId(opts.workspacePath));
+        const projectDir = getProjectPath(opts.workspacePath, opts.home);
         const relocated = findClaudeSessionFileSync(sessionId, { projectDir, projectsDir: projectsRoot });
         if (transcriptLooksValid(relocated)) {
             return { onDisk: true };

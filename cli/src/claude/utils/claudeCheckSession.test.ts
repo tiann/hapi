@@ -161,4 +161,19 @@ describe('claudeCheckSession / inspectClaudeTranscript', () => {
             process.chdir(previousCwd)
         }
     })
+
+    it('falls back to the provided home directory when CLAUDE_CONFIG_DIR is whitespace-only', () => {
+        const workspace = join(root, 'workspace')
+        const customHome = join(root, 'custom-home')
+        mkdirSync(workspace, { recursive: true })
+        const sessionId = '66666666-6666-4666-8666-666666666666'
+        process.env.CLAUDE_CONFIG_DIR = '   '
+        const projectDir = join(customHome, '.claude', 'projects', workspace.replace(/[^a-zA-Z0-9]/g, '-'))
+        mkdirSync(projectDir, { recursive: true })
+        writeFileSync(
+            join(projectDir, `${sessionId}.jsonl`),
+            `${JSON.stringify({ uuid: 'u6' })}\n`
+        )
+        expect(inspectClaudeTranscript({ sessionId, workspacePath: workspace, home: customHome })).toEqual({ onDisk: true })
+    })
 })

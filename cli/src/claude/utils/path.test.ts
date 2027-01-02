@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { getProjectPath } from './path';
+import { getClaudeProjectsDir, getProjectPath, resolveClaudeConfigDir } from './path';
 import { join, resolve } from 'node:path';
 
 vi.mock('node:os', () => ({
@@ -79,11 +79,18 @@ describe('getProjectPath', () => {
             expect(result).toBe(expectedProjectPath(workingDir, '/custom/claude/config'));
         });
 
-        it('should handle relative CLAUDE_CONFIG_DIR path', () => {
+        it('should resolve relative CLAUDE_CONFIG_DIR against the working directory', () => {
             process.env.CLAUDE_CONFIG_DIR = './config/claude';
             const workingDir = '/Users/steve/projects/my-app';
             const result = getProjectPath(workingDir);
-            expect(result).toBe(expectedProjectPath(workingDir, './config/claude'));
+            expect(result).toBe(expectedProjectPath(workingDir, resolve(workingDir, './config/claude')));
+        });
+
+        it('should resolve parent-relative CLAUDE_CONFIG_DIR against the working directory', () => {
+            process.env.CLAUDE_CONFIG_DIR = '../shared-claude';
+            const workingDir = '/Users/steve/projects/my-app';
+            const result = getProjectPath(workingDir);
+            expect(result).toBe(expectedProjectPath(workingDir, resolve(workingDir, '../shared-claude')));
         });
 
         it('should fallback to default when CLAUDE_CONFIG_DIR is empty string', () => {
@@ -93,11 +100,47 @@ describe('getProjectPath', () => {
             expect(result).toBe(expectedProjectPath(workingDir));
         });
 
+        it('should fallback to default when CLAUDE_CONFIG_DIR is whitespace-only', () => {
+            process.env.CLAUDE_CONFIG_DIR = '   ';
+            const workingDir = '/Users/steve/projects/my-app';
+            const result = getProjectPath(workingDir);
+            expect(result).toBe(expectedProjectPath(workingDir));
+        });
+
+        it('should trim surrounding whitespace from CLAUDE_CONFIG_DIR', () => {
+            process.env.CLAUDE_CONFIG_DIR = '  .claude-local  ';
+            const workingDir = '/Users/steve/projects/my-app';
+            expect(getProjectPath(workingDir)).toBe(
+                expectedProjectPath(workingDir, resolve(workingDir, '.claude-local'))
+            );
+
+            process.env.CLAUDE_CONFIG_DIR = '  /custom/claude/config  ';
+            expect(getProjectPath(workingDir)).toBe(
+                expectedProjectPath(workingDir, '/custom/claude/config')
+            );
+        });
+
         it('should handle CLAUDE_CONFIG_DIR with trailing slash', () => {
             process.env.CLAUDE_CONFIG_DIR = '/custom/claude/config/';
             const workingDir = '/Users/steve/projects/my-app';
             const result = getProjectPath(workingDir);
             expect(result).toBe(expectedProjectPath(workingDir, '/custom/claude/config/'));
+        });
+
+        it('should honor home fallback when CLAUDE_CONFIG_DIR is unset or whitespace-only', () => {
+            const workingDir = '/Users/steve/projects/my-app';
+            expect(resolveClaudeConfigDir(workingDir, '/custom/home')).toBe(join('/custom/home', '.claude'));
+            process.env.CLAUDE_CONFIG_DIR = '   ';
+            expect(resolveClaudeConfigDir(workingDir, '/custom/home')).toBe(join('/custom/home', '.claude'));
+            process.env.CLAUDE_CONFIG_DIR = '.claude-rel';
+            expect(resolveClaudeConfigDir(workingDir, '/custom/home')).toBe(resolve(workingDir, '.claude-rel'));
+        });
+
+        it('should resolve relative CLAUDE_CONFIG_DIR against workspace when provided to getClaudeProjectsDir and cwd otherwise', () => {
+            process.env.CLAUDE_CONFIG_DIR = '.claude-rel';
+            const workingDir = '/Users/steve/projects/my-app';
+            expect(getClaudeProjectsDir(workingDir)).toBe(join(resolve(workingDir, '.claude-rel'), 'projects'));
+            expect(getClaudeProjectsDir()).toBe(join(resolve('.claude-rel'), 'projects'));
         });
     });
 });

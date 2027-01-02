@@ -1,5 +1,5 @@
 import { existsSync, readFileSync } from 'node:fs'
-import { getProjectPath } from './utils/path'
+import { getClaudeProjectsDir, getProjectPath } from './utils/path'
 import { findClaudeSessionFileSync } from './utils/transcriptEntry'
 import { claudeCheckSession } from './utils/claudeCheckSession'
 import { stripClaudeOneTimeResumeFlags } from './utils/claudeResumeGuard'
@@ -34,7 +34,10 @@ type TranscriptEntry = {
  * `<projectPath>/<sessionId>.jsonl`.
  */
 function resolveSessionTranscriptFile(workingDirectory: string, sessionId: string): string {
-    return findClaudeSessionFileSync(sessionId, { projectDir: getProjectPath(workingDirectory) })
+    return findClaudeSessionFileSync(sessionId, {
+        projectDir: getProjectPath(workingDirectory),
+        projectsDir: getClaudeProjectsDir(workingDirectory)
+    })
 }
 
 /**

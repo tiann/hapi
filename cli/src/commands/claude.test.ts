@@ -1,6 +1,6 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const {
@@ -375,5 +375,53 @@ describe('claudeCommand resume identity', () => {
             startedBy: 'runner',
             claudeArgs: ['--resume', claudeId, '--resume-session-at', boundaryUuid]
         })
+    })
+
+    it('reopens a session from a different invoking directory when CLAUDE_CONFIG_DIR is relative (#3109)', async () => {
+        const base = mkdtempSync(join(tmpdir(), 'hapi-claude-rel-resume-'))
+        const storedWorkspace = join(base, 'stored-workspace')
+        const invokingDir = join(base, 'invoking-dir')
+        const projectDir = join(storedWorkspace, '.claude-session', 'projects', resolve(storedWorkspace).replace(/[^a-zA-Z0-9]/g, '-'))
+        mkdirSync(projectDir, { recursive: true })
+        mkdirSync(invokingDir, { recursive: true })
+        writeFileSync(join(projectDir, `${claudeId}.jsonl`), `${JSON.stringify({ uuid: 'm1', type: 'user' })}\n`)
+
+        const previousCwd = process.cwd()
+        const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {})
+        getLocalResumeTargetByAgentSessionIdMock.mockResolvedValue({
+            target: owner({ directory: storedWorkspace }),
+            historical: false
+        })
+        try {
+            process.env.CLAUDE_CONFIG_DIR = '.claude-session'
+            process.chdir(invokingDir)
+
+            await claudeCommand.run(createCommandContext(['--resume', claudeId]))
+
+            expect(prepareSessionForLocalResumeMock).toHaveBeenCalledWith('hapi-owner')
+            expect(runClaudeMock).toHaveBeenCalledWith(expect.objectContaining({
+                existingSessionId: 'hapi-owner',
+                resumeSessionId: claudeId,
+                workingDirectory: storedWorkspace,
+                startingMode: 'local'
+            }))
+
+            runClaudeMock.mockClear()
+            prepareSessionForLocalResumeMock.mockClear()
+            process.env.HAPI_INVOKED_CWD = storedWorkspace
+            await claudeCommand.run(createCommandContext(['--continue']))
+
+            expect(getLocalResumeTargetByAgentSessionIdMock).toHaveBeenLastCalledWith(claudeId, 'machine-1')
+            expect(runClaudeMock).toHaveBeenCalledWith(expect.objectContaining({
+                existingSessionId: 'hapi-owner',
+                resumeSessionId: claudeId,
+                workingDirectory: storedWorkspace,
+                startingMode: 'local'
+            }))
+        } finally {
+            process.chdir(previousCwd)
+            logSpy.mockRestore()
+            rmSync(base, { recursive: true, force: true })
+        }
     })
 })

@@ -50,6 +50,12 @@ export async function claudeLocal(opts: {
     hookSettingsPath: string
 }) {
 
+    // Apply custom CLAUDE_CONFIG_DIR before resolving projectDir and probing so
+    // directory setup and resume checks use the child's config root (same ordering as claudeRemote).
+    if (opts.claudeEnvVars?.CLAUDE_CONFIG_DIR) {
+        process.env.CLAUDE_CONFIG_DIR = opts.claudeEnvVars.CLAUDE_CONFIG_DIR;
+    }
+
     // Ensure project directory exists
     const projectDir = getProjectPath(opts.path);
     mkdirSync(projectDir, { recursive: true });
@@ -58,12 +64,6 @@ export async function claudeLocal(opts: {
     const hasContinueFlag = opts.claudeArgs?.includes('--continue');
     const hasResumeFlag = claudeArgsHaveResumeFlag(opts.claudeArgs);
     const hasUserSessionControl = Boolean(hasContinueFlag || hasResumeFlag);
-
-    // Probe under the child's config root so a custom CLAUDE_CONFIG_DIR is not
-    // reported missing against ~/.claude (same ordering as claudeRemote).
-    if (opts.claudeEnvVars?.CLAUDE_CONFIG_DIR) {
-        process.env.CLAUDE_CONFIG_DIR = opts.claudeEnvVars.CLAUDE_CONFIG_DIR;
-    }
 
     // Determine session strategy:
     // - If resuming an existing session: use --resume (unless user already supplied session control)

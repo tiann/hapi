@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
 import {
     claudeConversationHistoryCapabilities,
     deriveSpawnArgs,
@@ -259,6 +259,61 @@ describe('relocated transcripts for history actions', () => {
         withConfigDir(root, () => {
             expect(isSessionMaterialized('session-a', CWD)).toBe(true)
         })
+    })
+})
+
+describe('relative CLAUDE_CONFIG_DIR with differing cwd (#3109)', () => {
+    const turns = [
+        prompt('u1', 'first'),
+        assistant('as1', 'first answer', 'u1'),
+        line({ type: 'user', uuid: 'u2', parentUuid: 'as1', message: { role: 'user', content: [{ type: 'text', text: 'second' }] } }),
+        assistant('as2', 'second answer', 'u2')
+    ]
+
+    it('reads direct and worktree-relocated native turns from the workspace-relative config root', () => {
+        const base = mkdtempSync(join(tmpdir(), 'hapi-claude-conv-rel-'))
+        const workspace = join(base, 'workspace')
+        const invokingCwd = join(base, 'invoking-cwd')
+        const directDir = join(workspace, '.claude-session', 'projects', resolve(workspace).replace(/[^a-zA-Z0-9]/g, '-'))
+        const worktreeDir = join(workspace, '.claude-session', 'projects', resolve(join(workspace, '.claude', 'worktrees', 'wt')).replace(/[^a-zA-Z0-9]/g, '-'))
+        const invokingDecoyDir = join(invokingCwd, '.claude-session', 'projects', 'decoy')
+        mkdirSync(directDir, { recursive: true })
+        mkdirSync(worktreeDir, { recursive: true })
+        mkdirSync(invokingDecoyDir, { recursive: true })
+
+        const directFile = join(directDir, 'sess-direct.jsonl')
+        const relocatedFile = join(worktreeDir, 'sess-relocated.jsonl')
+        const decoyRelocatedFile = join(invokingDecoyDir, 'sess-relocated.jsonl')
+        const decoyOnlyFile = join(invokingDecoyDir, 'sess-invoking-only.jsonl')
+        writeFileSync(directFile, turns.join('\n') + '\n')
+        writeFileSync(relocatedFile, turns.join('\n') + '\n')
+        writeFileSync(decoyRelocatedFile, [prompt('decoy-u1', 'wrong'), assistant('decoy-as1', 'wrong', 'decoy-u1')].join('\n') + '\n')
+        writeFileSync(decoyOnlyFile, [prompt('only-u1', 'wrong'), assistant('only-as1', 'wrong', 'only-u1')].join('\n') + '\n')
+        utimesSync(relocatedFile, 1_000, 1_000)
+        utimesSync(decoyRelocatedFile, 2_000, 2_000)
+
+        const previousCwd = process.cwd()
+        const previousConfigDir = process.env.CLAUDE_CONFIG_DIR
+        try {
+            process.env.CLAUDE_CONFIG_DIR = '.claude-session'
+            process.chdir(invokingCwd)
+
+            const expected = [
+                { promptUuid: 'u1', endUuid: 'as1' },
+                { promptUuid: 'u2', endUuid: 'as2' }
+            ]
+            expect(readNativeTurns(workspace, 'sess-direct')).toEqual(expected)
+            expect(readNativeTurns(workspace, 'sess-relocated')).toEqual(expected)
+            expect(readNativeTurns(workspace, 'sess-invoking-only')).toEqual([])
+            expect(isSessionMaterialized('sess-direct', workspace)).toBe(true)
+            expect(isSessionMaterialized('sess-relocated', workspace)).toBe(true)
+            expect(isSessionMaterialized('sess-invoking-only', workspace)).toBe(false)
+        } finally {
+            process.chdir(previousCwd)
+            if (previousConfigDir === undefined) delete process.env.CLAUDE_CONFIG_DIR
+            else process.env.CLAUDE_CONFIG_DIR = previousConfigDir
+            rmSync(base, { recursive: true, force: true })
+        }
     })
 })
 
