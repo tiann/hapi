@@ -20,7 +20,7 @@ struct ChatPipelineTests {
             messages: rows, agentState: nil, hasMoreMessages: false, codexTurnStartedAt: start
         )
         #expect(current.thinkingTitle == "Checking edge cases")
-        #expect(current.blocks.count == 1)
+        #expect(current.blocks.count == 2)
         let next = await pipeline.runWithUsage(
             messages: rows, agentState: nil, hasMoreMessages: false, codexTurnStartedAt: start + 1
         )

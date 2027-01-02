@@ -141,10 +141,11 @@ public actor ChatPipeline {
 
     private static func thinkingTitle(in messages: [NormalizedMessage], since start: Int) -> String? {
         for message in messages.reversed() {
-            guard message.createdAt >= start else { break }
+            guard (message.invokedAt ?? message.createdAt) >= start else { break }
             guard !message.isSidechain, case .agent(let parts) = message.content else { continue }
             for case .reasoning(let part) in parts.reversed() {
-                if let title = part.text.matches(of: /(?m)^\*\*([^*\n]+)\*\*\s*$/).last {
+                guard part.streamId?.hasPrefix("codex:") == true else { continue }
+                if let title = part.text.matches(of: /(?m)^[^\S\n]*\*\*([^*\n]+)\*\*\s*$/).last {
                     return String(title.1)
                 }
             }

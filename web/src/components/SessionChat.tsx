@@ -1879,7 +1879,7 @@ function SessionChatInner(props: SessionChatProps) {
                 flavor: agentFlavor,
                 model: props.session.model ?? null,
                 blocks: showsWorkingTurn ? reconciled.blocks : [],
-                thinkingTitle: getThinkingTitle(normalizedMessages, hubTurnStartedAt),
+                thinkingTitle: agentFlavor === 'codex' ? getThinkingTitle(normalizedMessages, hubTurnStartedAt) : null,
                 metadata: props.session.metadata,
                 hubStartedAt: hubTurnStartedAt,
                 startedAt: workingTurn.startedAt,

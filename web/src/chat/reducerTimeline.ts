@@ -1085,8 +1085,7 @@ export function reduceTimeline(
                     // Claude Code stores thinking with an empty body when the
                     // content is not displayed. An empty block renders nothing
                     // but still splits adjacent tool calls out of their group.
-                    // Titles alone are shown as the working status instead.
-                    if (c.text.trim().length === 0 || isTitlesOnly(c.text)) continue
+                    if (c.text.trim().length === 0) continue
 
                     const block: AgentReasoningBlock = {
                         kind: 'agent-reasoning',
@@ -1312,5 +1311,8 @@ export function reduceTimeline(
         }
     }
 
-    return { blocks: mergeCliOutputBlocks(blocks), toolBlocksById, hasReadyEvent }
+    // Check final snapshots, not partial updates. Only Codex uses titles as status.
+    const visible = blocks.filter(block => block.kind !== 'agent-reasoning'
+        || !block.id.startsWith('codex:') || !isTitlesOnly(block.text))
+    return { blocks: mergeCliOutputBlocks(visible), toolBlocksById, hasReadyEvent }
 }

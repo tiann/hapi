@@ -29,6 +29,13 @@
                     "name": "Read",
                     "state": "running"
                 }
+            },
+            {
+                "createdAt": 1755000000003,
+                "id": "other-1",
+                "kind": "agent-reasoning",
+                "localId": null,
+                "text": "**Visible thought**"
             }
         ],
         "hasReadyEvent": false,
@@ -70,6 +77,13 @@
                         }
                     }
                 ]
+            },
+            {
+                "createdAt": 1755000000003,
+                "id": "other-1",
+                "kind": "agent-reasoning",
+                "localId": null,
+                "text": "**Visible thought**"
             }
         ]
     },
@@ -102,7 +116,7 @@
                 "content": {
                     "content": {
                         "data": {
-                            "id": "rs_titles",
+                            "id": "codex:thread-1:turn-1:rs_titles:agent_reasoning",
                             "message": "**Reading the parser**\n\n**Checking edge cases**",
                             "type": "reasoning"
                         },
@@ -135,6 +149,23 @@
                 "id": "msg-titles-2",
                 "localId": null,
                 "seq": 3
+            },
+            {
+                "content": {
+                    "content": {
+                        "data": {
+                            "id": "other-1",
+                            "message": "**Visible thought**",
+                            "type": "reasoning"
+                        },
+                        "type": "codex"
+                    },
+                    "role": "agent"
+                },
+                "createdAt": 1755000000003,
+                "id": "msg-titles-3",
+                "localId": null,
+                "seq": 4
             }
         ],
         "options": {

@@ -34,10 +34,11 @@ describe('getWorkingLabel', () => {
     it('shows the newest title of this turn for Codex', () => {
         const thought = (createdAt: number, text: string) => ({
             id: text, localId: null, createdAt, role: 'agent', isSidechain: false,
-            content: [{ type: 'reasoning', text, uuid: text, parentUUID: null }]
+            content: [{ type: 'reasoning', streamId: 'codex:thread:turn:thought', text, uuid: text, parentUUID: null }]
         }) as NormalizedMessage
-        const titles = thought(20, '**Reading the parser**\n\n**Checking edge cases**')
+        const titles = thought(20, '**Reading the parser**\n\n  **Checking edge cases**')
         expect(getThinkingTitle([titles, thought(30, 'No title here')], 10)).toBe('Checking edge cases')
+        expect(getThinkingTitle([titles, { ...thought(1, 'No title'), invokedAt: 30 }], 10)).toBe('Checking edge cases')
         expect(getThinkingTitle([titles], 25)).toBeNull()
         expect(label('codex', [prompt], null, 5, 5, 'Checking edge cases')).toBe('Checking edge cases ({elapsed})')
     })

@@ -917,12 +917,7 @@ func reduceTimeline(_ messages: [NormalizedMessage], context: ReducerContext) ->
                         }
                     }
 
-                    let text = reasoningContent.text
-                    if text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                        || text.wholeMatch(of: /\s*(?:\*\*[^*\n]+\*\*\s*)+/) != nil
-                    {
-                        continue
-                    }
+                    if reasoningContent.text.jsTrimmed.isEmpty { continue }
 
                     let box = BlockBox(.agentReasoning(AgentReasoningBlock(
                         // Stream-stable id (mirrors web/src/chat/reducerTimeline.ts):
@@ -1124,6 +1119,10 @@ func reduceTimeline(_ messages: [NormalizedMessage], context: ReducerContext) ->
         }
     }
 
+    blocks.removeAll { box in
+        guard case .agentReasoning(let block) = box.block, block.id.hasPrefix("codex:") else { return false }
+        return block.text.wholeMatch(of: /\s*\*\*[^*\n]+\*\*(?:\s*\n\s*\*\*[^*\n]+\*\*)*\s*/) != nil
+    }
     return TimelineResult(
         blocks: mergeCliOutputBlocks(blocks),
         toolBlocksById: toolBlocksById,
