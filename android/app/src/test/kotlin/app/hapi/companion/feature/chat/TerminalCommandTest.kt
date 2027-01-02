@@ -28,6 +28,11 @@ class TerminalCommandTest {
         }
     }
 
+    @Test fun manyStepsKeepTheLastCandidateAndExactOmissionCount() {
+        val command = "ls; ".repeat(2000) + "git push; echo done"
+        assertEquals("ls · git push +1999", terminalLine(command, TerminalWidth.Row.title).text)
+    }
+
     @Test fun longPrefixDoesNotHideTheLastStepOrChangeApprovalInput() {
         val command = "echo " + "a".repeat(50_000) + "; make test; git push"
         val input = buildJsonObject { put("command", command) }

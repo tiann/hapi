@@ -108,11 +108,12 @@ internal fun terminalPresentation(tool: ChatToolCall, basePath: String?, width: 
         command = command.drop(match.value.length)
     }
     val line = terminalLine(command, if (title == null) width.title else width.subtitle)
+    fun preview(value: String) = value.take(240).dropLastWhile { it.isHighSurrogate() }
     return ToolCardPresentation(
         if (read == null) ToolIcons.TERMINAL else ToolIcons.READ,
-        title ?: line.text.ifEmpty { fallback },
+        title?.let(::preview) ?: line.text.ifEmpty { fallback },
         line.text.takeIf { title != null && it.isNotEmpty() && it != title },
-        directory.takeUnless { it == basePath }, line, title == null && line.text.isNotEmpty(),
+        directory.takeUnless { it == basePath }?.let(::preview), line, title == null && line.text.isNotEmpty(),
     )
 }
 
@@ -431,8 +432,8 @@ internal fun toolSummaryPresentation(tool: ChatToolCall, basePath: String?, res:
         return ToolCardPresentation(if (name in setOf("Edit", "MultiEdit", "NotebookEdit", "Write")) ToolIcons.EDIT else ToolIcons.READ,
             res.getString(fileAction) + (path?.let { " · " + basename(it.takeLast(240)) } ?: ""), null)
     }
-    // Bound all textual preview inputs BEFORE title parsing (shell splitting, regexes,
-    // question descriptions). The inspector always uses the original tool instead.
+    // Bound non-terminal previews before parsing. Terminal selection needs
+    // the original tail and bounds retained steps and displayed text instead.
     fun bounded(value: JsonElement?, depth: Int = 0): JsonElement? = when {
         depth > 3 -> null
         value is JsonPrimitive && value.isString -> JsonPrimitive(value.content.take(240))

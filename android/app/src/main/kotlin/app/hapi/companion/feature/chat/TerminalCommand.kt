@@ -65,7 +65,7 @@ private val quoted = Regex("""\\[\s\S]|\$\(\((?:[^()]|\([^()]*\))*+\)\)|\$\(|[^"
 private val definition = Regex("""^[\w-]+\s*\(\)""")
 private val block = Regex("""^(?:for|while|until|select|if|case|\{|\()""")
 private val boilerplate = Regex("""^(?:import|from|#|//|const .*require|set -)""")
-private data class Step(val op: String, val text: String, val hint: String, val rank: Int)
+private data class Step(val index: Int, val op: String, val text: String, val hint: String, val rank: Int)
 
 private fun tellingLine(body: String): String {
     val lines = body.splitToSequence('\n').map { it.trim() }.filter { it.isNotEmpty() }
@@ -75,8 +75,8 @@ private fun tellingLine(body: String): String {
 }
 
 // Advance a single cursor, even across nested substitutions and heredocs.
-private fun scan(source: String): List<Step>? {
-    val steps = mutableListOf<Step>()
+private fun scan(source: String, emit: (Step) -> Unit): Boolean {
+    var index = 0
     val stack = ArrayDeque<String>()
     val nesting = ArrayDeque<String>()
     val docs = mutableListOf<Pair<String, Boolean>>()
@@ -96,15 +96,15 @@ private fun scan(source: String): List<Step>? {
         inner.clear()
     }
     fun flush(next: String) {
-        finishInner()
         val flat = text.toString().trim().replace(spaces, " ")
+        if (block.containsMatchIn(flat)) finishInner() else inner.clear()
         if (flat.isNotEmpty()) {
             val priority = when {
                 definition.containsMatchIn(flat) -> 3
                 block.containsMatchIn(flat) -> best
                 else -> rank(flat)
             }
-            steps.add(Step(op, flat, hinted.toString().trim().replace(spaces, " "), priority))
+            emit(Step(index++, op, flat, hinted.toString().trim().replace(spaces, " "), priority))
             op = next
             best = 3
         }
@@ -115,11 +115,11 @@ private fun scan(source: String): List<Step>? {
     var pos = 0
     while (pos < source.length) {
         val inQuotes = nesting.lastOrNull() == "\""
-        val match = (if (inQuotes) quoted else token).matchAt(source, pos) ?: return null
+        val match = (if (inQuotes) quoted else token).matchAt(source, pos) ?: return false
         val before = source.getOrNull(pos - 1)
         pos = match.range.last + 1
         var word = match.value
-        if (!inQuotes && (word == "'" || word == "`")) return null
+        if (!inQuotes && (word == "'" || word == "`")) return false
         if (!inQuotes && word.startsWith('#') && (before == null || before.isWhitespace() || before in ";&|()")) {
             pos = source.indexOf('\n', pos).let { if (it < 0) source.length else it }
             continue
@@ -181,7 +181,7 @@ private fun scan(source: String): List<Step>? {
                 when {
                     word == "(" -> { parens++; start = true; continued = true }
                     word == ")" -> {
-                        if (parens > 0) parens-- else if (stack.lastOrNull() != "esac") return null
+                        if (parens > 0) parens-- else if (stack.lastOrNull() != "esac") return false
                         start = stack.isNotEmpty() || previous == "("
                     }
                     close != null -> {
@@ -205,12 +205,13 @@ private fun scan(source: String): List<Step>? {
         hinted.append(word)
         if (include) inner.append(word)
     }
-    if (stack.isNotEmpty() || parens != 0 || docs.isNotEmpty() || nesting.isNotEmpty()) return null
+    if (stack.isNotEmpty() || parens != 0 || docs.isNotEmpty() || nesting.isNotEmpty()) return false
     flush("")
-    return steps
+    return true
 }
 
 private fun cut(text: String, limit: Int): String {
+    if (limit <= 0) return ""
     val count = text.codePointCount(0, text.length)
     if (count <= limit) return text
     val last = text.substringAfterLast(' ')
@@ -226,10 +227,26 @@ private val loop = Regex("""^(for \w+ in )([^;]{25,}?)(; do)""")
 
 internal fun terminalLine(command: String, limit: Int): TerminalLine {
     val source = command.trim()
-    val steps = scan(source)
-    if (steps.isNullOrEmpty()) {
+    // Beyond a possible full fit, only the first max steps per rank and
+    // the last candidate can win. Count the rest without retaining them.
+    val max = maxOf(2, limit / 36)
+    val steps = mutableListOf<Step>()
+    val counts = IntArray(4)
+    var last: Step? = null
+    val valid = scan(source) { step ->
+        counts[step.rank]++
+        if (step.index < limit || counts[step.rank] <= max) steps.add(step)
+        if (step.rank != 3 || last?.rank == 3 || last == null) last = step
+    }
+    if (!valid || steps.isEmpty()) {
         val size = minOf(limit, source.codePointCount(0, source.length))
         return TerminalLine(source.take(source.offsetByCodePoints(0, size)).replace('\n', ' '), "")
+    }
+    last?.let { tail ->
+        if (steps.none { it.index == tail.index }) {
+            steps.add(tail)
+            steps.sortBy { it.index }
+        }
     }
     val real = steps.indices.filter { steps[it].rank != 3 }
     fun label(i: Int) = if (real.size < 2) steps[i].hint else steps[i].text
@@ -240,7 +257,6 @@ internal fun terminalLine(command: String, limit: Int): TerminalLine {
         label(it).length - label(it).codePointCount(0, label(it).length)
     } <= limit
     if (fits) selected.addAll(steps.indices) else {
-        val max = maxOf(2, limit / 36)
         for (priority in 0..3) {
             for (i in listOf(candidates.first(), candidates.last()) + candidates) {
                 if (selected.size == max) break
@@ -249,11 +265,11 @@ internal fun terminalLine(command: String, limit: Int): TerminalLine {
         }
     }
     val visible = selected.sorted()
-    val hidden = candidates.size - visible.size
+    val hidden = counts.sum() - (if (real.isEmpty()) 0 else counts[3]) - visible.size
     val suffix = if (hidden > 0) " +$hidden" else ""
     val labels = visible.associateWith { i ->
         if (fits) label(i) else loop.replace(label(i)) { m ->
-            m.groupValues[1] + m.groupValues[2].take(20).trimEnd() + "…" + m.groupValues[3]
+            m.groupValues[1] + m.groupValues[2].take(20).dropLastWhile { it.isHighSurrogate() }.trimEnd() + "…" + m.groupValues[3]
         }
     }.toMutableMap()
     var left = limit - 4 * (visible.size - 1) - suffix.length
@@ -264,7 +280,7 @@ internal fun terminalLine(command: String, limit: Int): TerminalLine {
         labels[i] = cut(text, size)
     }
     fun segment(i: Int): String {
-        val op = if (i - 1 in selected) steps[i].op else "·"
+        val op = if (i - 1 in selected && steps[i - 1].index + 1 == steps[i].index) steps[i].op else "·"
         val connector = if (i == visible.first()) "" else if (op == ";") "; " else " $op "
         return connector + labels.getValue(i)
     }

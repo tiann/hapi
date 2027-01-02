@@ -8,6 +8,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -308,15 +310,24 @@ internal fun ToolSummaryLayout(
 private fun CommandLabel(line: TerminalLine, title: Boolean) {
     val style = if (title) HapiTypography.rowTitle else HapiTypography.rowSubtitle
     val color = if (title) MaterialTheme.colorScheme.onSurface else MaterialTheme.hapi.textSecondary
-    var split by remember(line, title) { mutableStateOf(false) }
-    if (!split) {
-        Text(line.text, style = style, color = color, maxLines = if (title) 2 else 1,
-            onTextLayout = { if (it.hasVisualOverflow) split = true })
-    } else if (title && line.head.isNotEmpty() && line.tail.isNotEmpty()) {
-        Text(line.head, style = style, color = color, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        Text(line.tail, style = style, color = color, maxLines = 1, overflow = TextOverflow.MiddleEllipsis)
-    } else {
-        Text(line.text, style = style, color = color, maxLines = 1, overflow = TextOverflow.MiddleEllipsis)
+    val measurer = rememberTextMeasurer()
+    BoxWithConstraints {
+        val fits = !measurer.measure(line.text, style, maxLines = if (title) 2 else 1,
+            constraints = constraints.copy(minWidth = 0, minHeight = 0)).hasVisualOverflow
+        when {
+            fits -> Text(line.text, style = style, color = color, maxLines = if (title) 2 else 1)
+            line.head.isEmpty() || line.tail.isEmpty() ->
+                Text(line.text, style = style, color = color, maxLines = 1, overflow = TextOverflow.MiddleEllipsis)
+            title -> Column {
+                Text(line.head, style = style, color = color, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(line.tail, style = style, color = color, maxLines = 1, overflow = TextOverflow.MiddleEllipsis)
+            }
+            else -> Row {
+                Text(line.head, Modifier.weight(1f, fill = false), style = style, color = color,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(line.tail, style = style, color = color, maxLines = 1, overflow = TextOverflow.MiddleEllipsis)
+            }
+        }
     }
 }
 
