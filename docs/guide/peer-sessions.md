@@ -6,7 +6,7 @@ description: "Let agents list, inspect, message and spawn other HAPI sessions wi
 
 Agents running under HAPI can find, read, message, and start other HAPI sessions on the same hub and namespace. Use this to hand work to another agent, ask a session that already has the context, or split a task across several sessions and collect the answers.
 
-The agent does this through six MCP tools that HAPI adds to the session (see [Which agents get the tools](#which-agents-get-the-tools) for the one exception). The same actions are available as `hapi` shell commands.
+The agent does this through eight MCP tools that HAPI adds to the session (see [Which agents get the tools](#which-agents-get-the-tools) for the one exception). The same actions are available as `hapi` shell commands.
 
 ## The tools
 
@@ -15,15 +15,17 @@ The agent does this through six MCP tools that HAPI adds to the session (see [Wh
 | `list_peers` | `hapi ping-peer --list [--all]` | List peer sessions: id, active, busy/idle, agent, machine, working directory, name. Active sessions only unless `includeInactive` (`--all`). Default 30 rows, max 100. |
 | `search_peers` | `hapi search-peers <query>` | Keyword search across name, summary/displayed title, path, agentSessionId, and id. Not bounded by `list_peers` recency — finds quiet/aged sessions. Dense rows (`a`=active, `i`=inactive). |
 | `search_content` | `hapi search-content <query>` | Full-text search of transcript text across sessions — what sessions actually said, not just name/path. Optional `sessionId` scopes to one conversation — unlike `inspect_peer`/`ping_peer`, this must be the full session id; the hub matches it exactly and does not resolve a prefix. One result per matching session (its single highest-ranked message), even when scoped to one session — not a count of matching messages. Default 50 rows, hub max 100. |
-| `inspect_peer` | `hapi inspect-peer <id> [--limit N]` | Read a session's metadata and recent message text (default 30 messages, max 100). Read-only; it never resumes the session. |
+| `inspect_peer` | `hapi inspect-peer <id> [--limit N]` | Read a session's metadata, pending permission requests and recent message text (default 30 messages, max 100). Read-only; it never resumes the session. |
 | `ping_peer` | `hapi ping-peer <id> <message>` | Send a message to another session. |
 | `spawn_peer` | `hapi spawn-peer --dir PATH --name TITLE <message>` | Create a new session and deliver its first message (the remit). |
+| `answer_peer_permission` | `hapi approve <id> <request-id>` / `hapi deny <id> <request-id>` | Answer one pending permission request of another session. `inspect_peer` lists them. |
+| `delete_peer` | `hapi delete <id>` | Permanently delete an inactive session and its history. |
 
 Sessions are addressed by id or a unique id prefix (8 characters is usually enough; the full UUID is best). Titles are only labels — the tools and the agent's instructions treat the UUID as the identity, so renaming a session never breaks a reference.
 
 Inside a session, prefer the MCP tools. The shell commands use the CLI's own hub URL and token (`HAPI_API_URL` / `CLI_API_TOKEN`, or `~/.hapi/settings.json` from `hapi auth login`); on a runner that talks to a hub on another host, `list_peers` already works with the session's credentials while `hapi ping-peer --list` needs that configuration. See [Installation → Split hub + remote runner](./installation.md#split-hub-remote-runner-peer-discovery).
 
-For Claude, `list_peers` and `search_peers` are pre-approved; `inspect_peer`, `ping_peer`, `spawn_peer`, and `search_content` go through the normal permission prompt unless the session's permission mode auto-approves them. `search_content` follows `inspect_peer`'s policy rather than `search_peers`': it returns transcript snippets (message bodies), a more sensitive payload than `search_peers`' title/path/metadata, so trusted HAPI MCP provenance alone is not enough to skip confirmation — a spoofable display title never is either.
+For Claude, `list_peers` and `search_peers` are pre-approved; `inspect_peer`, `ping_peer`, `spawn_peer`, `search_content`, `answer_peer_permission`, and `delete_peer` go through the normal permission prompt unless the session's permission mode auto-approves them. `search_content` follows `inspect_peer`'s policy rather than `search_peers`': it returns transcript snippets (message bodies), a more sensitive payload than `search_peers`' title/path/metadata, so trusted HAPI MCP provenance alone is not enough to skip confirmation — a spoofable display title never is either.
 
 ## Pointing an agent at another session
 

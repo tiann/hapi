@@ -91,7 +91,7 @@ export async function handleInspectPeerCommand(args: string[]): Promise<void> {
         sessionIdPrefix: parsed.sessionIdPrefix,
         messageLimit: parsed.messageLimit
     })
-    console.log(formatInspectPeerReport(result))
+    console.log(formatInspectPeerReport(result, { requestArguments: true }))
 }
 
 export const inspectPeerCommand: CommandDefinition = {

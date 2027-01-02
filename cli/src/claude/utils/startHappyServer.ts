@@ -34,7 +34,7 @@ import {
     parseDisplayLinksToolInput,
     toSessionSummaryMetadata,
 } from '@hapi/protocol'
-import { isPeerToolsDisabled } from "@/modules/common/peerTools";
+import { isPeerToolsDisabled, PEER_TOOL_NAMES } from "@/modules/common/peerTools";
 import {
     DISPLAY_LINKS_MCP_AUTH_ARG,
     DisplayLinksUnauthorizedError,
@@ -111,6 +111,7 @@ import {
     sessionWaitingInputSchema,
     type SessionWaitingToolArgs,
 } from "@/modules/sessionWaiting/sessionWaitingMcp";
+import { SESSION_CONTROL_TOOLS } from "@/modules/sessionControl/sessionControlMcp";
 import { SpawnPeerError, spawnPeer } from "@/modules/spawnPeer/spawnPeer";
 
 export type HapiMcpToolName =
@@ -126,6 +127,8 @@ export type HapiMcpToolName =
     | 'ping_peer'
     | 'inspect_peer'
     | 'spawn_peer'
+    | 'answer_peer_permission'
+    | 'delete_peer'
     | 'session_job'
     | 'session_waiting'
     | 'skill_lookup';
@@ -388,6 +391,8 @@ const CLAUDE_MANUAL_APPROVAL_HAPI_TOOLS = new Set([
     'ping_peer',
     'inspect_peer',
     'spawn_peer',
+    'answer_peer_permission',
+    'delete_peer',
     // Returns peer transcript snippets — the same sensitive payload inspect_peer
     // reads. A native --allowedTools entry would bypass the permission-mode
     // check in BasePermissionHandler before it ever runs, same hazard as
@@ -399,8 +404,9 @@ const CLAUDE_MANUAL_APPROVAL_HAPI_TOOLS = new Set([
 /**
  * Map HAPI MCP tool names to Claude `--allowedTools` entries.
  * Keeps `display_media` / `display_video` (arbitrary local-path readers), `ping_peer`,
- * `inspect_peer`, `spawn_peer`, and `search_content` off the auto-allow list so they
- * still prompt (subject to BasePermissionHandler's permission-mode policy).
+ * `inspect_peer`, `spawn_peer`, `answer_peer_permission`, `delete_peer`, and `search_content`
+ * off the auto-allow list so they still prompt (subject to BasePermissionHandler's
+ * permission-mode policy).
  * `list_peers` / `search_peers` stay allowed (discovery shortlist / keyword
  * inventory — read-only hub REST over title/path/metadata, not message content).
  */
@@ -1095,6 +1101,10 @@ function createHapiMcpServer(
             }
         });
 
+        for (const tool of SESSION_CONTROL_TOOLS) {
+            registerTool(tool.name, tool.config, tool.run);
+        }
+
         registerTool('inspect_peer', {
             description: INSPECT_PEER_TOOL_DESCRIPTION,
             title: 'Inspect Peer Session',
@@ -1362,7 +1372,7 @@ export async function startHappyServer(client: ApiSessionClient, options: StartH
         toolNames.push(buildDisplayLinksToolName(client.sessionId));
     }
     if (!peerToolsDisabled) {
-        for (const name of ['list_peers', 'search_peers', 'search_content', 'ping_peer', 'inspect_peer', 'spawn_peer'] as const) {
+        for (const name of PEER_TOOL_NAMES) {
             if (includeTool(name)) toolNames.push(name);
         }
     }

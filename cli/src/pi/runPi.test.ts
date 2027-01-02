@@ -259,7 +259,7 @@ describe('runPi startup', () => {
         expect(startHappyServer).toHaveBeenCalledWith(harness.session, {
             enableChangeTitle: false,
             enableDisplayLinks: false,
-            enabledTools: ['list_peers', 'search_peers', 'ping_peer', 'inspect_peer', 'spawn_peer'],
+            enabledTools: ['list_peers', 'search_peers', 'ping_peer', 'inspect_peer', 'spawn_peer', 'answer_peer_permission', 'delete_peer'],
         });
         expect(harness.transportOptions?.env).toMatchObject({
             HAPI_PI_MCP_URL: 'http://127.0.0.1:45678/',

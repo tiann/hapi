@@ -70,12 +70,14 @@ describe('resolveToolAutoApprovalDecision ping_peer', () => {
     })
 })
 
-describe('resolveToolAutoApprovalDecision spawn_peer', () => {
+describe('resolveToolAutoApprovalDecision peer tools', () => {
     it.each([
         'spawn_peer',
         'mcp__hapi__spawn_peer',
         'hapi_spawn_peer',
-        'Spawn Peer Session'
+        'Spawn Peer Session',
+        'answer_peer_permission',
+        'Delete Peer Session'
     ])('does not auto-approve %s in default mode', (toolName) => {
         expect(resolveToolAutoApprovalDecision('default', toolName, 'call-1')).toBeNull()
     })
@@ -84,7 +86,11 @@ describe('resolveToolAutoApprovalDecision spawn_peer', () => {
         'spawn_peer',
         'mcp__hapi__spawn_peer',
         'hapi_spawn_peer',
-        'Spawn Peer Session'
+        'Spawn Peer Session',
+        'answer_peer_permission',
+        'Answer Peer Permission',
+        'delete_peer',
+        'Delete Peer Session'
     ])('does not auto-approve %s in read-only mode', (toolName) => {
         expect(resolveToolAutoApprovalDecision('read-only', toolName, 'call-1')).toBeNull()
     })

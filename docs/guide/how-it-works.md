@@ -42,7 +42,7 @@ hapi search-peers <q>  # Keyword find beyond recency (prefer MCP search_peers)
 hapi search-content <q>  # Full-text transcript search (prefer MCP search_content)
 ```
 
-MCP peer tools let an agent find, read, message, and spawn other sessions on the same hub and namespace: `list_peers`, `search_peers`, `search_content`, `inspect_peer`, `ping_peer`, and `spawn_peer`. Runners can hide them with `HAPI_DISABLE_PEER_TOOLS=1`. See [Peer sessions](./peer-sessions.md).
+MCP peer tools let an agent find, read, message, and spawn other sessions on the same hub and namespace: `list_peers`, `search_peers`, `search_content`, `inspect_peer`, `ping_peer`, `spawn_peer`, `answer_peer_permission`, and `delete_peer`. Runners can hide them with `HAPI_DISABLE_PEER_TOOLS=1`. See [Peer sessions](./peer-sessions.md).
 
 ### HAPI Hub
 

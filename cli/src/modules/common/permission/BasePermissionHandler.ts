@@ -114,6 +114,8 @@ const SENSITIVE_TOOL_NAME_HINTS = [
     'inspect peer',
     'spawn_peer',
     'spawn peer',
+    'answer_peer_permission',
+    'answer peer permission',
     // Returns transcript snippets (message bodies) — the same sensitive
     // payload inspect_peer reads. Unlike search_peers' title/path-only
     // results, trusted provenance alone must not bypass confirmation.
