@@ -17,6 +17,15 @@ const jwtPayloadSchema = z.object({
     ns: z.string()
 })
 
+/**
+ * Claims of a web access token, or null when the token is valid but is something else, such as
+ * a passkey refresh credential signed with the same secret. Throws when it does not verify.
+ */
+export async function verifyWebAccessToken(token: string, jwtSecret: Uint8Array) {
+    const verified = await jwtVerify(token, jwtSecret, { algorithms: ['HS256'] })
+    return jwtPayloadSchema.safeParse(verified.payload).data ?? null
+}
+
 export function createAuthMiddleware(jwtSecret: Uint8Array): MiddlewareHandler<WebAppEnv> {
     return async (c, next) => {
         const path = c.req.path
@@ -39,14 +48,13 @@ export function createAuthMiddleware(jwtSecret: Uint8Array): MiddlewareHandler<W
         }
 
         try {
-            const verified = await jwtVerify(token, jwtSecret, { algorithms: ['HS256'] })
-            const parsed = jwtPayloadSchema.safeParse(verified.payload)
-            if (!parsed.success) {
+            const claims = await verifyWebAccessToken(token, jwtSecret)
+            if (!claims) {
                 return c.json({ error: 'Invalid token payload' }, 401)
             }
 
-            c.set('userId', parsed.data.uid)
-            c.set('namespace', parsed.data.ns)
+            c.set('userId', claims.uid)
+            c.set('namespace', claims.ns)
             await next()
             return
         } catch {

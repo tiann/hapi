@@ -655,7 +655,7 @@ describe('responsive settings pages', () => {
 
     it('links common voice settings to full-page voices and advanced pages', () => {
         renderPage(<SettingsVoicePage />)
-        fireEvent.click(screen.getByRole('button', { name: /Voice/ }))
+        fireEvent.click(screen.getByRole('button', { name: /^Voice/ }))
         expect(navigate).toHaveBeenCalledWith({ to: '/settings/voice/voices' })
         fireEvent.click(screen.getByRole('button', { name: /Advanced voice settings/ }))
         expect(navigate).toHaveBeenCalledWith({ to: '/settings/voice/advanced' })

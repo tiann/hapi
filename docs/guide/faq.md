@@ -142,7 +142,7 @@ Linux and macOS hosts use Bun's POSIX PTY support. Windows hosts use Bun's ConPT
 
 ### How do I use voice control?
 
-The web voice assistant supports ElevenLabs, Gemini Live, and Qwen Realtime.
+The web voice assistant supports ElevenLabs, Gemini Live, Qwen Realtime, and Grok Voice.
 Native apps support standard dictation: configure a transcription provider on
 the hub, record in the composer, then review and send the inserted text.
 See [Voice input and assistant](./voice-assistant.md) for setup details.

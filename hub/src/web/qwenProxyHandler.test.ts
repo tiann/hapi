@@ -107,6 +107,30 @@ describe('createQwenProxyWebSocketHandler ack-gate', () => {
         )
     })
 
+    test('opens Grok sessions on the xAI endpoint with a Grok session.update', () => {
+        process.env.QWEN_REALTIME_WS_URL = 'wss://example.test/realtime'
+        const handler = createQwenProxyWebSocketHandler(FakeWebSocket)
+        const client = new FakeClient({
+            provider: 'grok', apiKey: 'k', model: 'grok-voice-latest', voiceName: 'luna'
+        }) as unknown as ServerWebSocket<unknown> & FakeClient
+
+        handler.open(client)
+        const upstream = lastUpstream!
+        upstream.deliver({ type: 'session.created' })
+
+        expect(upstream.url).toBe('wss://api.grok.com/v1/realtime?model=grok-voice-latest')
+        expect(JSON.parse(upstream.sent[0] as string)).toMatchObject({
+            type: 'session.update',
+            session: {
+                voice: 'luna',
+                audio: {
+                    input: { format: { type: 'audio/pcm', rate: 16000 } },
+                    output: { format: { type: 'audio/pcm', rate: 24000 } }
+                }
+            }
+        })
+    })
+
     test('queues client frames until upstream acks hub-owned session.update with session.updated', () => {
         const handler = createQwenProxyWebSocketHandler(FakeWebSocket)
         const client = newClient()

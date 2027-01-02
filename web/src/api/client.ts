@@ -126,6 +126,7 @@ export interface TranscriptionCredentialStatus {
         elevenlabs: MaskedCredentialStatus
         geminiLive: MaskedCredentialStatus
         qwenRealtime: MaskedCredentialStatus
+        grokVoice: MaskedCredentialStatus
     }
     /** Optional: older hub versions won't send this. */
     elevenLabsMaxDurationSeconds?: {
@@ -147,6 +148,7 @@ export interface TranscriptionCredentialsUpdate {
     }
     geminiLive?: string | null
     qwenRealtime?: string | null
+    grokVoice?: string | null
     /** null resets to the hub default (1800s) */
     elevenLabsMaxDurationSeconds?: number | null
 }
@@ -2027,6 +2029,17 @@ export class ApiClient {
         error?: string
     }> {
         return await this.request('/api/voice/qwen-token', {
+            method: 'POST',
+            body: JSON.stringify({})
+        })
+    }
+
+    async fetchGrokToken(): Promise<{
+        allowed: boolean
+        wsUrl?: string
+        error?: string
+    }> {
+        return await this.request('/api/voice/grok-token', {
             method: 'POST',
             body: JSON.stringify({})
         })

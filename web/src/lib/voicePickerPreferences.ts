@@ -5,6 +5,7 @@ import {
 import {
     GEMINI_LIVE_VOICE_OPTIONS,
     LEGACY_ELEVENLABS_VOICE_STORAGE_KEY,
+    GROK_VOICE_OPTIONS,
     QWEN_REALTIME_VOICE_OPTIONS,
     VOICE_BACKEND_PREFERENCE_STORAGE_KEY,
     VOICE_PICKER_STORAGE_KEYS,
@@ -28,6 +29,9 @@ export function getVoiceStorageKey(backend: VoiceBackendType): string {
     }
     if (backend === 'qwen-realtime') {
         return VOICE_PICKER_STORAGE_KEYS['qwen-realtime']
+    }
+    if (backend === 'grok-voice') {
+        return VOICE_PICKER_STORAGE_KEYS['grok-voice']
     }
     return VOICE_PICKER_STORAGE_KEYS.elevenlabs
 }
@@ -73,6 +77,9 @@ export function getStaticVoiceOptions(backend: VoiceBackendType): readonly Voice
     }
     if (backend === 'qwen-realtime') {
         return QWEN_REALTIME_VOICE_OPTIONS
+    }
+    if (backend === 'grok-voice') {
+        return GROK_VOICE_OPTIONS
     }
     return []
 }

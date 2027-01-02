@@ -243,7 +243,7 @@
       "additionalProperties": {
         "type": "string"
       },
-      "description": "Hub-managed voice and dictation provider credentials, keyed by env var name (OPENAI_API_KEY, ELEVENLABS_API_KEY, DEEPGRAM_API_KEY, GROQ_API_KEY, TRANSCRIPTION_BASE_URL, TRANSCRIPTION_MODEL, TRANSCRIPTION_API_KEY, GEMINI_API_KEY, GOOGLE_API_KEY, DASHSCOPE_API_KEY, QWEN_API_KEY). Managed from web Settings; process environment variables win over settings-backed values."
+      "description": "Hub-managed voice and dictation provider credentials, keyed by env var name (OPENAI_API_KEY, ELEVENLABS_API_KEY, DEEPGRAM_API_KEY, GROQ_API_KEY, TRANSCRIPTION_BASE_URL, TRANSCRIPTION_MODEL, TRANSCRIPTION_API_KEY, GEMINI_API_KEY, GOOGLE_API_KEY, DASHSCOPE_API_KEY, QWEN_API_KEY, XAI_API_KEY). Managed from web Settings; process environment variables win over settings-backed values."
     },
     "githubCredential": {
       "type": "object",

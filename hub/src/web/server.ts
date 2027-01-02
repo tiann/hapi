@@ -8,13 +8,13 @@ import { existsSync, statSync, readdirSync, readFileSync } from 'node:fs'
 import { serveStatic } from 'hono/bun'
 import { getConfiguration } from '../configuration'
 import { APP_VERSION, FOLLOW_SESSION_REDIRECTS_HEADER, PROTOCOL_VERSION } from '@hapi/protocol'
-import { buildGeminiLiveSetupMessage, QWEN_REALTIME_MODEL } from '@hapi/protocol/voice'
+import { buildGeminiLiveSetupMessage, GROK_VOICE_MODEL, QWEN_REALTIME_MODEL } from '@hapi/protocol/voice'
 import { getProviderEnvironment } from '../config/providerCredentials'
 import { readTitleProviderConfig } from '../sync/titleSuggestion'
 import { createQwenProxyWebSocketHandler } from './qwenProxyHandler'
 import { decodeVoiceSystemPromptParam } from '../voiceSystemPromptParam'
 import type { SyncEngine } from '../sync/syncEngine'
-import { createAuthMiddleware, type WebAppEnv } from './middleware/auth'
+import { createAuthMiddleware, verifyWebAccessToken, type WebAppEnv } from './middleware/auth'
 import { createAuthRoutes } from './routes/auth'
 import { createBindRoutes } from './routes/bind'
 import {
@@ -51,7 +51,6 @@ import type { Server as BunServer, ServerWebSocket } from 'bun'
 import { applyDefaultWsCompression } from './wsCompression'
 import { acceptsGzip } from './sseCompression'
 import type { Server as SocketEngine } from '@socket.io/bun-engine'
-import { jwtVerify } from 'jose'
 import type { WebSocketData } from '@socket.io/bun-engine'
 import { loadEmbeddedAssetMap, type EmbeddedWebAsset } from './embeddedAssets'
 import { isBunCompiled } from '../utils/bunCompiled'
@@ -770,14 +769,13 @@ export async function startWebServer(options: {
 
             // Voice WebSocket proxies — require JWT auth via query param
             // (browser WebSocket API cannot set custom headers)
-            if (url.pathname === '/api/voice/gemini-ws' || url.pathname === '/api/voice/qwen-ws') {
+            if (['/api/voice/gemini-ws', '/api/voice/qwen-ws', '/api/voice/grok-ws'].includes(url.pathname)) {
                 const token = url.searchParams.get('token')
                 if (!token) {
                     return new Response('Missing authorization token', { status: 401 })
                 }
-                try {
-                    await jwtVerify(token, options.jwtSecret, { algorithms: ['HS256'] })
-                } catch {
+                const claims = await verifyWebAccessToken(token, options.jwtSecret).catch(() => null)
+                if (!claims) {
                     return new Response('Invalid token', { status: 401 })
                 }
             }
@@ -801,19 +799,20 @@ export async function startWebServer(options: {
                 }
                 return undefined as unknown as Response
             }
-            // Qwen Realtime WebSocket proxy
-            if (url.pathname === '/api/voice/qwen-ws') {
+            // Qwen Realtime and Grok Voice WebSocket proxy
+            if (url.pathname === '/api/voice/qwen-ws' || url.pathname === '/api/voice/grok-ws') {
                 const env = getProviderEnvironment()
-                const apiKey = env.DASHSCOPE_API_KEY || env.QWEN_API_KEY
-                const model = QWEN_REALTIME_MODEL
+                const isGrok = url.pathname === '/api/voice/grok-ws'
+                const apiKey = isGrok ? env.XAI_API_KEY : env.DASHSCOPE_API_KEY || env.QWEN_API_KEY
+                const model = isGrok ? GROK_VOICE_MODEL : QWEN_REALTIME_MODEL
                 const language = url.searchParams.get('language') ?? undefined
                 const voiceParam = url.searchParams.get('voice')?.trim() || undefined
                 const systemInstruction = decodeVoiceSystemPromptParam(url.searchParams.get('systemPrompt'))
                 if (!apiKey) {
-                    return new Response('DashScope API key not configured', { status: 400 })
+                    return new Response(`${isGrok ? 'xAI' : 'DashScope'} API key not configured`, { status: 400 })
                 }
                 const upgraded = (server as unknown as { upgrade: (req: Request, opts: unknown) => boolean }).upgrade(req, {
-                    data: { _qwenProxy: true, apiKey, model, language, voiceName: voiceParam, systemInstruction }
+                    data: { _qwenProxy: true, provider: isGrok ? 'grok' : 'qwen', apiKey, model, language, voiceName: voiceParam, systemInstruction }
                 })
                 if (!upgraded) {
                     return new Response('WebSocket upgrade failed', { status: 500 })

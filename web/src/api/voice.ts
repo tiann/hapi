@@ -57,7 +57,7 @@ export interface VoiceInfo {
     name: string
     previewUrl: string
     category: string
-    /** Static-catalog hint (Gemini/Qwen); ElevenLabs uses API name only. */
+    /** Static-catalog hint (Gemini/Qwen/Grok); ElevenLabs uses API name only. */
     description?: string
 }
 
@@ -203,6 +203,18 @@ export async function fetchQwenToken(api: ApiClient): Promise<QwenTokenResponse>
     }
 }
 
+/** Check that the hub has an xAI key and get its Grok Voice proxy URL. */
+export async function fetchGrokToken(api: ApiClient): Promise<QwenTokenResponse> {
+    try {
+        return await api.fetchGrokToken()
+    } catch (error) {
+        return {
+            allowed: false,
+            error: error instanceof Error ? error.message : 'Network error'
+        }
+    }
+}
+
 export interface VoiceBackendResponse {
     /** Hub default (VOICE_BACKEND env, validated against configured backends). */
     backend: VoiceBackendType | null
@@ -223,7 +235,7 @@ export interface GeminiTokenResponse {
  * Throws on network/server error or unrecognised backend value — callers must handle failures explicitly.
  */
 function isVoiceBackendType(value: string): value is VoiceBackendType {
-    return value === 'elevenlabs' || value === 'gemini-live' || value === 'qwen-realtime'
+    return value === 'elevenlabs' || value === 'gemini-live' || value === 'qwen-realtime' || value === 'grok-voice'
 }
 
 export async function fetchVoiceBackend(api: ApiClient): Promise<VoiceBackendResponse> {

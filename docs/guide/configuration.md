@@ -121,8 +121,9 @@ wins and cannot be edited from Settings. See
 | `GEMINI_API_BASE` | Google default | Gemini API base URL handed to the web client. |
 | `GEMINI_LIVE_WS_URL` | Google default | Upstream Live WebSocket URL used by the hub's Gemini proxy. |
 | `DASHSCOPE_API_KEY` / `QWEN_API_KEY` | – | Qwen Realtime voice assistant. |
+| `XAI_API_KEY` | – | Grok Voice assistant. |
 | `QWEN_REALTIME_WS_URL` | DashScope default | Upstream Qwen Realtime WebSocket URL used by the hub's proxy. |
-| `VOICE_BACKEND` | First configured backend | Preferred assistant: `elevenlabs`, `gemini-live`, or `qwen-realtime`. |
+| `VOICE_BACKEND` | First configured backend | Preferred assistant: `elevenlabs`, `gemini-live`, `qwen-realtime`, or `grok-voice`. |
 | `OPENAI_API_KEY` | – | OpenAI dictation. |
 | `DEEPGRAM_API_KEY` | – | Deepgram dictation. |
 | `GROQ_API_KEY` | – | Groq dictation. |

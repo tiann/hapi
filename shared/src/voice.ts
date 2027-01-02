@@ -5,7 +5,7 @@
  * ensuring consistency between server-side auto-creation and client-side usage.
  */
 
-import { resolveGeminiLiveVoice, resolveQwenRealtimeVoice } from './voicePickerCatalog'
+import { resolveGeminiLiveVoice, resolveGrokVoice, resolveQwenRealtimeVoice } from './voicePickerCatalog'
 import {
     VOICE_CHINESE_LANGUAGE_BLOCK,
     composeVoiceAgentPrompt,
@@ -283,7 +283,7 @@ export function buildVoiceAgentConfig(options: { maxDurationSeconds?: number } =
     }
 }
 
-export type VoiceBackendType = 'elevenlabs' | 'gemini-live' | 'qwen-realtime'
+export type VoiceBackendType = 'elevenlabs' | 'gemini-live' | 'qwen-realtime' | 'grok-voice'
 
 export type VoiceMode = 'assistant' | 'dictation'
 export type TranscriptionMode = 'standard' | 'realtime'
@@ -327,12 +327,16 @@ export function listConfiguredTranscriptionProviders(env: VoiceBackendEnv): Tran
 export const QWEN_REALTIME_MODEL = 'qwen3.5-omni-flash-realtime'
 export const QWEN_REALTIME_VOICE = 'Tina'
 
+/** xAI alias that always points at its newest Grok Voice model. */
+export const GROK_VOICE_MODEL = 'grok-voice-latest'
+
 export const DEFAULT_VOICE_BACKEND: VoiceBackendType = 'elevenlabs'
 
 const VOICE_BACKEND_VALUES: readonly VoiceBackendType[] = [
     'elevenlabs',
     'gemini-live',
-    'qwen-realtime'
+    'qwen-realtime',
+    'grok-voice'
 ] as const
 
 export type VoiceBackendEnv = Record<string, string | undefined>
@@ -348,6 +352,9 @@ export function listConfiguredVoiceBackends(env: VoiceBackendEnv): VoiceBackendT
     }
     if (env.DASHSCOPE_API_KEY?.trim() || env.QWEN_API_KEY?.trim()) {
         backends.push('qwen-realtime')
+    }
+    if (env.XAI_API_KEY?.trim()) {
+        backends.push('grok-voice')
     }
     return backends
 }
@@ -502,8 +509,31 @@ export function buildQwenSessionUpdateMessage(
     }
 }
 
+/** Hub-owned initial session.update for Grok Voice (hub proxy). Rates match the web recorder and player. */
+export function buildGrokSessionUpdateMessage(
+    language?: string,
+    voiceName?: string,
+    systemInstruction?: string
+): Record<string, unknown> {
+    return {
+        type: 'session.update',
+        session: {
+            voice: resolveGrokVoice(voiceName),
+            instructions: systemInstruction?.trim()
+                ? systemInstruction
+                : `${VOICE_SYSTEM_PROMPT}${buildVoiceLanguageBlock(language)}`,
+            turn_detection: { type: 'server_vad' },
+            tools: VOICE_TOOL_DEFINITIONS.map((td) => ({ type: 'function' as const, ...td })),
+            audio: {
+                input: { format: { type: 'audio/pcm', rate: 16000 } },
+                output: { format: { type: 'audio/pcm', rate: 24000 } }
+            }
+        }
+    }
+}
+
 /**
- * Returns true if a client WebSocket frame is safe to forward to DashScope.
+ * Returns true if a client WebSocket frame is safe to forward to DashScope or xAI.
  * Blocks session.update frames that touch config fields (tools, voice, etc.);
  * allows instruction-only updates and all runtime event types.
  */

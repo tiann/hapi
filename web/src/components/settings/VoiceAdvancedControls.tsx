@@ -232,6 +232,7 @@ export function VoiceSoundsControls(props: {
     const showElevenLabsSliders = backend === 'elevenlabs'
     const showGeminiOptions = backend === 'gemini-live'
     const showQwenNote = backend === 'qwen-realtime'
+    const showGrokNote = backend === 'grok-voice'
     const showBackendHint = props.voiceBackend == null
 
     return (
@@ -250,6 +251,9 @@ export function VoiceSoundsControls(props: {
                     )}
                     {showQwenNote && (
                         <p className="px-3 py-3 text-xs text-[var(--app-hint)]">{props.t('settings.voice.tuning.qwenHint')}</p>
+                    )}
+                    {showGrokNote && (
+                        <p className="px-3 py-3 text-xs text-[var(--app-hint)]">{props.t('settings.voice.tuning.grokHint')}</p>
                     )}
                     {showElevenLabsSliders && (
                         <div>

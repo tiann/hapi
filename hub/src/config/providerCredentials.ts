@@ -22,6 +22,7 @@ export const PROVIDER_CREDENTIAL_ENV_KEYS = [
     'GOOGLE_API_KEY',
     'DASHSCOPE_API_KEY',
     'QWEN_API_KEY',
+    'XAI_API_KEY',
 ] as const
 
 /** @deprecated use PROVIDER_CREDENTIAL_ENV_KEYS */
@@ -65,6 +66,7 @@ export interface TranscriptionCredentialStatus {
         elevenlabs: MaskedCredentialStatus
         geminiLive: MaskedCredentialStatus
         qwenRealtime: MaskedCredentialStatus
+        grokVoice: MaskedCredentialStatus
     }
     elevenLabsMaxDurationSeconds: MaxDurationStatus
 }
@@ -81,6 +83,7 @@ export interface TranscriptionCredentialsUpdate {
     }
     geminiLive?: string | null
     qwenRealtime?: string | null
+    grokVoice?: string | null
     /** null resets to VOICE_MAX_DURATION_DEFAULT_SECONDS */
     elevenLabsMaxDurationSeconds?: number | null
 }
@@ -320,6 +323,7 @@ function buildStatus(
             elevenlabs,
             geminiLive,
             qwenRealtime,
+            grokVoice: statusForKey('XAI_API_KEY', stored),
         },
         elevenLabsMaxDurationSeconds: buildMaxDurationStatus(maxDurationSeconds),
     }
@@ -448,6 +452,7 @@ export async function updateTranscriptionCredentials(
             'QWEN_API_KEY',
             normalizeOptionalSecret(update.qwenRealtime)
         )
+        applyPatchToStored(nextStored, 'XAI_API_KEY', normalizeOptionalSecret(update.grokVoice))
 
         const nextSettings = applyMaxDurationPatch(settings, update.elevenLabsMaxDurationSeconds)
         const nextMaxDurationSeconds = normalizeStoredMaxDuration(nextSettings.elevenLabsMaxDurationSeconds)

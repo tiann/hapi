@@ -13,6 +13,9 @@ const GeminiLiveVoiceSession = lazy(() =>
 const QwenVoiceSession = lazy(() =>
     import('./QwenVoiceSession').then((m) => ({ default: m.QwenVoiceSession }))
 )
+const GrokVoiceSession = lazy(() =>
+    import('./QwenVoiceSession').then((m) => ({ default: m.GrokVoiceSession }))
+)
 
 export type VoiceBackendSessionProps = RealtimeVoiceSessionProps & {
     api: ApiClient
@@ -75,6 +78,14 @@ export function VoiceBackendSession(props: VoiceBackendSessionProps) {
         return (
             <Suspense fallback={null}>
                 <QwenVoiceSession {...props} onRegistered={handleRegistered} />
+            </Suspense>
+        )
+    }
+
+    if (backend === 'grok-voice') {
+        return (
+            <Suspense fallback={null}>
+                <GrokVoiceSession {...props} onRegistered={handleRegistered} />
             </Suspense>
         )
     }

@@ -1,5 +1,5 @@
 /**
- * Static voice catalogs for Settings picker (Gemini Live, Qwen Realtime).
+ * Static voice catalogs for Settings picker (Gemini Live, Qwen Realtime, Grok Voice).
  * ElevenLabs voices remain dynamic via GET /api/voice/voices (#690).
  *
  * @see https://github.com/tiann/hapi/issues/742
@@ -30,10 +30,32 @@ export const QWEN_REALTIME_VOICE_OPTIONS: readonly VoicePickerOption[] = [
     { id: 'Ethan', label: 'Ethan' }
 ] as const
 
+/** Built-in Grok voices; ids are lowercase on the wire. */
+export const GROK_VOICE_OPTIONS: readonly VoicePickerOption[] = [
+    { id: 'eve', label: 'Eve', description: 'Default' },
+    { id: 'carina', label: 'Carina' },
+    { id: 'zagan', label: 'Zagan' },
+    { id: 'helix', label: 'Helix' },
+    { id: 'orion', label: 'Orion' },
+    { id: 'luna', label: 'Luna' },
+    { id: 'iris', label: 'Iris' },
+    { id: 'altair', label: 'Altair' },
+    { id: 'zenith', label: 'Zenith' },
+    { id: 'perseus', label: 'Perseus' },
+    { id: 'helios', label: 'Helios' },
+    { id: 'lux', label: 'Lux' },
+    { id: 'kepler', label: 'Kepler' },
+    { id: 'rigel', label: 'Rigel' },
+    { id: 'cosmo', label: 'Cosmo' },
+    { id: 'celeste', label: 'Celeste' },
+    { id: 'ursa', label: 'Ursa' }
+] as const
+
 export const VOICE_PICKER_STORAGE_KEYS = {
     elevenlabs: 'hapi-voice-elevenlabs',
     'gemini-live': 'hapi-voice-gemini',
-    'qwen-realtime': 'hapi-voice-qwen'
+    'qwen-realtime': 'hapi-voice-qwen',
+    'grok-voice': 'hapi-voice-grok'
 } as const
 
 /** Legacy ElevenLabs key from #690 — read for migration. */
@@ -45,7 +67,8 @@ export const VOICE_BACKEND_PREFERENCE_STORAGE_KEY = 'hapi-voice-backend'
 export const VOICE_BACKEND_LABELS = {
     elevenlabs: 'ElevenLabs',
     'gemini-live': 'Gemini Live',
-    'qwen-realtime': 'Qwen Realtime'
+    'qwen-realtime': 'Qwen Realtime',
+    'grok-voice': 'Grok Voice'
 } as const
 
 const geminiVoiceIds = new Set(GEMINI_LIVE_VOICE_OPTIONS.map((v) => v.id))
@@ -65,4 +88,9 @@ export function resolveQwenRealtimeVoice(voiceName?: string | null): string {
         return voiceName
     }
     return QWEN_REALTIME_VOICE_OPTIONS.find((v) => v.id === 'Tina')?.id ?? QWEN_REALTIME_VOICE_OPTIONS[0].id
+}
+
+/** Valid Grok voice id, or the xAI default (eve). */
+export function resolveGrokVoice(voiceName?: string | null): string {
+    return GROK_VOICE_OPTIONS.find((v) => v.id === voiceName)?.id ?? 'eve'
 }

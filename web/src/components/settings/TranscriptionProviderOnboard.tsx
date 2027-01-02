@@ -11,13 +11,14 @@ import {
 import { DICTATION_PROVIDER_PRESETS, dictationOnboardProviders, type DictationProviderPreset } from './transcriptionProviders'
 
 type DictationProvider = DictationProviderPreset | 'deepgram' | 'openai-compatible'
-type AssistantProvider = 'elevenlabs' | 'gemini-live' | 'qwen-realtime'
+type AssistantProvider = 'elevenlabs' | 'gemini-live' | 'qwen-realtime' | 'grok-voice'
 type CloudProvider = DictationProvider | AssistantProvider
 
 const ASSISTANT_PROVIDERS: AssistantProvider[] = [
     'elevenlabs',
     'gemini-live',
     'qwen-realtime',
+    'grok-voice',
 ]
 
 function providerLabel(provider: CloudProvider, t: (key: string) => string): string {
@@ -36,6 +37,8 @@ function providerLabel(provider: CloudProvider, t: (key: string) => string): str
             return t('settings.voice.credentials.geminiLive')
         case 'qwen-realtime':
             return t('settings.voice.credentials.qwenRealtime')
+        case 'grok-voice':
+            return 'Grok Voice'
     }
 }
 
@@ -57,6 +60,7 @@ function statusForProvider(
     }
     if (provider === 'gemini-live') return status.voiceBackends.geminiLive
     if (provider === 'qwen-realtime') return status.voiceBackends.qwenRealtime
+    if (provider === 'grok-voice') return status.voiceBackends.grokVoice
     if (provider === 'elevenlabs') return status.elevenlabs
     return status[provider]
 }
@@ -178,6 +182,7 @@ export function TranscriptionProviderOnboard(props: {
         }
         if (provider === 'gemini-live') return { geminiLive: value }
         if (provider === 'qwen-realtime') return { qwenRealtime: value }
+        if (provider === 'grok-voice') return { grokVoice: value }
         if (provider === 'elevenlabs') return { elevenlabs: value }
         if (provider === 'openai') return { openai: value }
         if (provider === 'deepgram') return { deepgram: value }
