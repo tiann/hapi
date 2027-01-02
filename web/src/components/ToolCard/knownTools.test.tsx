@@ -1,22 +1,58 @@
 import { render } from '@testing-library/react'
 import { describe, expect, it } from 'vitest'
 import type { ReactNode } from 'react'
-import { formatTerminalCommandTitle, getToolPresentation } from '@/components/ToolCard/knownTools'
+import { getToolPresentation } from '@/components/ToolCard/knownTools'
 
-describe('formatTerminalCommandTitle', () => {
-    it.each([
-        ['bun run test --watch', 'bun run test'],
-        ['git status --short', 'git status'],
-        ['rg -n "foo" web/src', 'rg'],
-        ['sudo systemctl restart hapi', 'systemctl restart'],
-        ['CI=1 env NODE_ENV=test npm run lint -- --fix', 'npm run lint'],
-        ['/usr/bin/docker compose up -d', 'docker compose up'],
-        ['git -C /tmp/repo status', 'git'],
-        ['sudo -u root systemctl restart hapi', null],
-        ['bun test && bun typecheck', null],
-        ['', null],
-    ])('formats %j as %j', (command, expected) => {
-        expect(formatTerminalCommandTitle(command)).toBe(expected)
+describe('terminal commands', () => {
+    const base = { toolName: 'CodexBash', result: null, childrenCount: 0, description: null, metadata: null }
+
+    it('keeps two steps and the omission count on narrow terminal cards', () => {
+        const command = 'git status --short && bun run test --filter orchard --coverage && git add fruit.ts && git push'
+        const opts = { ...base, toolName: 'Bash', input: { command }, narrowTerminal: 'compact' as const }
+        expect(getToolPresentation(opts).title).toBe('bun run test --filter orchard --coverage · git push +2')
+        const described = { ...opts, description: 'Publish fruit counter' }
+        expect(getToolPresentation(described).subtitle).toBe('bun run test --fil… · git push +2')
+        expect(getToolPresentation({ ...opts, narrowTerminal: undefined }).title).toBe(command)
+    })
+
+    it('uses the Codex script or strips a literal shell wrapper', () => {
+        const input = { command: 'bash -lc "ls && pwd" ' }
+        expect(getToolPresentation({ ...base, input }).title).toBe('ls && pwd')
+        const command_actions = [{ type: 'unknown', command: 'ls -lh' }]
+        expect(getToolPresentation({ ...base, input: { ...input, command_actions } }).title).toBe('ls -lh')
+        // Codex switches quote style inside the script word, and repeats the wrapper in the action.
+        const mixed = `/bin/bash -lc 'git commit -m '"'"'Fruit'"'"' && ls'`
+        expect(getToolPresentation({ ...base, input: { command: mixed, command_actions: [{ type: 'unknown', command: mixed }] } }).title)
+            .toBe("git commit -m 'Fruit' && ls")
+    })
+
+    it('keeps the wrapper when the outer command continues, and ignores a bare tool name', () => {
+        const input = { command: "bash -lc 'echo hi';ls", description: 'bash' }
+        expect(getToolPresentation({ ...base, toolName: 'functions.exec_command', input }).title).toBe("bash -lc 'echo hi'; ls")
+    })
+
+    it('does not split the arguments of a command array into steps', () => {
+        const input = { command: ['git', 'commit', '-m', 'ok; git push'] }
+        expect(getToolPresentation({ ...base, input }).title).toBe("git commit -m 'ok; git push'")
+    })
+
+    it('names a single Codex read', () => {
+        const command = 'cat notes.md'
+        const input = { command, command_actions: [{ type: 'read', command, name: 'notes.md', path: '/demo/notes.md' }] }
+        expect(getToolPresentation({ ...base, input })).toMatchObject({ title: 'notes.md', subtitle: command })
+    })
+
+    it('moves a leading cd out of the command and hides the project directory', () => {
+        const input = { command: 'cd /demo && ls -la' }
+        const metadata = { path: '/demo', host: 'local' }
+        expect(getToolPresentation({ ...base, input, metadata })).toMatchObject({ title: 'ls -la', terminal: { directory: null } })
+        expect(getToolPresentation({ ...base, input }).terminal?.directory).toBe('/demo')
+        const nested = { command: 'cd ui && ls', cwd: '/outside' }
+        expect(getToolPresentation({ ...base, input: nested, metadata }).terminal?.directory).toBe('/outside/ui')
+        const standalone = { command: 'cd\n/bin/pwd && ls', cwd: '/outside' }
+        expect(getToolPresentation({ ...base, input: standalone })).toMatchObject({
+            title: 'cd; /bin/pwd && ls', terminal: { directory: '/outside' }
+        })
     })
 
     it.each(['Bash', 'CodexBash', 'shell_command', 'run_shell_command'])('uses the command fallback for %s', (toolName) => {
@@ -29,8 +65,8 @@ describe('formatTerminalCommandTitle', () => {
             metadata: null,
         })
 
-        expect(presentation.title).toBe('git status')
-        expect(presentation.subtitle).toBe('git status --short')
+        expect(presentation.title).toBe('git status --short')
+        expect(presentation.subtitle).toBeNull()
     })
 
     it('keeps the agent description authoritative', () => {
@@ -46,7 +82,7 @@ describe('formatTerminalCommandTitle', () => {
         expect(presentation.title).toBe('Inspect repository status')
     })
 
-    it('shortens a native title that only repeats the raw command', () => {
+    it('ignores a native title that only repeats the raw command', () => {
         const presentation = getToolPresentation({
             toolName: 'run_shell_command',
             input: { command: 'ls -la /tmp' },
@@ -56,7 +92,7 @@ describe('formatTerminalCommandTitle', () => {
             metadata: null,
         })
 
-        expect(presentation.title).toBe('ls')
+        expect(presentation.title).toBe('ls -la /tmp')
     })
 })
 
@@ -89,10 +125,8 @@ describe('getToolPresentation — unknown tool semantic title + subtitle dedup',
             metadata: null,
         })
 
-        // Formatted like the canonical Bash card: title is the executable, the full
-        // command stays in the subtitle.
-        expect(presentation.title).toBe('cat')
-        expect(presentation.subtitle).toBe('cat /tmp/hello.txt')
+        expect(presentation.title).toBe('cat /tmp/hello.txt')
+        expect(presentation.subtitle).toBeNull()
     })
 
     it('promotes semantic title "Read file" when toolName equals input.file_path', () => {
@@ -133,8 +167,8 @@ describe('getToolPresentation — unknown tool semantic title + subtitle dedup',
             metadata: null,
         })
 
-        expect(presentation.title).toBe('ls')
-        expect(presentation.subtitle).toBe('ls -la /tmp')
+        expect(presentation.title).toBe('ls -la /tmp')
+        expect(presentation.subtitle).toBeNull()
     })
 
     it('uses input.name as a fallback subtitle for unknown tool cards', () => {
@@ -464,7 +498,7 @@ describe('getToolPresentation — OpenCode lowercase aliases', () => {
         expect(presentation.subtitle).toBeNull()
     })
 
-    it('promotes a semantic title when the native title echoes an unformattable command', () => {
+    it('shows a pipeline once when the native title echoes it', () => {
         const presentation = getToolPresentation({
             toolName: 'bash',
             input: { command: 'grep -rn "x" src | head -8' },
@@ -475,8 +509,8 @@ describe('getToolPresentation — OpenCode lowercase aliases', () => {
             metadata: null,
         })
 
-        expect(presentation.title).toBe('Run shell')
-        expect(presentation.subtitle).toBe('grep -rn "x" src | head -8')
+        expect(presentation.title).toBe('grep -rn "x" src | head -8')
+        expect(presentation.subtitle).toBeNull()
     })
 
     it('routes OpenCode command-name cards to the terminal presentation', () => {
@@ -587,19 +621,6 @@ describe('getToolPresentation — OpenCode lowercase aliases', () => {
         expect(presentation.title).toBe('Explore')
         expect(presentation.subtitle).toBe('find null tool input')
         expectNotGenericWrench(presentation)
-    })
-
-    it('localizes the semantic run-shell fallback', () => {
-        const presentation = getToolPresentation({
-            toolName: 'bash',
-            input: { command: 'grep -rn "x" src | head -8' },
-            result: null,
-            childrenCount: 0,
-            description: 'grep -rn "x" src | head -8',
-            metadata: null,
-        }, (key) => (key === 'tool.semanticTitle.runShell' ? '运行命令' : key))
-
-        expect(presentation.title).toBe('运行命令')
     })
 })
 

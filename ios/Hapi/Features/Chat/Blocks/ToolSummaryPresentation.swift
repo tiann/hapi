@@ -14,10 +14,11 @@ extension HapiTypography {
 
 /// Conversation-only labels. Keep the inspector's original tool/input presentation
 /// intact: a useful activity summary is not a replacement for the recorded call.
-func toolSummaryPresentation(_ tool: ChatToolCall, basePath: String?) -> ToolCardPresentation {
+func toolSummaryPresentation(_ tool: ChatToolCall, basePath: String?, width: TerminalWidth = .phone) -> ToolCardPresentation {
     var canonical = tool
     canonical.name = toolPresentationName(tool.name)
-    var presentation = toolCardPresentation(canonical, basePath: basePath)
+    var presentation = toolCardPresentation(tool, basePath: basePath, width: width)
+    if presentation.line != nil { return presentation }
     let input = tool.input
 
     func file(_ action: String, keys: [String], icon: String? = nil) -> ToolCardPresentation {
@@ -38,12 +39,6 @@ func toolSummaryPresentation(_ tool: ChatToolCall, basePath: String?) -> ToolCar
         return file(String(localized: "Write file"), keys: ["file_path", "path"])
     case "LS":
         return file(String(localized: "List files"), keys: ["path"])
-    case "CodexBash":
-        if let parsed = input?[chatKey: "parsed_cmd"]?.chatArray, parsed.count == 1,
-           parsed[0][chatKey: "type"]?.chatString == "read",
-           let path = parsed[0][chatKey: "name"]?.chatString {
-            return ToolCardPresentation(icon: "eye", title: "\(String(localized: "Read file")) · \(summaryBasename(path))", subtitle: nil)
-        }
     case "view_image":
         return file(String(localized: "View image"), keys: ["path", "file_path", "image_path"], icon: "photo")
     case "mcp__hapi__display_image", "hapi__display_image", "hapi_display_image":
@@ -75,4 +70,36 @@ func toolSummaryPresentation(_ tool: ChatToolCall, basePath: String?) -> ToolCar
 
 private func summaryBasename(_ path: String) -> String {
     path.split(separator: "/").last.map(String.init) ?? path
+}
+
+/// Recycled rows may change input or width while the full script is scanning.
+struct ToolSummary<Content: View>: View {
+    let tool: ChatToolCall
+    let basePath: String?
+    let width: TerminalWidth
+    @ViewBuilder let content: (ToolCardPresentation, Bool) -> Content
+    @State private var resolved: (key: TerminalSummaryKey, card: ToolCardPresentation)?
+
+    var body: some View {
+        let key = TerminalSummaryKey(tool, basePath: basePath, width: width)
+        if !key.isLarge {
+            content(toolSummaryPresentation(tool, basePath: basePath, width: width), false)
+        } else {
+            let card = resolved?.key == key ? resolved?.card : key.cached
+            content(card ?? key.preview(tool), card == nil)
+                .task(id: key) {
+                    guard resolved?.key != key else { return }
+                    // Keep a visible row resolved even if NSCache evicts its entry.
+                    if let cached = key.cached {
+                        resolved = (key, cached)
+                        return
+                    }
+                    let card = await Task.detached(priority: .userInitiated) { [tool] in
+                        toolSummaryPresentation(tool, basePath: key.basePath, width: key.width)
+                    }.value
+                    guard !Task.isCancelled else { return }
+                    resolved = (key, card)
+                }
+        }
+    }
 }

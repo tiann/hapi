@@ -34,7 +34,7 @@ final class ToolCallLayoutTests: XCTestCase {
         return host.sizeThatFits(in: CGSize(width: 320, height: CGFloat.greatestFiniteMagnitude)).height
     }
 
-    func testSummaryPreviewIsOneLineAndRemainsBoundedAtAccessibilitySizes() {
+    func testSummaryPreviewUsesAtMostTwoLinesAndRemainsBoundedAtAccessibilitySizes() {
         for name in ["Bash", "CodexBash", "exec_command", "functions.exec_command"] {
             for size in [DynamicTypeSize.large, .accessibility5] {
                 let oneLine = height(of: block(name: name, command: "cat <<'EOF'"), size: size)
@@ -42,7 +42,7 @@ final class ToolCallLayoutTests: XCTestCase {
                 let longerScript = height(of: block(name: name, command: script + script), size: size)
                 XCTAssertEqual(longScript, longerScript, accuracy: 1, "\(name), \(size): summary must not grow with output")
                 if size == .large {
-                    XCTAssertEqual(longScript, oneLine, accuracy: 1)
+                    XCTAssertLessThanOrEqual(longScript, oneLine + 20)
                     XCTAssertLessThanOrEqual(longScript, 60)
                 }
             }
@@ -79,11 +79,40 @@ final class ToolCallLayoutTests: XCTestCase {
         XCTAssertNotEqual(original, .group(ToolGroupPresentation(group)))
     }
 
+    func testPendingApprovalIncludesTheUnabridgedScript() {
+        var pending = block(name: "Bash", command: script)
+        let collapsed = height(of: pending, size: .large)
+        pending.tool.state = .pending
+        pending.tool.permission = ToolPermission(id: "approval", status: .pending)
+        XCTAssertGreaterThan(height(of: pending, size: .large), collapsed + 1000)
+    }
+
+    func testPendingPatchDoesNotDisplayItsCommandFieldAsBash() {
+        var patch = block(name: "CodexPatch", command: script)
+        patch.tool.state = .pending
+        patch.tool.permission = ToolPermission(id: "approval", status: .pending)
+        let heightWithCommand = height(of: patch, size: .large)
+        patch.tool.input = .object([:])
+        XCTAssertEqual(heightWithCommand, height(of: patch, size: .large), accuracy: 1)
+    }
+
+    func testLargeApprovalShowsOriginalInputBeforeSummaryFinishes() {
+        let command = "echo " + String(repeating: "a", count: 4200) + String(repeating: "\ngit status", count: 1600)
+        var pending = block(name: "Bash", command: command)
+        pending.tool.state = .pending
+        pending.tool.permission = ToolPermission(id: "approval", status: .pending)
+        let key = TerminalSummaryKey(pending.tool, basePath: nil, width: .phone)
+        XCTAssertTrue(key.isLarge)
+        XCTAssertNotEqual(key.preview(pending.tool).line?.text, command)
+        XCTAssertGreaterThan(height(of: pending, size: .large), 1000)
+    }
+
     func testInspectorCommandKeepsTheCompleteScript() {
         for name in ["Bash", "CodexBash", "exec_command", "functions.exec_command"] {
             let longBlock = block(name: name, command: script)
-            XCTAssertEqual(toolCardPresentation(longBlock.tool, basePath: nil).subtitle, script)
-            XCTAssertEqual(chatTerminalCommand(longBlock.tool.input), script)
+            XCTAssertNil(toolCardPresentation(longBlock.tool, basePath: nil).subtitle)
+            let original = name == "CodexBash" ? "cat " + quoteArgument(String(script.dropFirst(4))) : script
+            XCTAssertEqual(chatTerminalCommand(longBlock.tool.input), original)
             let shortHeight = height(of: block(name: name, command: prefix + "\nEOF"), size: .large, details: true)
             let fullHeight = height(of: longBlock, size: .large, details: true)
             XCTAssertGreaterThan(fullHeight, shortHeight + 1000, "\(name): inspector body must retain all 100 extra lines")

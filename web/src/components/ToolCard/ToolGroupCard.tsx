@@ -6,6 +6,8 @@ import type { SessionMetadataSummary } from '@/types/api'
 import { useHappyChatContext } from '@/components/AssistantChat/context'
 import { getToolTimingDetails, ToolDetailDialogContent, ToolStatusIcon, ToolTimingSummary, toolStatusColorClass } from '@/components/ToolCard/ToolCard'
 import { getToolPresentation } from '@/components/ToolCard/knownTools'
+import { TerminalLine } from '@/components/ToolCard/TerminalLine'
+import { useNarrowViewport } from '@/hooks/useNarrowViewport'
 import { formatGroupedHeaderSubtitle, formatGroupedHeaderTitle, safeGroupedLabelValue } from '@/components/ToolCard/groupedPresentation'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog'
@@ -99,14 +101,17 @@ function formatActionSummary(block: ToolGroupBlock, t: (key: string, params?: Re
 
 function RowLabel(props: { block: ToolCallBlock; metadata: SessionMetadataSummary | null }) {
     const { t } = useTranslation()
+    const narrow = useNarrowViewport()
     const presentation = useMemo(() => getToolPresentation({
+        narrowTerminal: narrow ? 'row' : undefined,
         toolName: props.block.tool.name,
         input: props.block.tool.input,
         result: props.block.tool.result,
         childrenCount: props.block.children.length,
         description: props.block.tool.nativeTitle ?? props.block.tool.description,
         metadata: props.metadata
-    }, t), [props.block, props.metadata, t])
+    }, t), [narrow, props.block, props.metadata, t])
+    const terminal = presentation.terminal
 
     return (
         <div className="min-w-0 flex-1">
@@ -115,12 +120,18 @@ function RowLabel(props: { block: ToolCallBlock; metadata: SessionMetadataSummar
                     {presentation.icon}
                 </div>
                 <div className="min-w-0 flex-1">
-                    <div className="truncate whitespace-nowrap text-sm font-medium text-[var(--app-fg)]">
+                    <div className={cn(
+                        'text-sm font-medium text-[var(--app-fg)]',
+                        terminal?.commandTitle ? 'line-clamp-2 [overflow-wrap:anywhere]' : 'truncate whitespace-nowrap'
+                    )}>
                         {presentation.title}
                     </div>
+                    {terminal?.directory ? (
+                        <div className="truncate text-xs text-[var(--app-hint)]">{terminal.directory}</div>
+                    ) : null}
                     {presentation.subtitle ? (
                         <div className="truncate whitespace-nowrap font-mono text-xs text-[var(--app-tool-card-subtitle)]">
-                            {presentation.subtitle}
+                            {terminal ? <TerminalLine line={terminal.line} /> : presentation.subtitle}
                         </div>
                     ) : null}
                 </div>

@@ -27,6 +27,8 @@ export function CodeBlock(props: {
     title?: string
     showCopyButton?: boolean
     showWrapToggle?: boolean
+    /** Always wrap, whatever the saved preference, where no part may hide off screen. */
+    forceWrap?: boolean
     collapseLongContent?: boolean
     collapsedHeight?: number
     maxHeight?: number
@@ -47,9 +49,10 @@ export function CodeBlock(props: {
     // an interactive ancestor (a DialogTrigger button, a role="button"
     // inline preview) must pass false to avoid nesting interactive elements
     // (invalid HTML / hydration violation). Default on for standalone use.
-    const showWrapToggle = props.showWrapToggle ?? true
+    const showWrapToggle = !props.forceWrap && (props.showWrapToggle ?? true)
     const { copied, copy } = useCopyToClipboard()
-    const { codeWrap, setCodeWrap } = useCodeWrapToggle()
+    const { codeWrap: savedWrap, setCodeWrap } = useCodeWrapToggle()
+    const codeWrap = props.forceWrap || savedWrap
     const highlightedLines = useShikiHighlightedLines(props.code, props.language)
     const isCollapsed = Boolean(props.collapseLongContent) && shouldCollapseCode(
         props.code,

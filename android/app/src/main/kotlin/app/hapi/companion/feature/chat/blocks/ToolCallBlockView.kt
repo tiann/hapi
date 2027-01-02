@@ -1,10 +1,22 @@
 package app.hapi.companion.feature.chat.blocks
 
+import androidx.compose.runtime.key
+import androidx.compose.runtime.produceState
+import app.hapi.companion.feature.chat.ToolCardPresentation
+import app.hapi.companion.feature.chat.hasLargeCommand
+import app.hapi.companion.feature.chat.toolSummaryPresentation
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import app.hapi.companion.feature.chat.TerminalWidth
+import app.hapi.companion.feature.chat.TerminalLine
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.annotation.DrawableRes
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -69,12 +81,28 @@ fun ToolCallBlockView(block: ToolCallBlock, basePath: String?, modifier: Modifie
 }
 
 @Composable
+internal fun rememberToolSummary(tool: ChatToolCall, basePath: String?, grouped: Boolean = false): ToolCardPresentation {
+    val resources = LocalContext.current.resources
+    val wide = LocalWindowInfo.current.containerSize.width > with(LocalDensity.current) { 640.dp.roundToPx() }
+    val width = when {
+        wide -> TerminalWidth.Wide
+        grouped -> TerminalWidth.Row
+        else -> TerminalWidth.Phone
+    }
+    // Recycled rows must not keep the previous call's label while scanning.
+    return key(tool.name, tool.input, tool.description, basePath, resources, width) {
+        val large = remember { hasLargeCommand(tool.input) }
+        val preview = remember { toolSummaryPresentation(tool, basePath, resources, width, previewOnly = large) }
+        if (!large) preview else produceState(preview) {
+            value = withContext(Dispatchers.Default) { toolSummaryPresentation(tool, basePath, resources, width) }
+        }.value
+    }
+}
+
+@Composable
 private fun ActivityToolCard(block: ToolCallBlock, basePath: String?, modifier: Modifier, processSteps: Int?) {
     val tool = block.tool
-    val resources = LocalContext.current.resources
-    val presentation = remember(tool.name, tool.input, tool.description, basePath, resources) {
-        app.hapi.companion.feature.chat.toolSummaryPresentation(tool, basePath, resources)
-    }
+    val presentation = rememberToolSummary(tool, basePath)
     val inspection = app.hapi.companion.feature.chat.LocalChatInspection.current
     val steps = processSteps ?: block.children.size.takeIf { app.hapi.companion.feature.chat.opensToolProcess(block) }
     val planProposal = isPlanProposalTool(tool.name)
@@ -83,6 +111,10 @@ private fun ActivityToolCard(block: ToolCallBlock, basePath: String?, modifier: 
     var expanded by rememberSaveable(block.id, planProposal) { mutableStateOf(planProposal) }
 
     val pendingApproval = tool.permission?.takeIf { it.status == "pending" }
+    val approvalCommand = if (pendingApproval != null && presentation.line != null) {
+        app.hapi.companion.feature.chat.terminalCommand(tool.input)
+    } else null
+    var commandFits by remember(approvalCommand, presentation) { mutableStateOf(false) }
     val interactions = LocalChatInteractions.current
 
     ToolCardSurface(modifier) {
@@ -92,11 +124,15 @@ private fun ActivityToolCard(block: ToolCallBlock, basePath: String?, modifier: 
                 // The approval section owns the pending state; a "pending"
                 // chip beside "Awaiting approval" would repeat it (iOS showsStatus).
                 showStatus = pendingApproval == null,
+                onCommandFit = if (approvalCommand == null) null else { fits -> commandFits = fits },
                 onClick = {
                     if (planProposal) expanded = !expanded else inspection?.openTool(block.id)
                 },
             )
 
+            if (approvalCommand != null && (!commandFits || presentation.line?.text != approvalCommand)) {
+                ToolTextContent(code = approvalCommand, language = "bash", forceWrap = true)
+            }
             if (planProposal && expanded) {
                 ToolCallBody(
                     tool = tool,
@@ -224,12 +260,17 @@ internal fun ToolSummaryRow(
     state: String,
     expanded: Boolean? = null,
     showStatus: Boolean = true,
+    onCommandFit: ((Boolean) -> Unit)? = null,
     onClick: () -> Unit,
 ) {
     ToolSummaryLayout(
         icon = presentation.icon,
         title = presentation.title,
         subtitle = presentation.subtitle,
+        directory = presentation.directory,
+        line = presentation.line,
+        commandTitle = presentation.commandTitle,
+        onCommandFit = onCommandFit,
         expanded = expanded,
         onClick = onClick,
     ) {
@@ -242,6 +283,10 @@ internal fun ToolSummaryLayout(
     @DrawableRes icon: Int,
     title: String,
     subtitle: String?,
+    directory: String? = null,
+    line: TerminalLine? = null,
+    commandTitle: Boolean = false,
+    onCommandFit: ((Boolean) -> Unit)? = null,
     expanded: Boolean? = null,
     onClick: () -> Unit,
     status: @Composable () -> Unit,
@@ -261,23 +306,57 @@ internal fun ToolSummaryLayout(
                     modifier = Modifier.padding(top = 2.dp, end = 10.dp).size(16.dp),
                 )
                 Column {
-                    Text(
+                    if (commandTitle && line != null) CommandLabel(line, true, onCommandFit)
+                    else Text(
                         title, style = HapiTypography.rowTitle, color = MaterialTheme.colorScheme.onSurface,
                         maxLines = if (stacked) 2 else 1,
                         overflow = if (stacked) TextOverflow.Ellipsis else TextOverflow.MiddleEllipsis,
                     )
                     subtitle?.let {
-                        Text(
+                        if (line != null) CommandLabel(line, false, onCommandFit)
+                        else Text(
                             it, style = HapiTypography.rowSubtitle, color = secondary,
                             maxLines = if (stacked) 2 else 1, overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.padding(top = 2.dp),
                         )
+                    }
+                    directory?.let {
+                        Text(it, style = HapiTypography.rowSubtitle, color = secondary,
+                            maxLines = 1, overflow = TextOverflow.MiddleEllipsis)
                     }
                 }
             }
             if (!stacked) SummaryTrailing(expanded, status)
         }
         if (stacked) Row(Modifier.padding(start = 26.dp, top = 6.dp)) { SummaryTrailing(expanded, status) }
+    }
+}
+
+// Compose only supports middle ellipsis on single lines. If wrapping would
+// hide the final step, reserve the second line for it instead.
+@Composable
+private fun CommandLabel(line: TerminalLine, title: Boolean, onFit: ((Boolean) -> Unit)?) {
+    val style = if (title) HapiTypography.rowTitle else HapiTypography.rowSubtitle
+    val color = if (title) MaterialTheme.colorScheme.onSurface else MaterialTheme.hapi.textSecondary
+    val measurer = rememberTextMeasurer()
+    BoxWithConstraints {
+        val fits = !measurer.measure(line.text, style, maxLines = if (title) 2 else 1,
+            constraints = constraints.copy(minWidth = 0, minHeight = 0)).hasVisualOverflow
+        if (onFit != null) androidx.compose.runtime.SideEffect { onFit(fits) }
+        when {
+            fits -> Text(line.text, style = style, color = color, maxLines = if (title) 2 else 1)
+            line.head.isEmpty() || line.tail.isEmpty() ->
+                Text(line.text, style = style, color = color, maxLines = 1, overflow = TextOverflow.MiddleEllipsis)
+            title -> Column {
+                Text(line.head, style = style, color = color, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(line.tail, style = style, color = color, maxLines = 1, overflow = TextOverflow.MiddleEllipsis)
+            }
+            else -> Row {
+                Text(line.head, Modifier.weight(1f, fill = false), style = style, color = color,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(line.tail, style = style, color = color, maxLines = 1, overflow = TextOverflow.MiddleEllipsis)
+            }
+        }
     }
 }
 

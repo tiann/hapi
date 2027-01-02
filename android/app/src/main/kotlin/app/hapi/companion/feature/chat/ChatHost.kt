@@ -304,9 +304,7 @@ internal fun ToolGroupBrowser(
                         )
                     }
                     itemsIndexed(group.tools, key = { _, block -> block.id }, contentType = { _, _ -> "tool-summary" }) { index, block ->
-                        val presentation = remember(block.tool.name, block.tool.input, block.tool.description, basePath, resources) {
-                            toolSummaryPresentation(block.tool, basePath, resources)
-                        }
+                        val presentation = rememberToolSummary(block.tool, basePath, grouped = true)
                         // One continuous card: rounded only at the list ends, inset hairlines between calls.
                         val first = index == 0
                         val last = index == group.tools.lastIndex
@@ -368,10 +366,7 @@ private fun ToolReader(
     val path = getInputStringAny(tool.input, listOf("file_path", "path", "notebook_path"))
     val name = toolPresentationName(tool.name)
     val interactions = LocalChatInteractions.current
-    val resources = LocalContext.current.resources
-    val presentation = remember(tool.name, tool.input, tool.description, basePath, resources) {
-        toolSummaryPresentation(tool, basePath, resources)
-    }
+    val presentation = rememberToolSummary(tool, basePath)
     InspectionScaffold(stringResource(if (process) R.string.chat_agent_process else R.string.chat_tool_details), back, close) { padding ->
         ReadingColumn(Modifier.padding(padding)) {
             LazyColumn(

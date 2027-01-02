@@ -40,16 +40,24 @@ function parseAction(value: unknown, fallbackCommand: string | null): CodexComma
 }
 
 export function getCodexCommandActions(block: ToolCallBlock): CodexCommandAction[] {
-    if (block.tool.name !== 'CodexBash' || !block.tool.input || typeof block.tool.input !== 'object') {
-        return []
-    }
-    const input = block.tool.input as Record<string, unknown>
+    return block.tool.name === 'CodexBash' ? parseActions(block.tool.input).actions : []
+}
+
+export function singleCodexAction(input: unknown): CodexCommandAction | null {
+    const { raw, actions } = parseActions(input)
+    return raw.length === 1 ? actions[0] ?? null : null
+}
+
+function parseActions(value: unknown): { raw: unknown[]; actions: CodexCommandAction[] } {
+    if (!value || typeof value !== 'object') return { raw: [], actions: [] }
+    const input = value as Record<string, unknown>
     const raw = input.command_actions ?? input.commandActions
-    if (!Array.isArray(raw)) return []
+    if (!Array.isArray(raw)) return { raw: [], actions: [] }
     const fallbackCommand = asString(input.command)
-    return raw
+    const actions = raw
         .map((action) => parseAction(action, fallbackCommand))
         .filter((action): action is CodexCommandAction => action !== null)
+    return { raw, actions }
 }
 
 export function isCodexExplorationTool(block: ToolCallBlock): boolean {

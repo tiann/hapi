@@ -23,6 +23,9 @@ import { formatDuration, formatMessageTimestampTitle } from '@/chat/presentation
 import { getToolGroupActionKind, isTerminalToolBlock } from '@/chat/toolGroups'
 import { backgroundExitCode } from '@/chat/backgroundWork'
 import type { TerminalToolDisplayMode } from '@/hooks/useToolCardDisplayMode'
+import { useNarrowViewport } from '@/hooks/useNarrowViewport'
+import { TerminalLine } from '@/components/ToolCard/TerminalLine'
+import { joinArguments } from '@/components/ToolCard/terminalCommand'
 import { usePointerFocusRing } from '@/hooks/usePointerFocusRing'
 import { getInputStringAny, truncate } from '@/lib/toolInputUtils'
 import { resolveToolNameAlias } from '@/components/ToolCard/toolNameAliases'
@@ -334,10 +337,10 @@ function renderToolInput(block: ToolCallBlock, surface: 'inline' | 'dialog' = 'i
     const commandArray = isObject(input) && Array.isArray(input.command) ? input.command : null
     if (isTerminalToolBlock(block)) {
         const cmd = Array.isArray(commandArray)
-            ? commandArray.filter((part) => typeof part === 'string').join(' ')
+            ? joinArguments(commandArray)
             : getInputStringAny(input, ['command', 'cmd'])
         if (cmd) {
-            return <CodeBlock code={cmd} language="bash" title="Command" collapseLongContent={collapseLongContent} {...codeBlockSurfaceProps} />
+            return <CodeBlock code={cmd} language="bash" title="Command" forceWrap={block.tool.permission?.status === 'pending'} collapseLongContent={collapseLongContent} {...codeBlockSurfaceProps} />
         }
     }
 
@@ -465,7 +468,12 @@ export function ToolDetailDialogContent(props: {
 function ToolCardInner(props: ToolCardProps & { closedByReceipt: boolean }) {
     const { t } = useTranslation()
     const [detailsOpen, setDetailsOpen] = useState(false)
+    const toolName = props.block.tool.name
+    const isTerminalTool = isTerminalToolBlock(props.block)
+    const useCompactTerminalCard = shouldUseCompactTerminalToolCard(toolName, props.terminalToolDisplayMode, isTerminalTool)
+    const narrow = useNarrowViewport()
     const presentation = useMemo(() => getToolPresentation({
+        narrowTerminal: narrow ? (useCompactTerminalCard ? 'compact' : 'detailed') : undefined,
         toolName: props.block.tool.name,
         input: props.block.tool.input,
         result: props.block.tool.result,
@@ -474,6 +482,8 @@ function ToolCardInner(props: ToolCardProps & { closedByReceipt: boolean }) {
         metadata: props.metadata,
         pending: props.block.tool.permission?.status === 'pending'
     }, t), [
+        narrow,
+        useCompactTerminalCard,
         props.block.tool.name,
         props.block.tool.input,
         props.block.tool.result,
@@ -485,16 +495,13 @@ function ToolCardInner(props: ToolCardProps & { closedByReceipt: boolean }) {
         t
     ])
 
-    const toolName = props.block.tool.name
     const toolTitle = presentation.title
-    const subtitle = presentation.subtitle ?? props.block.tool.description
+    const subtitle = presentation.subtitle ?? (presentation.terminal ? null : props.block.tool.description)
     const taskSummary = renderTaskSummary(props.block, props.metadata, t)
     const subagentModel = isSubagentToolName(toolName)
         ? getSubagentModel(props.block.children, getInputStringAny(props.block.tool.input, ['model']))
         : null
     const isCodexAgentCard = toolName === 'CodexAgent'
-    const isTerminalTool = isTerminalToolBlock(props.block)
-    const useCompactTerminalCard = shouldUseCompactTerminalToolCard(toolName, props.terminalToolDisplayMode, isTerminalTool)
     const permission = props.block.tool.permission
     const isRequestUserInput = isRequestUserInputToolName(toolName)
     const showInline = (isRequestUserInput && permission?.answerSubmitted === true)
@@ -506,6 +513,8 @@ function ToolCardInner(props: ToolCardProps & { closedByReceipt: boolean }) {
     const isQuestionTool = isAskUserQuestion || isRequestUserInput
     const showsPermissionFooter = permissionFooterContent(permission, toolName, props.block.tool.input) !== null
     const hasBody = showInline || taskSummary !== null || showsPermissionFooter
+    // A summary is not enough to approve: show the whole command next to the buttons.
+    const showsPendingCommand = !showInline && permission?.status === 'pending' && presentation.terminal?.complete === false
     // Header/content padding already supplies 12-16px below timing; add only
     // the remainder needed to match the detail dialog's 16px section gap.
     const inlineBodySpacing = props.block.tool.state === 'pending'
@@ -542,18 +551,23 @@ function ToolCardInner(props: ToolCardProps & { closedByReceipt: boolean }) {
                     </div>
                     <CardTitle className={cn(
                         'min-w-0 text-sm font-medium leading-tight text-[var(--app-fg)]',
-                        isCodexAgentCard ? 'truncate whitespace-nowrap' : 'break-words'
+                        presentation.terminal?.commandTitle ? 'line-clamp-2 [overflow-wrap:anywhere]' : isCodexAgentCard ? 'truncate whitespace-nowrap' : 'break-words'
                     )}>
                         {toolTitle}
                     </CardTitle>
                 </div>
 
+                {presentation.terminal?.directory ? (
+                    <span className="truncate text-xs text-[var(--app-hint)]">{presentation.terminal.directory}</span>
+                ) : null}
                 {subtitle ? (
                     <CardDescription className={cn(
                         'font-mono text-xs text-[var(--app-tool-card-subtitle)]',
                         isCodexAgentCard || useCompactTerminalCard ? 'truncate whitespace-nowrap' : 'break-all'
                     )}>
-                        {truncate(subtitle, 160)}
+                        {useCompactTerminalCard && presentation.terminal
+                            ? <TerminalLine line={presentation.terminal.line} />
+                            : truncate(subtitle, 160)}
                     </CardDescription>
                 ) : null}
             </div>
@@ -673,6 +687,10 @@ function ToolCardInner(props: ToolCardProps & { closedByReceipt: boolean }) {
                                 </div>
                             </div>
                         )
+                    ) : null}
+
+                    {showsPendingCommand ? (
+                        <div className={inlineBodySpacing}>{renderToolInput(props.block, 'dialog')}</div>
                     ) : null}
 
                     {(toolName === 'ExitPlanMode' || toolName === 'exit_plan_mode') && !permission ? (
