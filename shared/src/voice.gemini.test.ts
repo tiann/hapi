@@ -33,7 +33,7 @@ describe('buildGeminiLiveSetupMessage', () => {
         expect(zhText.length).toBeGreaterThan(enText.length)
     })
 
-    test.each([[undefined, undefined], ['ja', 'ja'], ['zh', 'zh-Hans'], ['tl', 'fil']])('speaks %p with locale %p', (language, locale) => {
+    test.each([[undefined, undefined], ['ja-JP', 'ja'], ['en-AU', 'en-AU'], ['en-GB', 'en-GB'], ['zh-TW', 'zh-Hant']])('speaks %p with locale %p', (language, locale) => {
         const config = buildGeminiLiveSetupMessage(language).setup.generationConfig as { speechConfig: { languageCode?: string } }
         expect(config.speechConfig.languageCode).toBe(locale)
     })

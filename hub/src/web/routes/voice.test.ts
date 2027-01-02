@@ -425,10 +425,18 @@ describe('POST /api/voice/token', () => {
         else delete process.env.ELEVENLABS_AGENT_ID
     })
 
-    it('moves an agent off the retired TTS model even when the first lookup fails', async () => {
+    it.each([
+        ['moves its own agent off the retired TTS model even when the first lookup fails', false, [undefined, { model_id: 'eleven_v4_turbo' }]],
+        ['leaves the TTS model of an agent named in ELEVENLABS_AGENT_ID alone', true, [undefined]]
+    ])('%s', async (_name, operatorOwned, expected) => {
+        const agentId = `agent_tts_${operatorOwned}`
+        const voiceId = `tts-${operatorOwned}`
         const headers = { ...(await authHeaders()), 'content-type': 'application/json' }
         const prevKey = process.env.ELEVENLABS_API_KEY
+        const prevAgent = process.env.ELEVENLABS_AGENT_ID
         process.env.ELEVENLABS_API_KEY = 'test-key-tts-retry'
+        if (operatorOwned) process.env.ELEVENLABS_AGENT_ID = agentId
+        else delete process.env.ELEVENLABS_AGENT_ID
         const ttsPatches: unknown[] = []
         let lookups = 0
         const originalFetch = global.fetch
@@ -436,9 +444,9 @@ describe('POST /api/voice/token', () => {
         global.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
             const url = String(input)
             if (url.endsWith('/convai/agents')) {
-                return Response.json({ agents: [{ agent_id: 'agent_tts_retry', name: 'Hapi Voice Assistant [voice:tts-retry]' }] })
+                return Response.json({ agents: [{ agent_id: agentId, name: `Hapi Voice Assistant [voice:${voiceId}]` }] })
             }
-            if (url.endsWith('/convai/agents/agent_tts_retry') && init?.method === 'GET') {
+            if (url.endsWith(`/convai/agents/${agentId}`) && init?.method === 'GET') {
                 return ++lookups === 1
                     ? new Response('unavailable', { status: 503 })
                     : Response.json({ conversation_config: { tts: { model_id: 'eleven_flash_v2' } } })
@@ -453,14 +461,16 @@ describe('POST /api/voice/token', () => {
         try {
             const app = createApp()
             for (let i = 0; i < 3; i++) {
-                await app.request('/api/voice/token', { method: 'POST', headers, body: JSON.stringify({ voiceId: 'tts-retry' }) })
+                await app.request('/api/voice/token', { method: 'POST', headers, body: JSON.stringify({ voiceId }) })
             }
         } finally {
             global.fetch = originalFetch
             if (prevKey) process.env.ELEVENLABS_API_KEY = prevKey
             else delete process.env.ELEVENLABS_API_KEY
+            if (prevAgent) process.env.ELEVENLABS_AGENT_ID = prevAgent
+            else delete process.env.ELEVENLABS_AGENT_ID
         }
-        expect(ttsPatches).toEqual([undefined, { model_id: 'eleven_v4_turbo' }])
+        expect(ttsPatches).toEqual(expected)
     })
 
     it('reconciles platform_settings.overrides on existing agents (one PATCH per process)', async () => {

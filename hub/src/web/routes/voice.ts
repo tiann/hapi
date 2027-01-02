@@ -276,6 +276,11 @@ interface ElevenLabsAgent {
     name: string
 }
 
+/** Agents named in the hub's environment belong to the operator, even if HAPI once created them. */
+function isOperatorAgent(agentId: string): boolean {
+    return agentId === process.env.ELEVENLABS_AGENT_ID || Object.values(parseVoiceAgentMap()).includes(agentId)
+}
+
 /** True when an agent still has the English-only TTS model HAPI used to set; null when unknown. */
 async function usesRetiredTtsModel(apiKey: string, agentId: string): Promise<boolean | null> {
     const response = await fetch(`${ELEVENLABS_API_BASE}/convai/agents/${encodeURIComponent(agentId)}`, {
@@ -309,7 +314,9 @@ async function ensureAgentOverrides(
     const overridesNeeded = !overridesEnsuredAgents.has(agentId)
     const maxDurationNeeded = desiredMaxDuration !== undefined
         && reconciledMaxDurationByAgent.get(agentId) !== desiredMaxDuration
-    const ttsCheckNeeded = options.reconcileMaxDuration === true && !ttsModelCheckedAgents.has(agentId)
+    const ttsCheckNeeded = options.reconcileMaxDuration === true
+        && !ttsModelCheckedAgents.has(agentId)
+        && !isOperatorAgent(agentId)
     if (!overridesNeeded && !maxDurationNeeded && !ttsCheckNeeded) return
 
     const canonicalConfig = buildVoiceAgentConfig(

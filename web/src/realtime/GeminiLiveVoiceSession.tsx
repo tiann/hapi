@@ -127,7 +127,9 @@ class GeminiLiveVoiceSessionImpl implements VoiceSession {
         const wsBase = state.wsBaseUrl || DEFAULT_GEMINI_LIVE_WS_BASE
         const isProxy = !!state.wsBaseUrl
         const authToken = this.api.getAuthToken() || ''
-        const languageParam = config.language ? `&language=${encodeURIComponent(config.language)}` : ''
+        // The full setting, not config.language: that is ElevenLabs' code, which drops accents and Traditional Chinese.
+        const speechLocale = localStorage.getItem('hapi-voice-lang') ?? undefined
+        const languageParam = speechLocale ? `&language=${encodeURIComponent(speechLocale)}` : ''
         const resolvedVoice = resolveGeminiLiveVoice(config.voiceName ?? readStoredVoiceSelection('gemini-live'))
         const voiceParam = `&voice=${encodeURIComponent(resolvedVoice)}`
         const systemInstruction = buildResolvedVoiceSystemPrompt({
@@ -152,7 +154,7 @@ class GeminiLiveVoiceSessionImpl implements VoiceSession {
                 // Proxied sessions: hub sends HAPI-owned setup server-side (see gemini-ws proxy).
                 if (!isProxy) {
                     ws.send(JSON.stringify(buildGeminiLiveSetupMessage(
-                        config.language,
+                        speechLocale,
                         resolvedVoice,
                         systemInstruction
                     )))

@@ -527,12 +527,16 @@ export function isQwenSafeClientFrame(message: string | ArrayBuffer | Uint8Array
     }
 }
 
-/** HAPI's language codes that Gemini Live names differently; the rest are the same. */
+/** Voice Language settings whose region matters to Gemini Live; for the rest it takes the bare language. */
 const GEMINI_SPEECH_LOCALES: Record<string, string> = {
-    zh: 'zh-Hans',
-    pt: 'pt-PT',
-    'pt-br': 'pt-BR',
-    tl: 'fil'
+    'en-US': 'en-US',
+    'en-GB': 'en-GB',
+    'en-AU': 'en-AU',
+    'pt-BR': 'pt-BR',
+    'pt-PT': 'pt-PT',
+    'zh-CN': 'zh-Hans',
+    'zh-TW': 'zh-Hant',
+    'tl-PH': 'fil'
 }
 
 /** Wire-format setup frame for Gemini Live BidiGenerateContent (hub proxy + web client). */
@@ -550,7 +554,7 @@ export function buildGeminiLiveSetupMessage(
                 responseModalities: ['AUDIO'],
                 speechConfig: {
                     // Without a locale, prebuilt voices speak every language with en-US conditioning.
-                    ...(language ? { languageCode: GEMINI_SPEECH_LOCALES[language] ?? language } : {}),
+                    ...(language ? { languageCode: GEMINI_SPEECH_LOCALES[language] ?? language.split('-')[0] } : {}),
                     voiceConfig: {
                         prebuiltVoiceConfig: { voiceName: resolvedVoice }
                     }
