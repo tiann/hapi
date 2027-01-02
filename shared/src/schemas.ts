@@ -520,6 +520,36 @@ export const MetadataSchema = z.object({
 
 export type Metadata = z.infer<typeof MetadataSchema>
 
+/**
+ * One answer to a pending permission request. The CLI builds the list, already in
+ * display order; clients show it as is and reply with the chosen `id`.
+ */
+export const PermissionOptionSchema = z.object({
+    id: z.string().min(1),
+    // Reply route: 'allow' uses /approve, the others use /deny.
+    kind: z.enum(['allow', 'deny', 'abort']),
+    // The agent's own wording, or English text when `action` is set.
+    label: z.string(),
+    // Set when HAPI words the option, so that clients can translate it. A client
+    // that does not know the value shows `label`.
+    action: z.string().optional(),
+    // How long the answer lasts. 'permanent' outlives the session.
+    scope: z.enum(['once', 'session', 'permanent']).optional(),
+    // What 'allow_rules' covers, for example `npm run *`.
+    rules: z.array(z.string()).optional()
+})
+
+export type PermissionOption = z.infer<typeof PermissionOptionSchema>
+
+/** `action` values that clients translate. */
+export type PermissionOptionAction =
+    | 'allow'
+    | 'allow_rules'
+    | 'allow_same_request'
+    | 'allow_edits'
+    | 'deny'
+    | 'abort'
+
 export const AgentStateRequestSchema = z.object({
     tool: z.string(),
     // Correlation only; replies use the request map key, never this tool id.
@@ -529,6 +559,8 @@ export const AgentStateRequestSchema = z.object({
     arguments: z.unknown(),
     // The producer matched this input to an observed transcript tool call.
     inputInTranscript: z.boolean().optional(),
+    // Absent from older CLIs and for questions; clients then use their built-in buttons.
+    options: z.array(PermissionOptionSchema).optional(),
     createdAt: z.number().nullish()
 })
 

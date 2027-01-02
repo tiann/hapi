@@ -5,6 +5,7 @@ import { logger } from '@/ui/logger';
 import { deriveToolInput, deriveToolName, sanitizePermissionToolInput } from '@/agent/utils';
 import { RPC_METHODS } from '@hapi/protocol/rpcMethods';
 import { settleRequestsOfPreviousAgentProcess } from '@/modules/common/permission/settleStaleRequests';
+import { acpPermissionOptions, chosenAcpOption, isAcpChoiceRequest } from '@/modules/common/permission/acpPermissionOptions';
 import {
     resolveToolAutoApprovalDecision,
     type AutoApprovalContext,
@@ -15,6 +16,7 @@ interface PermissionResponseMessage {
     id: string;
     approved: boolean;
     decision?: 'approved' | 'approved_for_session' | 'denied' | 'abort';
+    optionId?: string;
 }
 
 function pickOptionId(
@@ -51,14 +53,18 @@ export class PermissionAdapter {
         this.backend.onPermissionRequest((request) => this.handlePermissionRequest(request));
         this.session.rpcHandlerManager.registerHandler<PermissionResponseMessage, void>(
             RPC_METHODS.Permission,
-            async (response) => {
+            async (message) => {
+                // The interceptor and the reply below both act on `decision`.
+                const pending = this.pendingRequests.get(message.id);
+                const chosen = pending ? chosenAcpOption(pending, message.optionId) : null;
+                const response = chosen ? { ...message, decision: chosen.decision } : message;
                 if (this.interceptPermissionResponse) {
                     const handled = await this.interceptPermissionResponse(response);
                     if (handled) {
                         return;
                     }
                 }
-                await this.handlePermissionResponse(response);
+                await this.handlePermissionResponse(response, chosen?.outcome);
             }
         );
     }
@@ -71,7 +77,7 @@ export class PermissionAdapter {
         });
         const input = sanitizePermissionToolInput(toolName, deriveToolInput(request));
         const mode = this.getPermissionMode?.();
-        const autoDecision = resolveToolAutoApprovalDecision(
+        const autoDecision = isAcpChoiceRequest(request) ? null : resolveToolAutoApprovalDecision(
             mode,
             toolName,
             request.toolCallId,
@@ -85,6 +91,7 @@ export class PermissionAdapter {
         }
 
         this.pendingRequests.set(request.id, request);
+        const options = acpPermissionOptions(request, { lastingScope: 'permanent', abort: true });
 
         this.session.updateAgentState((currentState) => ({
             ...currentState,
@@ -94,6 +101,7 @@ export class PermissionAdapter {
                     tool: toolName,
                     toolCallId: request.toolCallId,
                     arguments: input,
+                    ...(options.length > 0 ? { options } : {}),
                     createdAt: Date.now()
                 }
             }
@@ -147,7 +155,10 @@ export class PermissionAdapter {
         );
     }
 
-    private async handlePermissionResponse(response: PermissionResponseMessage): Promise<void> {
+    private async handlePermissionResponse(
+        response: PermissionResponseMessage,
+        chosenOutcome?: PermissionResponse
+    ): Promise<void> {
         const pending = this.pendingRequests.get(response.id);
         if (!pending) {
             logger.debug('[ACP] Permission response received for unknown request', response.id);
@@ -164,7 +175,7 @@ export class PermissionAdapter {
         });
         const toolInput = sanitizePermissionToolInput(toolName, deriveToolInput(pending));
 
-        const outcome = this.mapDecisionToOutcome(pending, decision);
+        const outcome = chosenOutcome ?? this.mapDecisionToOutcome(pending, decision);
         if (decision === 'abort') {
             await this.backend.cancelPrompt(pending.sessionId);
             await this.backend.respondToPermission(pending.sessionId, pending, { outcome: 'cancelled' });

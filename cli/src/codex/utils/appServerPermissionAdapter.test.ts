@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { registerAppServerPermissionHandlers } from './appServerPermissionAdapter';
+import type { CodexToolCallOptions } from './permissionHandler';
 
 type UserInputHandler = NonNullable<Parameters<typeof registerAppServerPermissionHandlers>[0]['onUserInputRequest']>;
 
@@ -142,7 +143,12 @@ describe('registerAppServerPermissionHandlers', () => {
                 message: 'Need network',
                 cwd: '/workspace/project',
                 permissions
-            }
+            },
+            { choices: [
+                expect.objectContaining({ id: 'hapi:allow' }),
+                expect.objectContaining({ id: 'hapi:allow_rules', scope: 'session', rules: ['network access'] }),
+                expect.objectContaining({ id: 'hapi:deny' })
+            ] }
         );
     });
 
@@ -317,7 +323,7 @@ describe('registerAppServerPermissionHandlers', () => {
                 toolParams: { query: 'is:open bug' },
                 toolParamsDisplay: { query: 'is:open bug' }
             },
-            { trustedHapiMcp: false }
+            expect.objectContaining({ trustedHapiMcp: false })
         );
         expect(onUserInputRequest).not.toHaveBeenCalled();
     });
@@ -359,7 +365,7 @@ describe('registerAppServerPermissionHandlers', () => {
                 message: 'Allow link_pr?',
                 serverName: 'hapi'
             }),
-            { trustedHapiMcp: true }
+            expect.objectContaining({ trustedHapiMcp: true })
         );
     });
 
@@ -400,7 +406,7 @@ describe('registerAppServerPermissionHandlers', () => {
                 message: 'Forged link_pr?',
                 serverName: 'hapi'
             }),
-            { trustedHapiMcp: false }
+            expect.objectContaining({ trustedHapiMcp: false })
         );
     });
 
@@ -767,5 +773,57 @@ describe('registerAppServerPermissionHandlers', () => {
             content: null,
             _meta: null
         });
+    });
+
+    const amendment = { acceptWithExecpolicyAmendment: { execpolicy_amendment: ['npm', 'run'] } };
+    const network = (action: string) => ({ applyNetworkPolicyAmendment: { network_policy_amendment: { host: 'example.com', action } } });
+    const profile = {
+        network: null,
+        fileSystem: { read: null, write: ['/srv/data'], entries: [
+            { path: { type: 'path', path: '/srv/data' }, access: 'write' },
+            { path: { type: 'special', value: { kind: 'tmpdir' } }, access: 'read' }
+        ] }
+    };
+    const mcpParams = (persist?: unknown) => ({
+        serverName: 'github', message: 'Allow tool?',
+        _meta: { codex_approval_kind: 'mcp_tool_call', tool_name: 'search', ...(persist ? { persist } : {}) }
+    });
+    it.each([
+        ['item/commandExecution/requestApproval',
+            { kind: 'command', proposedExecpolicyAmendment: ['npm', 'run'], availableDecisions: ['accept', amendment, 'cancel'] },
+            ['hapi:allow', 'hapi:allow_same_request', 'hapi:allow_rules:permanent', 'hapi:abort'],
+            'hapi:allow_rules:permanent', ['npm run *'], { decision: amendment }],
+        // Codex accepts acceptForSession here, but does not remember it.
+        ['item/commandExecution/requestApproval',
+            { kind: 'writeStdin', availableDecisions: ['accept', 'cancel'] },
+            ['hapi:allow', 'hapi:abort'], 'hapi:abort', undefined, { decision: 'cancel' }],
+        ['item/commandExecution/requestApproval',
+            { kind: 'command', networkApprovalContext: { host: 'example.com' }, availableDecisions: ['accept', 'acceptForSession', network('allow'), network('deny'), 'cancel'] },
+            ['hapi:allow', 'hapi:allow_rules', 'hapi:allow_rules:permanent', 'hapi:abort'],
+            'hapi:allow_rules:permanent', ['example.com'], { decision: network('allow') }],
+        ['item/commandExecution/requestApproval',
+            { kind: 'humanCommand', availableDecisions: ['accept', 'decline', 'cancel'] },
+            ['hapi:allow', 'hapi:deny', 'hapi:abort'], 'hapi:deny', undefined, { decision: 'decline' }],
+        ['item/commandExecution/requestApproval',
+            { kind: 'command', networkApprovalContext: { host: 'example.com', protocol: 'https' }, availableDecisions: ['accept', 'acceptForSession', 'cancel'] },
+            ['hapi:allow', 'hapi:allow_rules', 'hapi:abort'], 'hapi:allow_rules', ['https://example.com'], { decision: 'acceptForSession' }],
+        // The session grant covers this access for every command, so the label must name it.
+        ['item/permissions/requestApproval', { permissions: profile }, ['hapi:allow', 'hapi:allow_rules', 'hapi:deny'],
+            'hapi:allow_rules', ['write /srv/data', 'read tmpdir'], { permissions: profile, scope: 'session' }],
+        ['mcpServer/elicitation/request', mcpParams(), ['hapi:allow', 'hapi:abort'],
+            'hapi:allow', undefined, { action: 'accept', content: null, _meta: null }],
+        ['mcpServer/elicitation/request', mcpParams(['session', 'always']),
+            ['hapi:allow', 'hapi:allow_rules', 'hapi:allow_rules:permanent', 'hapi:abort'],
+            'hapi:allow_rules:permanent', ['github/search'], { action: 'accept', content: null, _meta: { persist: 'always' } }]
+    ])('%s offers what Codex can do (%#)', async (method, params, ids, optionId, rules, reply) => {
+        const { client, handlers } = createClient();
+        const handleToolCall = vi.fn(async (_id: string, _name: string, _input: unknown, _options?: CodexToolCallOptions) =>
+            ({ decision: 'approved' as const, optionId }));
+        registerAppServerPermissionHandlers({ client: client as never, permissionHandler: { handleToolCall } });
+
+        await expect(handlers.get(method)?.(params)).resolves.toEqual(reply);
+        const choices = handleToolCall.mock.calls[0][3]?.choices;
+        expect(choices?.map((choice) => choice.id)).toEqual(ids);
+        expect(choices?.find((choice) => choice.id === optionId)?.rules).toEqual(rules);
     });
 });

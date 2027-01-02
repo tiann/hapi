@@ -106,6 +106,7 @@ export class SharedCodexRoot {
             if (method === 'serverRequest/resolved') {
                 this.permissions?.resolved(string(record(params).threadId) ?? '', record(params).requestId); return;
             }
+            if (method === 'item/started' || method === 'item/completed') this.permissions?.observeItem(method, params);
             if (method === 'thread/settings/updated' && record(params).threadId === this.threadId) this.acceptSettings(record(record(params).threadSettings));
             if (record(params).threadId === this.threadId) {
                 // An in-flight stop must not wait behind an unrelated projection RPC.
