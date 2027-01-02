@@ -77,6 +77,20 @@ describe('fetchThroughAuthProxy', () => {
         expect(firstInit).toMatchObject({ method: 'GET', redirect: 'manual' })
     })
 
+    it('treats an HTML page behind the redirect as a sign-in page', async () => {
+        for (const status of [200, 401]) {
+            const page = new Response('<html>Sign in</html>', { status, headers: { 'content-type': 'text/html; charset=utf-8' } })
+            Object.defineProperty(page, 'redirected', { value: true })
+            fetchMock.mockResolvedValueOnce(opaqueRedirect()).mockResolvedValueOnce(page)
+            await expect(fetchThroughAuthProxy('/api/sessions')).rejects.toBeInstanceOf(AuthProxyRedirectError)
+        }
+
+        const answer = Response.json({ sessions: [] })
+        Object.defineProperty(answer, 'redirected', { value: true })
+        fetchMock.mockResolvedValueOnce(opaqueRedirect()).mockResolvedValueOnce(answer)
+        await expect(fetchThroughAuthProxy('/api/sessions')).resolves.toBe(answer)
+    })
+
     it('retries an opaqueredirect with the caller init and returns the retry response', async () => {
         const retry = { type: 'basic', status: 200, ok: true } as Response
         fetchMock.mockResolvedValueOnce(opaqueRedirect()).mockResolvedValueOnce(retry)
@@ -133,7 +147,7 @@ describe('AuthProxyGate', () => {
         if (init?.redirect === 'manual') return opaqueRedirect()
         throw new TypeError('Failed to fetch')
     }
-    const forwarded = async () => new Response('{}', { status: 401 })
+    const forwarded = async () => Response.json({ error: 'Missing authorization token' }, { status: 401 })
     const hold = async (gate: AuthProxyGate) => {
         await expect(gate.fetch('/api/a')).rejects.toBeInstanceOf(AuthProxyRedirectError)
         expect(gate.isRedirected()).toBe(true)
@@ -168,8 +182,13 @@ describe('AuthProxyGate', () => {
         await gate.probe()
         expect(gate.isRedirected()).toBe(true)
 
-        for (const status of [502, 200]) {
-            fetchMock.mockResolvedValueOnce(new Response('', { status }))
+        for (const response of [
+            new Response('', { status: 502 }),
+            new Response('<html>Sign in</html>', { status: 200 }),
+            new Response('<html>Sign in</html>', { status: 401 }),
+            Response.json({ error: 'Sign in first' }, { status: 401 })
+        ]) {
+            fetchMock.mockResolvedValueOnce(response)
             await gate.probe()
             expect(gate.isRedirected()).toBe(true)
         }

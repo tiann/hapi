@@ -26,7 +26,7 @@ type AgentTerminalViewProps = {
 // express (escape a /usage screen, answer a /model dialog, send Ctrl-C).
 export function AgentTerminalView(props: AgentTerminalViewProps) {
     const { sessionId, visible, className } = props
-    const { token, baseUrl } = useAppContext()
+    const { api, token, baseUrl } = useAppContext()
     const containerRef = useRef<HTMLDivElement | null>(null)
     const terminalRef = useRef<Terminal | null>(null)
     const fitAddonRef = useRef<FitAddon | null>(null)
@@ -44,6 +44,7 @@ export function AgentTerminalView(props: AgentTerminalViewProps) {
         baseUrl,
         token,
         sessionId,
+        redirectGate: api?.redirectGate,
     })
 
     // Raw keystrokes (terminal typing AND quick keys) share one sticky-modifier

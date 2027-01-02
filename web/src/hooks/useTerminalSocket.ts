@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Manager, type Socket } from 'socket.io-client'
+import type { AuthProxyGate } from '@/api/authProxy'
+import { pauseSocketWhileRedirected } from '@/lib/redirectPausedSocket'
 
 type TerminalConnectionState =
     | { status: 'idle' }
@@ -12,6 +14,7 @@ type UseTerminalSocketOptions = {
     token: string
     sessionId: string
     terminalId: string
+    redirectGate?: AuthProxyGate
 }
 
 type TerminalReadyPayload = {
@@ -45,6 +48,9 @@ export function useTerminalSocket(options: UseTerminalSocketOptions): {
 } {
     const [state, setState] = useState<TerminalConnectionState>({ status: 'idle' })
     const socketRef = useRef<Socket | null>(null)
+    const connectionRef = useRef<ReturnType<typeof pauseSocketWhileRedirected> | null>(null)
+    const redirectGateRef = useRef(options.redirectGate)
+    redirectGateRef.current = options.redirectGate
     const outputHandlerRef = useRef<(data: string) => void>(() => {})
     const exitHandlerRef = useRef<(code: number | null, signal: string | null) => void>(() => {})
     const sessionIdRef = useRef(options.sessionId)
@@ -72,9 +78,10 @@ export function useTerminalSocket(options: UseTerminalSocketOptions): {
             return
         }
         socket.auth = { token: options.token }
-        if (socket.connected) {
+        // The hub may have rejected an inactive socket because of the old token.
+        if (socket.connected || !socket.active) {
             socket.disconnect()
-            socket.connect()
+            connectionRef.current?.connect()
         }
     }, [options.token])
 
@@ -110,7 +117,7 @@ export function useTerminalSocket(options: UseTerminalSocketOptions): {
             if (socket.connected) {
                 emitCreate(socket, { cols, rows })
             } else {
-                socket.connect()
+                connectionRef.current?.connect()
             }
             setState({ status: 'connecting' })
             return
@@ -133,6 +140,7 @@ export function useTerminalSocket(options: UseTerminalSocketOptions): {
         })
 
         socketRef.current = socket
+        connectionRef.current = pauseSocketWhileRedirected(socket, redirectGateRef.current)
         setState({ status: 'connecting' })
 
         socket.on('connect', () => {
@@ -183,7 +191,7 @@ export function useTerminalSocket(options: UseTerminalSocketOptions): {
             setErrorState(`Disconnected: ${reason}`)
         })
 
-        socket.connect()
+        connectionRef.current.connect()
     }, [emitCreate, setErrorState, isCurrentTerminal])
 
     const write = useCallback((data: string) => {
@@ -208,6 +216,8 @@ export function useTerminalSocket(options: UseTerminalSocketOptions): {
         if (!socket) {
             return
         }
+        connectionRef.current?.release()
+        connectionRef.current = null
         socket.removeAllListeners()
         socket.disconnect()
         socketRef.current = null

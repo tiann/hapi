@@ -17,7 +17,9 @@ let redirects: string[] = []
 let workerChecks = 0
 let tokenLifetime = 14_400
 let refreshFails = false
-let signInPageIsReadable = false
+// A page of the gateway itself, which the browser may read, instead of one at the provider
+let ownSignInPageStatus: number | null = null
+let terminalAttempts = 0
 // The page's clock runs ahead of this process.
 let clockOffset = 0
 const streams = new Set<ServerResponse>()
@@ -47,6 +49,7 @@ function hub(req: IncomingMessage, res: ServerResponse, path: string) {
         res.end(JSON.stringify(body))
     }
     if (path === '/health') return json({ status: 'ok' })
+    if (path.startsWith('/socket.io/')) { terminalAttempts += 1; return json({ error: 'unavailable' }, 503) }
     if (path === '/api/auth') {
         if (refreshFails) return json({ error: 'unavailable' }, 503)
         const payload = Buffer.from(JSON.stringify({ exp: Math.floor((Date.now() + clockOffset) / 1000) + tokenLifetime })).toString('base64url')
@@ -55,7 +58,7 @@ function hub(req: IncomingMessage, res: ServerResponse, path: string) {
     const token = req.headers.authorization ?? new URL(req.url ?? '/', 'http://fixture').searchParams.get('token')
     const payload = token?.split('.')[1]
     if (!payload || JSON.parse(Buffer.from(payload, 'base64url').toString()).exp * 1000 <= Date.now() + clockOffset) {
-        return json({ error: 'Invalid token' }, 401)
+        return json({ error: token ? 'Invalid token' : 'Missing authorization token' }, 401)
     }
     if (path === '/api/events') {
         res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache' })
@@ -86,7 +89,7 @@ function hub(req: IncomingMessage, res: ServerResponse, path: string) {
 
 test.beforeAll(async () => {
     provider = createServer((_req, res) => {
-        res.writeHead(200, { 'Content-Type': 'text/html', ...(signInPageIsReadable ? { 'Access-Control-Allow-Origin': '*' } : {}) })
+        res.writeHead(200, { 'Content-Type': 'text/html' })
         res.end(`<a href="${origin}/oauth2/callback">Sign in at the provider</a>`)
     })
     await new Promise<void>(resolve => provider.listen(0, '127.0.0.1', resolve))
@@ -99,14 +102,18 @@ test.beforeAll(async () => {
             signedIn = true
             res.writeHead(302, { Location: '/' }); res.end(); return
         }
-        const isHub = path === '/health' || path.startsWith('/api/')
+        if (path === '/sign-in') {
+            res.writeHead(ownSignInPageStatus ?? 404, { 'Content-Type': 'text/html' })
+            res.end(`<a href="${origin}/oauth2/callback">Sign in at the gateway</a>`); return
+        }
+        const isHub = path === '/health' || path.startsWith('/api/') || path.startsWith('/socket.io/')
         const isWorkerScript = path.endsWith('sw.js')
         if (isWorkerScript) workerChecks += 1
         // The rest of the app shell comes from the service worker's cache in production.
         const isShell = !isHub && !isWorkerScript && !(path === '/' && req.url?.includes('hapi_reauth'))
         if (!signedIn && !isShell) {
             redirects.push(`${req.method} ${path}`)
-            res.writeHead(302, { Location: `${providerOrigin}/authorize` }); res.end(); return
+            res.writeHead(302, { Location: ownSignInPageStatus ? '/sign-in' : `${providerOrigin}/authorize` }); res.end(); return
         }
         if (isHub) { hub(req, res, path); return }
         const upstream = request({ host: 'localhost', port: WEB_PORT, path: req.url, method: req.method,
@@ -134,7 +141,8 @@ test.beforeEach(async ({ page }) => {
     workerChecks = 0
     tokenLifetime = 14_400
     refreshFails = false
-    signInPageIsReadable = false
+    ownSignInPageStatus = null
+    terminalAttempts = 0
     clockOffset = 0
     await page.addInitScript(server => {
         localStorage.setItem('hapi_access_token::' + server, 'fixture-credential')
@@ -244,16 +252,36 @@ test('a page without requests of its own notices that the sign-in is back', asyn
     await expect(banner(page)).toBeHidden()
 })
 
-test('a sign-in page that the browser can read does not end the pause', async ({ page }) => {
+for (const status of [200, 401]) {
+    test(`a readable sign-in page that answers ${status} pauses requests and does not resume them`, async ({ page }) => {
+        await openChat(page)
+        ownSignInPageStatus = status
+        signedIn = false
+        await advance(page, 60)
+        await expect(banner(page)).toBeVisible()
+
+        redirects = []
+        await advance(page, 120)
+        await expect(banner(page)).toBeVisible()
+        expect(new Set(redirects)).toEqual(new Set(['GET /api/features']))
+        expect(redirects.length).toBeLessThanOrEqual(4)
+    })
+}
+
+test('a terminal stops reconnecting while requests are redirected', async ({ page }) => {
     await openChat(page)
-    signInPageIsReadable = true
+    await page.goto(`${origin}/sessions/${session.id}/terminal`)
+    await expect.poll(async () => { await advance(page, 5); return terminalAttempts }).toBeGreaterThan(1)
     signedIn = false
     await advance(page, 60)
     await expect(banner(page)).toBeVisible()
 
     redirects = []
     await advance(page, 120)
-    await expect(banner(page)).toBeVisible()
-    expect(new Set(redirects)).toEqual(new Set(['GET /api/features']))
-    expect(redirects.length).toBeLessThanOrEqual(4)
+    expect(redirects.filter(request => request.includes('/socket.io/'))).toEqual([])
+
+    terminalAttempts = 0
+    signedIn = true
+    await advance(page, 35)
+    await expect.poll(() => terminalAttempts).toBeGreaterThan(0)
 })

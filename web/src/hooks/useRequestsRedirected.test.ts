@@ -60,7 +60,7 @@ it('probes at most every 30 seconds, and only in a visible tab', async () => {
     expect(probe).not.toHaveBeenCalled()
 
     visibility = 'visible'
-    vi.stubGlobal('fetch', vi.fn(async () => new Response('{}', { status: 401 })))
+    vi.stubGlobal('fetch', vi.fn(async () => Response.json({ error: 'Missing authorization token' }, { status: 401 })))
     await wait(1_000)
     expect(probe).toHaveBeenCalledTimes(1)
     expect(result.current).toBe(false)
@@ -81,7 +81,9 @@ it('loads what failed while requests were redirected, and nothing else', async (
     await act(async () => { await vi.advanceTimersByTimeAsync(1_000) })
     expect(result.current.isError).toBe(true)
 
-    vi.stubGlobal('fetch', vi.fn(async (url: string) => new Response('{}', { status: url.endsWith('/api/features') ? 401 : 200 })))
+    vi.stubGlobal('fetch', vi.fn(async (url: string) => url.endsWith('/api/features')
+        ? Response.json({ error: 'Missing authorization token' }, { status: 401 })
+        : Response.json({})))
     await act(async () => {
         await redirectGate.probe()
         await vi.advanceTimersByTimeAsync(1_000)

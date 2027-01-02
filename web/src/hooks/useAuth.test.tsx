@@ -344,7 +344,7 @@ describe('useAuth — weak-network and JWT expiry resilience', () => {
         expect(result.current.error).toBeNull()
 
         // The gateway forwards again, but the hub can't renew the token yet.
-        vi.stubGlobal('fetch', vi.fn(async () => new Response('{}', { status: 401 })))
+        vi.stubGlobal('fetch', vi.fn(async () => Response.json({ error: 'Missing authorization token' }, { status: 401 })))
         h.setAuthenticateImpl(async () => { throw new h.MockApiError('unavailable', 503) })
         await act(async () => { await gate.probe() })
         expect(gate.isRedirected()).toBe(true)

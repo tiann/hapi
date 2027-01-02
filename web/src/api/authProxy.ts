@@ -51,7 +51,12 @@ export async function fetchThroughAuthProxy(input: string, init?: RequestInit): 
     // init is safe and lets ordinary redirects (http -> https) succeed. Only a failing retry
     // means the browser could not follow the redirect (e.g. cross-origin without CORS).
     try {
-        return await fetch(input, init)
+        const response = await fetch(input, init)
+        // It could follow one to a sign-in page. The API itself never answers with HTML.
+        if (response.redirected && response.headers.get('content-type')?.startsWith('text/html')) {
+            throw new AuthProxyRedirectError(new URL(input, window.location.href).origin)
+        }
+        return response
     } catch (e) {
         if (e instanceof TypeError) {
             throw new AuthProxyRedirectError(new URL(input, window.location.href).origin)
@@ -113,9 +118,9 @@ export class AuthProxyGate {
                 cache: 'no-store',
                 signal: AbortSignal.timeout(PROBE_TIMEOUT_MS)
             })
-            // The hub answers 401, because the probe has no token. Anything else comes from the gateway or
-            // from a sign-in page that the browser was allowed to read.
-            if (response.status !== 401) return
+            // The hub refuses the probe for its missing token. Anything else, also another 401, comes from
+            // the gateway or from a sign-in page that the browser was allowed to read.
+            if (response.status !== 401 || (await response.json()).error !== 'Missing authorization token') return
         } catch {
             return
         }
