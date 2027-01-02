@@ -153,6 +153,14 @@ Normally show each image once. Do not deliver the same image through both Markdo
 Check each method's own requirements before using it. Do not switch delivery methods to bypass denied file access or tool approval.
 
 
+### Playing video and audio
+
+In Web/PWA, uploaded videos and audio, and those in the session workspace, play in the chat or on the file page. They are streamed from the session's machine, so that machine must be online and the file must still exist. Uploads are temporary files; workspace files remain playable after the session ends while the machine's runner is connected.
+
+Agents receive the original file. HAPI does not transcode it, so playback depends on the formats the browser supports; anything it cannot play can still be downloaded.
+
+Video and audio over 25 MiB that an agent sends with `display_video` or `display_media` are streamed from the original file instead of copied. The card stops working if that file is changed, moved or deleted, or, for a file outside the workspace, when the session ends. The native apps cannot play these yet.
+
 ### Mathematical formulas in HAPI Markdown
 
 HAPI renders LaTeX-style mathematics through KaTeX. When generating or revising Markdown intended for display in HAPI, follow these rules exactly:

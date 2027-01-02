@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { HappyChatProvider } from '@/components/AssistantChat/context'
 import { computeTinyImageScale, GeneratedImageCard } from '@/components/AssistantChat/messages/ToolMessage'
@@ -10,6 +11,8 @@ function renderCard(options: {
     mimeType: string | null
     locale?: 'en' | 'zh-CN' | 'ru'
     getGeneratedImageBlob?: ReturnType<typeof vi.fn>
+    stream?: { path: string; version: string }
+    getSessionMediaUrl?: ReturnType<typeof vi.fn>
 }) {
     if (options.locale) {
         localStorage.setItem('hapi-lang', options.locale)
@@ -18,7 +21,7 @@ function renderCard(options: {
     }
 
     const getGeneratedImageBlob = options.getGeneratedImageBlob ?? vi.fn(async () => new Blob(['x'], { type: options.mimeType ?? 'image/png' }))
-    const api = { getGeneratedImageBlob } as unknown as ApiClient
+    const api = { getGeneratedImageBlob, getSessionMediaUrl: options.getSessionMediaUrl } as unknown as ApiClient
     const value: HappyChatContextValue = {
         api,
         sessionId: 'session-1',
@@ -34,7 +37,7 @@ function renderCard(options: {
     }
 
     render(
-        <I18nProvider>
+        <QueryClientProvider client={new QueryClient()}><I18nProvider>
             <HappyChatProvider value={value}>
                 <GeneratedImageCard
                     block={{
@@ -45,10 +48,11 @@ function renderCard(options: {
                         imageId: 'img-1',
                         fileName: 'clip.mp4',
                         mimeType: options.mimeType,
+                        stream: options.stream,
                     }}
                 />
             </HappyChatProvider>
-        </I18nProvider>
+        </I18nProvider></QueryClientProvider>
     )
 
     return { getGeneratedImageBlob }
@@ -85,6 +89,18 @@ describe('GeneratedImageCard media fetch', () => {
         await waitFor(() => {
             expect(getGeneratedImageBlob).toHaveBeenCalledWith('session-1', 'img-1')
         })
+    })
+
+    it('streams a large video after the user clicks Load video', async () => {
+        const getSessionMediaUrl = vi.fn(async () => ({ success: true, url: '/api/media/token', size: 1 }))
+        const { getGeneratedImageBlob } = renderCard({ mimeType: 'video/mp4', stream: { path: '/tmp/long.mp4', version: '1-2' }, getSessionMediaUrl })
+        expect(getSessionMediaUrl).not.toHaveBeenCalled()
+
+        fireEvent.click(screen.getByRole('button', { name: 'Load video' }))
+
+        await waitFor(() => expect(document.querySelector('video')).toHaveAttribute('src', '/api/media/token'))
+        expect(getSessionMediaUrl).toHaveBeenCalledWith('session-1', '/tmp/long.mp4', '1-2')
+        expect(getGeneratedImageBlob).not.toHaveBeenCalled()
     })
 
     it('still fetches images on mount', async () => {

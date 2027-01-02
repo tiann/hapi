@@ -54,6 +54,42 @@ export async function verifyPasskeySession(
     }
 }
 
+export const MEDIA_TOKEN_TTL_SECONDS = 4 * 60 * 60
+
+export type MediaTokenClaims = { sessionId: string; namespace: string; path: string; version?: string }
+
+/** Media URLs get their own key, so nothing that checks web tokens can accept one, and vice versa. */
+function mediaTokenKey(jwtSecret: Uint8Array): Uint8Array {
+    return createHmac('sha256', jwtSecret).update('hapi-media-token').digest()
+}
+
+/** Lets a media element read one file of one session. */
+export async function signMediaToken(jwtSecret: Uint8Array, claims: MediaTokenClaims): Promise<string> {
+    return await new SignJWT({ sid: claims.sessionId, ns: claims.namespace, path: claims.path, ver: claims.version })
+        .setProtectedHeader({ alg: 'HS256' })
+        .setIssuedAt()
+        .setExpirationTime(`${MEDIA_TOKEN_TTL_SECONDS}s`)
+        .sign(mediaTokenKey(jwtSecret))
+}
+
+const mediaTokenSchema = z.object({
+    sid: z.string().min(1),
+    ns: z.string(),
+    path: z.string().min(1),
+    ver: z.string().optional()
+})
+
+export async function verifyMediaToken(jwtSecret: Uint8Array, token: string): Promise<MediaTokenClaims | null> {
+    try {
+        const verified = await jwtVerify(token, mediaTokenKey(jwtSecret), { algorithms: ['HS256'] })
+        const parsed = mediaTokenSchema.safeParse(verified.payload)
+        if (!parsed.success) return null
+        return { sessionId: parsed.data.sid, namespace: parsed.data.ns, path: parsed.data.path, version: parsed.data.ver }
+    } catch {
+        return null
+    }
+}
+
 /**
  * Keyed fingerprint of the CLI access token. Passkeys record the fingerprint
  * current at registration; rotating `CLI_API_TOKEN` changes it and thereby

@@ -198,6 +198,8 @@ function areGeneratedImageBlocksEqual(left: GeneratedImageBlock, right: Generate
         && left.imageId === right.imageId
         && left.fileName === right.fileName
         && left.mimeType === right.mimeType
+        && left.stream?.path === right.stream?.path
+        && left.stream?.version === right.stream?.version
         && areInlineMediaSourcesEqual(left.source, right.source)
         && left.meta === right.meta
         && areRoundSummariesEqual(left.roundSummary, right.roundSummary)

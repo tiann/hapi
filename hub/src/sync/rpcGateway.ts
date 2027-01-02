@@ -68,6 +68,8 @@ import type {
     StatFilesResponse,
     UploadChunkResponse,
     UploadFileResponse,
+    ReadFileRangeRequest,
+    WorkspaceReadFileRangeRequest,
     WorkspaceReadFileRequest,
     WorkspaceListDirectoryRequest,
     WorkspaceStatFilesRequest,
@@ -603,6 +605,14 @@ export class RpcGateway {
 
     async readSessionFile(sessionId: string, path: string, options?: { maxBytes?: number }): Promise<RpcReadFileResponse> {
         return await this.sessionRpc(sessionId, RPC_METHODS.ReadFile, { path, ...options }) as RpcReadFileResponse
+    }
+
+    async readFileRange(sessionId: string, request: ReadFileRangeRequest): Promise<RpcReadFileResponse> {
+        return await this.sessionRpc(sessionId, RPC_METHODS.ReadFileRange, { sessionId, ...request }) as RpcReadFileResponse
+    }
+
+    async readWorkspaceFileRange(machineId: string, request: WorkspaceReadFileRangeRequest): Promise<RpcReadFileResponse> {
+        return await this.machineRpc(machineId, RPC_METHODS.WorkspaceReadFileRange, request) as RpcReadFileResponse
     }
 
     async readGeneratedImage(sessionId: string, imageId: string): Promise<RpcGeneratedImageResponse> {

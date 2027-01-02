@@ -1171,6 +1171,8 @@ export function normalizeAgentRecord(
             if (!imageId) return null
             const uuid = asString(data.id) ?? messageId
             const source = inlineMediaSourceFromWire(data.source)
+            const path = isObject(data.stream) ? asString(data.stream.path) : null
+            const version = isObject(data.stream) ? asString(data.stream.version) : null
             return {
                 id: messageId,
                 localId,
@@ -1182,6 +1184,7 @@ export function normalizeAgentRecord(
                     imageId,
                     fileName: asString(data.fileName ?? data.file_name) ?? 'generated-image',
                     mimeType: asString(data.mimeType ?? data.mime_type),
+                    ...(path && version ? { stream: { path, version } } : {}),
                     uuid,
                     parentUUID: null,
                     source,
