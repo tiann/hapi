@@ -79,7 +79,9 @@ import type {
     ClaudeModelsResponse,
     QueuedStateResponse,
     ReopenSessionResponse,
-    SqliteStorageUsageResponse,
+    StorageCleanupRequest,
+    StorageCleanupStatus,
+    StorageUsageResponse,
     HubSettingsResponse,
     UpdateHubSettingsRequest,
     UsageQuotasResponse,
@@ -1386,8 +1388,15 @@ export class ApiClient {
         })
     }
 
-    async getSqliteStorageUsage(): Promise<SqliteStorageUsageResponse> {
-        return await this.request<SqliteStorageUsageResponse>('/api/storage/sqlite')
+    async getStorageUsage(): Promise<StorageUsageResponse> {
+        return await this.request<StorageUsageResponse>('/api/storage/usage')
+    }
+
+    async startStorageCleanup(request: StorageCleanupRequest): Promise<StorageCleanupStatus> {
+        return await this.request<StorageCleanupStatus>('/api/storage/cleanup', {
+            method: 'POST',
+            body: JSON.stringify(request)
+        })
     }
 
     async getHubSettings(): Promise<HubSettingsResponse> {

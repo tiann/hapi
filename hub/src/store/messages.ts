@@ -751,6 +751,10 @@ function mergeIntoToolCallRow(db: Database, existing: DbMessageRow, content: unk
     // Same in-place content swap as the queued-message edit path
     // (syncNativeQueuedMessage): no new seq, no content_revision bump.
     prepareCached(db, 'UPDATE messages SET content = ? WHERE id = ?').run(encoded, existing.id)
+    // Preserve the original receipt and ordering, but record this new activity
+    // durably so retention cannot remove a session with fresh tool output.
+    prepareCached(db, 'UPDATE sessions SET updated_at = MAX(updated_at, ?) WHERE id = ?')
+        .run(Date.now(), existing.session_id)
     const row = prepareCached(db, 'SELECT * FROM messages WHERE id = ?').get(existing.id) as DbMessageRow | undefined
     if (!row) throw new Error('Failed to update tool-call message')
     return { message: toStoredMessage(row), updated: true }
@@ -777,20 +781,7 @@ export function upsertToolCallMessage(
         if (!existing) {
             return { message: addMessage(db, sessionId, content, localId, undefined, createdAt), updated: false }
         }
-        const storedContent = decodeMessageContent(existing.content)
-        const mergedContent = truncateOversizedMessageContent(mergeToolCallContent(storedContent, content))
-        // A re-emitted tick that changes nothing must not rewrite the row:
-        // only observable content changes touch the database.
-        if (isDeepStrictEqual(mergedContent, storedContent)) {
-            return { message: toStoredMessage(existing), updated: true }
-        }
-        const encoded = encodeMessageContent(mergedContent)
-        // Same in-place content swap as the queued-message edit path
-        // (syncNativeQueuedMessage): no new seq, no content_revision bump.
-        prepareCached(db, 'UPDATE messages SET content = ? WHERE id = ?').run(encoded, existing.id)
-        const row = prepareCached(db, 'SELECT * FROM messages WHERE id = ?').get(existing.id) as DbMessageRow | undefined
-        if (!row) throw new Error('Failed to update tool-call message')
-        return { message: toStoredMessage(row), updated: true }
+        return mergeIntoToolCallRow(db, existing, content)
     })()
 }
 
@@ -1372,6 +1363,21 @@ export function getNewestMessagePosition(db: Database, sessionId: string): Messa
     return row ? { at: row.position_at, seq: row.seq } : null
 }
 
+/** Newest time the hub received any of up to `limit` messages after `afterSeq`; null when there are none. */
+export function getReceivedAtPage(
+    db: Database,
+    sessionId: string,
+    afterSeq: number,
+    limit: number
+): { newest: number; lastSeq: number } | null {
+    const row = prepareCached(db, `
+        SELECT MAX(received_at) AS newest, MAX(seq) AS lastSeq FROM (
+            SELECT seq, received_at FROM messages WHERE session_id = ? AND seq > ? ORDER BY seq LIMIT ?
+        )
+    `).get(sessionId, afterSeq, limit) as { newest: number | null; lastSeq: number | null }
+    return row.lastSeq === null ? null : { newest: row.newest ?? 0, lastSeq: row.lastSeq }
+}
+
 export function getMessageEpoch(db: Database, sessionId: string): number {
     const row = prepareCached(db,
         'SELECT epoch FROM message_epochs WHERE session_id = ?'
@@ -1522,6 +1528,21 @@ export function getImmediateQueuedLocalMessages(
         .filter((message) => unwrapRoleWrappedRecordEnvelope(message.content)?.role === 'user')
 }
 
+/** Sessions with a user prompt that was never delivered, scheduled or not. Agent
+ *  events can carry a localId too, but nothing ever acknowledges them. */
+export function getUndeliveredPromptSessionIds(db: Database, sessionIds: string[]): string[] {
+    if (!sessionIds.length) return []
+    // Without the partial index SQLite can scan every message in the selected sessions.
+    const rows = prepareCached(db, `
+        SELECT * FROM messages INDEXED BY idx_messages_uninvoked_local
+        WHERE session_id IN (${sessionIds.map(() => '?').join(',')})
+          AND invoked_at IS NULL AND local_id IS NOT NULL
+    `).all(...sessionIds) as DbMessageRow[]
+    return [...new Set(rows
+        .filter((row) => unwrapRoleWrappedRecordEnvelope(decodeMessageContent(row.content))?.role === 'user')
+        .map((row) => row.session_id))]
+}
+
 /**
  * Total messages persisted for a session - any role, any state (including
  * future-scheduled and never-invoked queued rows). Used as the
@@ -1620,6 +1641,26 @@ export function getMaxSeq(db: Database, sessionId: string): number {
         'SELECT COALESCE(MAX(seq), 0) AS maxSeq FROM messages WHERE session_id = ?'
     ).get(sessionId) as { maxSeq: number } | undefined
     return row?.maxSeq ?? 0
+}
+
+/** Stored content bytes of up to `limit` messages after `afterSeq`; null when there are none. */
+export function getContentBytesPage(
+    db: Database,
+    sessionId: string,
+    afterSeq: number,
+    limit: number
+): { bytes: number; lastSeq: number } | null {
+    // Large messages are compressed BLOBs, and length() of a BLOB reads only the start of the row,
+    // so the rest stays on disk. length() of TEXT counts characters, so cast those rows to get bytes.
+    const row = prepareCached(db, `
+        SELECT SUM(size) AS bytes, MAX(seq) AS lastSeq FROM (
+            SELECT seq, CASE typeof(content)
+                WHEN 'text' THEN length(CAST(content AS BLOB)) ELSE length(content)
+            END AS size FROM messages
+            WHERE session_id = ? AND seq > ? ORDER BY seq LIMIT ?
+        )
+    `).get(sessionId, afterSeq, limit) as { bytes: number | null; lastSeq: number | null }
+    return row.lastSeq === null ? null : { bytes: row.bytes ?? 0, lastSeq: row.lastSeq }
 }
 
 /** Lowest seq still stored for the session (null when the session is empty). */

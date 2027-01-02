@@ -8,7 +8,7 @@ export const queryKeys = {
     messages: (sessionId: string) => ['messages', sessionId] as const,
     sessionContentSearch: (sessionId: string, query: string) => ['session-content-search', sessionId, query] as const,
     machines: ['machines'] as const,
-    sqliteStorage: ['sqlite-storage'] as const,
+    storageUsage: ['storage-usage'] as const,
     hubSettings: ['hub-settings'] as const,
     passkeys: ['passkeys'] as const,
     usageSummary: (range: string, timeZone: string) => ['usage-summary', range, timeZone] as const,

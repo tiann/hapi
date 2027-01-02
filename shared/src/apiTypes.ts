@@ -1667,6 +1667,44 @@ export type SqliteStorageUsageResponse = {
     totalBytes: number
 }
 
+export type StorageUsageSession = {
+    id: string
+    title: string
+    agent: string
+    active: boolean
+    lastUsedAt: number
+    /** Stored message bytes. Indexes and search data are not included. */
+    bytes: number
+    /** A clean-up may delete it: archived, not pinned, no running job. */
+    deletable: boolean
+}
+
+export type StorageCleanupStatus = {
+    running: boolean
+    /** Confirmed sessions, including any that the hub kept because they were used or pinned since. */
+    total: number
+    deleted: number
+    failed: Array<{ id: string; title: string; error: string }>
+}
+
+export type StorageUsageResponse = {
+    path: string
+    totalBytes: number
+    freeBytes: number | null
+    /** Message sizes are measured in the background. */
+    scan: 'running' | 'done' | 'failed'
+    /** Null until the first measurement since the hub started has finished. */
+    sessions: StorageUsageSession[] | null
+    cleanup: StorageCleanupStatus | null
+}
+
+export type StorageCleanupRequest = {
+    /** The sessions the user confirmed. */
+    sessionIds: string[]
+    /** Sessions used within this many days, by the hub's clock, are kept. */
+    olderThanDays: number
+}
+
 export type UsageSummaryBucket = {
     key: string
     inputTokens: number

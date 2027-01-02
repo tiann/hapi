@@ -68,6 +68,18 @@ describe('session detail on a merged-away id', () => {
             store.close()
         }
     })
+
+    it('does not delete the survivor', async () => {
+        const { store, engine, app } = await setup()
+        try {
+            const response = await request(app, 'DELETE', `/sessions/${OLD_ID}`, undefined, true)
+            expect(response.status).toBe(404)
+            expect(store.sessions.getSession(NEW_ID)).not.toBeNull()
+        } finally {
+            engine.stop()
+            store.close()
+        }
+    })
 })
 
 describe.each([

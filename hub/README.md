@@ -194,7 +194,9 @@ for request/response shapes and error semantics, and `src/web/routes/` for all e
 
 ### Storage (`src/web/routes/storage.ts`)
 
-- `GET /api/storage/sqlite` - SQLite database/WAL/SHM sizes for the owner namespace.
+- `GET /api/storage/sqlite` - SQLite database/WAL/SHM sizes for the owner namespace (used by the native apps).
+- `GET /api/storage/usage` - Database size, free disk space, and the message size and last use of every session. Starts a background measurement when the last one is over 10 minutes old.
+- `POST /api/storage/cleanup` - Delete the given sessions. Those that are not archived, are pinned, have a running job, or were used within the given number of days are kept. Runs in the background; `GET /api/storage/usage` reports progress.
 
 ### Git/Files (`src/web/routes/git.ts`)
 

@@ -1,7 +1,18 @@
-import { stat } from 'node:fs/promises'
-import type { SqliteStorageUsageResponse } from '@hapi/protocol/apiTypes'
+import { realpath, stat, statfs } from 'node:fs/promises'
+import { dirname } from 'node:path'
+import type { SqliteStorageUsageResponse, StorageUsageResponse } from '@hapi/protocol/apiTypes'
 import { Hono } from 'hono'
+import { z } from 'zod'
+import type { Store } from '../../store'
+import { StorageUsageService } from '../../sync/storageUsageService'
+import type { SyncEngine } from '../../sync/syncEngine'
 import type { WebAppEnv } from '../middleware/auth'
+import { requireSyncEngine } from './guards'
+
+const cleanupSchema = z.object({
+    sessionIds: z.array(z.string()).min(1),
+    olderThanDays: z.number().positive()
+})
 
 async function fileSize(path: string, required = false): Promise<number> {
     try {
@@ -12,33 +23,77 @@ async function fileSize(path: string, required = false): Promise<number> {
     }
 }
 
-export function createStorageRoutes(dbPath: string): Hono<WebAppEnv> {
-    const app = new Hono<WebAppEnv>()
+async function sqliteSizes(dbPath: string): Promise<SqliteStorageUsageResponse> {
+    const [databaseBytes, walBytes, shmBytes] = await Promise.all([
+        fileSize(dbPath, true),
+        fileSize(`${dbPath}-wal`),
+        fileSize(`${dbPath}-shm`),
+    ])
+    return { path: dbPath, databaseBytes, walBytes, shmBytes, totalBytes: databaseBytes + walBytes + shmBytes }
+}
 
-    app.get('/storage/sqlite', async (c) => {
+async function freeDiskBytes(dbPath: string): Promise<number | null> {
+    try {
+        const { bavail, bsize } = await statfs(dirname(await realpath(dbPath)))
+        return bavail * bsize
+    } catch {
+        return null
+    }
+}
+
+export function createStorageRoutes(
+    dbPath: string,
+    store: Store,
+    getSyncEngine: () => SyncEngine | null
+): Hono<WebAppEnv> {
+    const app = new Hono<WebAppEnv>()
+    const usageService = new StorageUsageService(store)
+
+    app.use('/storage/*', async (c, next) => {
         if (c.get('namespace') !== 'default') {
             return c.json({ error: 'Storage usage is only available to the hub owner' }, 403)
         }
         c.header('Cache-Control', 'no-store')
+        return await next()
+    })
+
+    // The iOS and Android apps read this shape.
+    app.get('/storage/sqlite', async (c) => {
         try {
-            const [databaseBytes, walBytes, shmBytes] = await Promise.all([
-                fileSize(dbPath, true),
-                fileSize(`${dbPath}-wal`),
-                fileSize(`${dbPath}-shm`),
-            ])
-            const response: SqliteStorageUsageResponse = {
-                path: dbPath,
-                databaseBytes,
-                walBytes,
-                shmBytes,
-                totalBytes: databaseBytes + walBytes + shmBytes,
-            }
-            return c.json(response)
+            return c.json(await sqliteSizes(dbPath))
         } catch (error) {
             return c.json({
                 error: error instanceof Error ? error.message : 'Failed to read SQLite storage usage'
             }, 500)
         }
+    })
+
+    app.get('/storage/usage', async (c) => {
+        const engine = requireSyncEngine(c, getSyncEngine)
+        if (engine instanceof Response) return engine
+        try {
+            const [{ path, totalBytes }, freeBytes] = await Promise.all([sqliteSizes(dbPath), freeDiskBytes(dbPath)])
+            const response: StorageUsageResponse = {
+                path,
+                totalBytes,
+                freeBytes,
+                ...usageService.getUsage(engine, c.get('namespace'))
+            }
+            return c.json(response)
+        } catch (error) {
+            return c.json({
+                error: error instanceof Error ? error.message : 'Failed to read storage usage'
+            }, 500)
+        }
+    })
+
+    app.post('/storage/cleanup', async (c) => {
+        const engine = requireSyncEngine(c, getSyncEngine)
+        if (engine instanceof Response) return engine
+        const parsed = cleanupSchema.safeParse(await c.req.json().catch(() => null))
+        if (!parsed.success) return c.json({ error: 'Invalid body' }, 400)
+        const status = usageService.startCleanup(engine, c.get('namespace'), parsed.data)
+        return status ? c.json(status, 202) : c.json({ error: 'A clean-up is already running' }, 409)
     })
 
     return app

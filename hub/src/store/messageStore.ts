@@ -21,11 +21,13 @@ import {
     getDeliverableMessagesAfter,
     getMessagesByPosition,
     getMessagesAfterPosition,
+    getReceivedAtPage,
     getNewestMessagePosition,
     getMessageEpoch,
     getMessageRewriteEpoch,
     bumpMessageEpoch,
     getLocalMessageStates,
+    getUndeliveredPromptSessionIds,
     getUninvokedLocalMessages,
     getMatureScheduledMessages,
     getImmediateQueuedLocalMessages,
@@ -51,6 +53,7 @@ import {
     getInvokedMessages,
     getMessagesAfterSeq,
     getMessagesPage,
+    getContentBytesPage,
     getMaxSeq,
     getMinSeq,
     getMessageSeqById,
@@ -153,6 +156,10 @@ export class MessageStore {
         return getMessagesPage(this.db, sessionId, afterSeq, limit)
     }
 
+    getContentBytesPage(sessionId: string, afterSeq: number, limit: number): { bytes: number; lastSeq: number } | null {
+        return getContentBytesPage(this.db, sessionId, afterSeq, limit)
+    }
+
     getMaxSeq(sessionId: string): number {
         return getMaxSeq(this.db, sessionId)
     }
@@ -198,6 +205,10 @@ export class MessageStore {
         return getNewestMessagePosition(this.db, sessionId)
     }
 
+    getReceivedAtPage(sessionId: string, afterSeq: number, limit: number): { newest: number; lastSeq: number } | null {
+        return getReceivedAtPage(this.db, sessionId, afterSeq, limit)
+    }
+
     getMessageEpoch(sessionId: string): number {
         return getMessageEpoch(this.db, sessionId)
     }
@@ -216,6 +227,10 @@ export class MessageStore {
 
     getUninvokedLocalMessages(sessionId: string, options?: { deliverableOnly?: boolean }): StoredMessage[] {
         return getUninvokedLocalMessages(this.db, sessionId, options)
+    }
+
+    getUndeliveredPromptSessionIds(sessionIds: string[]): string[] {
+        return getUndeliveredPromptSessionIds(this.db, sessionIds)
     }
 
     getMatureScheduledMessages(beforeTime: number): StoredMessage[] {
