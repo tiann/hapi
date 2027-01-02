@@ -42,6 +42,8 @@ describe('terminal commands', () => {
         const metadata = { path: '/demo', host: 'local' }
         expect(getToolPresentation({ ...base, input, metadata })).toMatchObject({ title: 'ls -la', terminal: { directory: null } })
         expect(getToolPresentation({ ...base, input }).terminal?.directory).toBe('/demo')
+        const nested = { command: 'cd ui && ls', cwd: '/outside' }
+        expect(getToolPresentation({ ...base, input: nested, metadata }).terminal?.directory).toBe('/outside/ui')
         const standalone = { command: 'cd\n/bin/pwd && ls', cwd: '/outside' }
         expect(getToolPresentation({ ...base, input: standalone })).toMatchObject({
             title: 'cd; /bin/pwd && ls', terminal: { directory: '/outside' }

@@ -58,6 +58,10 @@ describe('terminal command titles', () => {
         expect(format('rm -rf /tmp/../fruit; ls; bun test; ' + setup, true)).toBe('rm -rf /tmp/../fruit · bun test +1')
     })
 
+    it('looks through any order of wrappers and assignments', () => {
+        expect(format('ls; timeout 5 env A=1 git push; bun test; ' + setup, true)).toBe('timeout 5 env A=1 git push; bun test +1')
+    })
+
     it('falls back to the original prefix for broken quotes', () => {
         const script = 'ls && "unterminated; ' + setup
         expect(format(script)).toBe(script.slice(0, 144))

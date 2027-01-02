@@ -58,13 +58,13 @@ function terminalPresentation(opts: ToolOpts): ToolPresentation {
     const raw = getTerminalCommand(opts.input) ?? ''
     const read = action?.type === 'read' ? action.name : null
     const title = getTerminalTitle(opts, raw) ?? read
-    const script = unwrapShell(action?.type === 'unknown' ? action.command : raw)
-    let command = script
+    let command = unwrapShell(action?.type === 'unknown' ? action.command : raw)
     let directory = getInputStringAny(opts.input, ['workdir', 'working_directory', 'cwd'])
     // Only peel a simple, literal leading cd. Keep conditional fallbacks and expansions intact.
     const cd = /^cd[ \t]+(?:'([^']+)'|"([^"$`\\]+)"|([\w./~-]+))[ \t]*(?:&&|;|\n)\s*(?=\S)/.exec(command)
     if (cd) {
-        directory = cd[1] ?? cd[2] ?? cd[3]
+        const target = cd[1] ?? cd[2] ?? cd[3]
+        directory = directory && directory !== opts.metadata?.path && !/^[/~]/.test(target) ? `${directory}/${target}` : target
         command = command.slice(cd[0].length)
     }
     const limits = opts.narrowTerminal ? NARROW_LIMITS[opts.narrowTerminal] : { title: 144, subtitle: 72 }
@@ -75,7 +75,7 @@ function terminalPresentation(opts: ToolOpts): ToolPresentation {
         icon: read ? <EyeIcon className={DEFAULT_ICON_CLASS} /> : <TerminalIcon className={DEFAULT_ICON_CLASS} />,
         title: title || summary || 'Terminal',
         subtitle: title && summary && summary !== title ? summary : null,
-        terminal: { commandTitle: !title, line, complete: summary === script.trim(), directory: directory === opts.metadata?.path ? null : directory },
+        terminal: { commandTitle: !title, line, complete: summary === raw.trim(), directory: directory === opts.metadata?.path ? null : directory },
         minimal: ![result?.stdout, result?.stderr].some(value => typeof value === 'string' && value.trim())
     }
 }
