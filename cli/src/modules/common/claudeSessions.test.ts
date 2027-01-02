@@ -138,6 +138,17 @@ describe('local Claude session reader', () => {
         expect(messages[4]!.content.content).toMatchObject({ type: 'output', data: { uuid: 'u3' } })
     })
 
+    it('does not cut an emoji in half when the first user text becomes the title', async () => {
+        const projectDir = makeProject()
+        writeMainTranscript(projectDir, SESSION_ID, [
+            userEntry('u1', 'a'.repeat(79) + '😀' + ' and more text'),
+            assistantEntry('u2', 'On it')
+        ])
+
+        const summaries = await listLocalClaudeSessionSummaries()
+        expect(summaries[0]!.title).toBe('a'.repeat(79))
+    })
+
     it('falls back to first user text for the title and skips sessions without importable rows', async () => {
         const projectDir = makeProject()
         writeMainTranscript(projectDir, SESSION_ID, [

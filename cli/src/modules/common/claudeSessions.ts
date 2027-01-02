@@ -254,13 +254,21 @@ function scanSummaryEntry(scan: SummaryScan, entry: RawJSONLines): void {
     if (isImportedMessageEntry(entry)) scan.messageCount += 1
 }
 
+/** First 80 UTF-16 units of the first user message, never ending on half an emoji. */
+function titleFromUserText(text: string | undefined): string | undefined {
+    const trimmed = text?.trim()
+    if (!trimmed || trimmed.length <= 80) return trimmed
+    const end = trimmed.codePointAt(79)! > 0xffff ? 79 : 80
+    return trimmed.slice(0, end)
+}
+
 function toSummary(sessionFile: ClaudeSessionFile, scan: SummaryScan, messageCount: number): ClaudeLocalSessionSummary {
     // The native interactive-CLI title beats the compaction summary line
     // (summaries narrate a continuation, they do not name the conversation).
     const title = scan.aiTitle ?? scan.summaryTitle ?? ''
     return {
         id: sessionFile.sessionId,
-        title: title || scan.firstUserText?.trim().slice(0, 80) || `Claude session ${sessionFile.sessionId.slice(0, 8)}`,
+        title: title || titleFromUserText(scan.firstUserText) || `Claude session ${sessionFile.sessionId.slice(0, 8)}`,
         lastUserMessage: scan.lastUserText ?? null,
         cwd: scan.cwd ?? null,
         file: sessionFile.filePath,
