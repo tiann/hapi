@@ -103,9 +103,6 @@ export class AcpPermissionHandler extends BasePermissionHandler<PermissionRespon
             // Agents that title requests with free text (agy: the command
             // line) turn off the HAPI tool-name hints, which could match it.
             autoApprovalRules?: AutoApprovalRuleSet
-            // A long-lived agent process outlives mode switches, so automatic
-            // approvals must not leave standing grants behind.
-            autoApproveOnce?: boolean
             // Questions need the user's answer in every mode.
             requiresUser?: (request: PermissionRequest) => boolean
             // Called when a request starts waiting for the user; the returned
@@ -150,10 +147,7 @@ export class AcpPermissionHandler extends BasePermissionHandler<PermissionRespon
                 )
             )
         if (autoDecision) {
-            const decision = this.options.autoApproveOnce && autoDecision === 'approved_for_session'
-                ? 'approved'
-                : autoDecision
-            void this.autoApprove(request, toolName, decision)
+            void this.autoApprove(request, toolName, autoDecision)
             return
         }
 

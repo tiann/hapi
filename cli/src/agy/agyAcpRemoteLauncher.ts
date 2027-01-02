@@ -1727,7 +1727,6 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
                     // generic tool-name hints could match command text; only verified
                     // safe HAPI MCP tools auto-approve outside always-proceed.
                     autoApprovalRules: { alwaysToolNameHints: [], alwaysToolIdHints: [], exactToolNames: [] },
-                    autoApproveOnce: true,
                     requiresUser: isAgyQuestionRequest,
                     resolveAutoApproval: (request, mode) =>
                         resolveAgyHapiMcpAutoApproval(request, mode, this.nativeToolNames.get(request.toolCallId)),
