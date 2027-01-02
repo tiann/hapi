@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import {
     PingPeerError,
     formatInspectPeerReport,
+    type InspectPeerResult,
     inspectPeer,
     type PingPeerSessionSummary
 } from './pingPeer'
@@ -291,7 +292,7 @@ describe('inspectPeer', () => {
 
 describe('formatInspectPeerReport', () => {
     it('includes session id and message snippets for agent consumption', () => {
-        const report = formatInspectPeerReport({
+        const result: InspectPeerResult = {
             sessionId: '7d55ed21-8a9f-4309-b4f8-30069df36b4b',
             name: 'hub runner version governance',
             active: true,
@@ -311,7 +312,9 @@ describe('formatInspectPeerReport', () => {
             rowsScanned: 40,
             snippetsSkipped: 38,
             hasMore: true
-        })
+        }
+        const report = formatInspectPeerReport(result, { requestArguments: true })
+        expect(formatInspectPeerReport(result)).toMatch(/^pending request r1$/m)
         expect(report).toContain('7d55ed21-8a9f-4309-b4f8-30069df36b4b')
         expect(report).toContain('hub runner version governance')
         expect(report).toContain('pending request r1: Ba sh {"command":"ls"}')

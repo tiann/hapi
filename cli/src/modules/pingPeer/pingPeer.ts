@@ -14,7 +14,7 @@ import { randomUUID } from 'node:crypto'
 import axios, { type AxiosInstance } from 'axios'
 import {
     extractAssistantPlainText,
-    getPermissionModesForFlavor,
+    getPermissionModesForSession,
     isObject,
     isSteeringSupportedForSession,
     hasActiveSteeringTurn,
@@ -85,6 +85,8 @@ export type PingPeerSessionSummary = {
         agentSessionId?: string
         cursorSessionId?: string | null
         cursorSessionProtocol?: 'acp' | 'stream-json' | null
+        /** Mode ids the session's agy ACP build advertises (gates agy `auto`). */
+        agyAvailableModes?: string[] | null
         summary?: { text?: string } | null
         promptTitle?: string
         capabilities?: { concurrentClients?: boolean } | null
@@ -1468,8 +1470,11 @@ function formatRequestArguments(value: unknown): string {
         : text
 }
 
-/** Human/agent-readable report for MCP tool results and CLI stdout. */
-export function formatInspectPeerReport(result: InspectPeerResult): string {
+/**
+ * Human/agent-readable report for MCP tool results and CLI stdout. Arguments
+ * and some tool titles can hold credentials, so only the CLI command shows them.
+ */
+export function formatInspectPeerReport(result: InspectPeerResult, options: { requestArguments?: boolean } = {}): string {
     const depth = result.messageTotal !== null
         ? `messageTotal: ${result.messageTotal}`
         : result.snapshotHeadSeq !== null
@@ -1490,7 +1495,7 @@ export function formatInspectPeerReport(result: InspectPeerResult): string {
         `rowsScanned: ${result.rowsScanned}`,
         `snippetsSkipped: ${result.snippetsSkipped}`,
         `hasMore: ${result.hasMore}`,
-        ...result.pendingRequests.map((request) => terminalText(`pending request ${request.id}: ${request.tool} ${request.arguments}`)),
+        ...result.pendingRequests.map((request) => terminalText(`pending request ${request.id}${options.requestArguments ? `: ${request.tool} ${request.arguments}` : ''}`)),
         `messages (text snippets): ${result.messages.length}`
     ]
     if (result.messages.length === 0) {
@@ -1545,7 +1550,12 @@ export async function setPeerPermissionMode(options: SetPeerPermissionModeOption
     const live = await getSession(apiUrl, jwt, matched.id, http)
     // Hub treats a missing flavor as claude; mirror it so the allowed list matches.
     const flavor = live.metadata?.flavor ?? matched.metadata?.flavor ?? 'claude'
-    const allowed: readonly string[] = getPermissionModesForFlavor(flavor)
+    // Same session-aware gate as the web picker (hub /permission-mode): agy
+    // auto counts only when the session advertises it.
+    const allowed: readonly string[] = getPermissionModesForSession({
+        flavor,
+        agyAvailableModes: live.metadata?.agyAvailableModes
+    })
     if (allowed.length === 0) {
         throw new PingPeerError('bad_args', `${flavor} sessions do not support permission modes`)
     }

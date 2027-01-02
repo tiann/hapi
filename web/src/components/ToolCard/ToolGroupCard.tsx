@@ -169,6 +169,7 @@ function CodexExplorationRows(props: {
                 <button
                     key={`${tool.id}:${index}`}
                     type="button"
+                    data-hapi-source-message-id={`tool-call:${tool.id}`}
                     className="flex min-w-0 items-start gap-2 rounded-lg px-2 py-1 text-left hover:bg-[var(--app-subtle-bg)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--app-link)]"
                     onClick={() => props.onSelect(tool.id)}
                 >
@@ -193,13 +194,32 @@ export function ToolGroupCard(props: {
 }) {
     const { t } = useTranslation()
     const ctx = useHappyChatContext()
-    const [open, setOpen] = useState(props.block.defaultOpen)
+    const toolIds = useMemo(() => props.block.tools.map(tool => tool.id), [props.block.tools])
+    // Only a choice the reader made survives a remount; an untouched group
+    // keeps following `defaultOpen`.
+    const manualOpen = useRef<{ sessionId: string; open: boolean | null }>({
+        sessionId: ctx.sessionId,
+        open: ctx.toolGroupOpen?.getOpen(toolIds) ?? null
+    })
+    const [open, setOpen] = useState(() => manualOpen.current.open ?? props.block.defaultOpen)
+    // Only the reader opening an incomplete group asks for the rest of it. A
+    // group that is open by default, or that a page reopened or trimmed, must
+    // not load it back: that would evict the rows the reader is moving to.
+    const wantsOlderHistory = useRef(false)
     const [selectedToolId, setSelectedToolId] = useState<string | null>(null)
     const [isHydratingHistory, setIsHydratingHistory] = useState(false)
     const [historyExhausted, setHistoryExhausted] = useState(false)
     const [now, setNow] = useState(() => Date.now())
     const hydrationRunRef = useRef(0)
     const groupTiming = getToolGroupTiming(props.block.tools, now)
+
+    const toggleOpen = () => {
+        const next = !open
+        manualOpen.current = { sessionId: ctx.sessionId, open: next }
+        ctx.toolGroupOpen?.setOpen(toolIds, next)
+        wantsOlderHistory.current = next
+        setOpen(next)
+    }
 
     useEffect(() => {
         if (!groupTiming.running) return
@@ -210,11 +230,18 @@ export function ToolGroupCard(props: {
 
     useEffect(() => {
         hydrationRunRef.current += 1
-        setOpen(props.block.defaultOpen)
         setSelectedToolId(null)
         setIsHydratingHistory(false)
         setHistoryExhausted(false)
-    }, [props.block.id, props.block.defaultOpen])
+        if (manualOpen.current.sessionId !== ctx.sessionId) {
+            // The provider survives a session switch but its choices do not.
+            manualOpen.current = { sessionId: ctx.sessionId, open: ctx.toolGroupOpen?.getOpen(toolIds) ?? null }
+            wantsOlderHistory.current = false
+            setOpen(manualOpen.current.open ?? props.block.defaultOpen)
+        } else if (manualOpen.current.open === null) {
+            setOpen(props.block.defaultOpen)
+        }
+    }, [props.block.id, props.block.defaultOpen, ctx.sessionId, ctx.toolGroupOpen])
 
     useEffect(() => {
         if (!open) {
@@ -224,12 +251,13 @@ export function ToolGroupCard(props: {
             return
         }
         if (!props.block.needsOlderHistory) {
+            wantsOlderHistory.current = false
             hydrationRunRef.current += 1
             setIsHydratingHistory(false)
             setHistoryExhausted(false)
             return
         }
-        if (isHydratingHistory || historyExhausted) {
+        if (!wantsOlderHistory.current || isHydratingHistory || historyExhausted) {
             return
         }
         if (ctx.isSyncingTail || ctx.isLoadingMoreMessages) {
@@ -299,14 +327,17 @@ export function ToolGroupCard(props: {
     const fileCount = props.block.summary.fileTargets.length
 
     return (
-        <Card className="overflow-hidden rounded-[20px] bg-[var(--app-tool-group-bg)] shadow-none">
+        // The block id survives growth at either end, where both the first and
+        // the last tool can change; the rows below carry their own tool-call
+        // anchors, so the card must not collide with the last row's.
+        <Card data-hapi-source-message-id={props.block.id} className="overflow-hidden rounded-[20px] bg-[var(--app-tool-group-bg)] shadow-none">
             <CardHeader
                 className={cn('space-y-0 px-3 pt-2', subtitle ? 'pb-2' : 'pb-3')}
                 data-testid="tool-group-card-header"
             >
                 <button
                     type="button"
-                    onClick={() => setOpen((value) => !value)}
+                    onClick={toggleOpen}
                     className="w-full text-left focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--app-link)]"
                     aria-expanded={open}
                 >
@@ -387,6 +418,7 @@ export function ToolGroupCard(props: {
                                 <button
                                     key={tool.id}
                                     type="button"
+                                    data-hapi-source-message-id={`tool-call:${tool.id}`}
                                     className="flex items-center gap-3 rounded-[16px] border border-[var(--app-border)] bg-[var(--app-bg)] px-3 py-2 text-left transition-colors hover:bg-[var(--app-subtle-bg)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--app-link)]"
                                     onClick={() => setSelectedToolId(tool.id)}
                                 >

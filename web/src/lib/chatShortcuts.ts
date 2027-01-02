@@ -1,3 +1,5 @@
+import { detectStorePlatform } from './nativeAppPromo'
+
 export const CHAT_SHORTCUTS_STORAGE_KEY = 'hapi-chat-shortcuts'
 
 export const DEFAULT_CHAT_SHORTCUTS = {
@@ -10,6 +12,8 @@ export const DEFAULT_CHAT_SHORTCUTS = {
     effortIncrease: null,
     dictation: 'mod+shift+d',
     scratchlist: 'mod+shift+s',
+    sessionSearch: 'mod+k',
+    nextUnreadSession: 'mod+g',
 } satisfies Record<string, string | null>
 
 export type ChatShortcutAction = keyof typeof DEFAULT_CHAT_SHORTCUTS
@@ -42,6 +46,13 @@ export function matchesChatShortcut(event: ShortcutKeyEvent, shortcut: string | 
     return shortcut !== null && getChatShortcut(event) === shortcut
 }
 
+export function matchesSessionSearchShortcut(event: ShortcutKeyEvent, shortcut: string | null): boolean {
+    if (!matchesChatShortcut(event, shortcut)) return false
+    if (shortcut !== DEFAULT_CHAT_SHORTCUTS.sessionSearch) return true
+    const platform = detectStorePlatform(typeof navigator === 'undefined' ? undefined : navigator)
+    return platform === 'mac' || platform === 'ios' ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey
+}
+
 export function isChatShortcutEvent(event: KeyboardEvent): boolean {
     return !event.defaultPrevented && !event.isComposing && event.keyCode !== 229
         && !event.repeat && !event.getModifierState('AltGraph')
@@ -70,6 +81,14 @@ export function parseChatShortcuts(raw: string | null): ChatShortcuts {
         for (const action of CHAT_SHORTCUT_ACTIONS) {
             const binding = (stored as Record<string, unknown>)[action]
             if (binding === null || (typeof binding === 'string' && isAssignableChatShortcut(binding))) next[action] = binding
+        }
+        // Older configurations may already use these defaults for other actions.
+        for (const action of ['sessionSearch', 'nextUnreadSession'] as const) {
+            if (!(action in stored) && CHAT_SHORTCUT_ACTIONS.some(
+                (other) => other !== action && next[other] === next[action]
+            )) {
+                next[action] = null
+            }
         }
         const bindings = Object.values(next).filter((binding) => binding !== null)
         return new Set(bindings).size === bindings.length ? next : DEFAULT_CHAT_SHORTCUTS

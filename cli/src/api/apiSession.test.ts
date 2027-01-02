@@ -135,6 +135,8 @@ vi.mock('axios', () => ({
 }))
 
 import { ApiSessionClient, isExternalUserMessage, IncomingMessageFilter } from './apiSession'
+import { SharedCodexProjection } from '../codex/shared/projection'
+import { SharedCodexQueue } from '../codex/shared/queue'
 
 function createSession(overrides: Partial<Session> = {}): Session {
     return {
@@ -311,6 +313,29 @@ describe('ApiSessionClient lazy materialization', () => {
             'message',
             'message',
             'session-alive'
+        ])
+        client.close()
+    })
+
+    it('marks a Codex steer as such on the acknowledgement that follows its row, which can be new to the hub', async () => {
+        socketHarness.sockets.length = 0
+        const client = new ApiSessionClient('token', createSession({ namespace: 'default' }))
+        const queue = new SharedCodexQueue({ request: vi.fn() }, 'thread', join(mkdtempSync(join(tmpdir(), 'hapi-steer-')), 'queue.json'),
+            (ids, steered) => client.emitMessagesConsumed(ids, { steered }), vi.fn())
+        const projection = new SharedCodexProjection(client, 'thread', (id, content, turnPrompt) => queue.committed(id, content, turnPrompt))
+        for (const [turnId, clientId] of [['turn-1', 'task'], ['turn-1', 'answer'], ['turn-2', 'next']]) {
+            await projection.notification('item/completed', { threadId: 'thread', turnId,
+                item: { id: `item-${clientId}`, type: 'userMessage', clientId, content: [{ type: 'text', text: clientId }] } })
+        }
+        const wire = socketHarness.sockets[0]!.emitted.flatMap(({ event, args }) => {
+            const payload = args[0] as { localId?: string; localIds?: string[]; steered?: boolean }
+            if (event === 'message') return [['message', payload.localId]]
+            return event === 'messages-consumed' ? [['consumed', ...payload.localIds!, payload.steered]] : []
+        })
+        expect(wire).toEqual([
+            ['consumed', 'task', undefined], ['message', 'task'], ['consumed', 'task', undefined],
+            ['consumed', 'answer', true], ['message', 'answer'], ['consumed', 'answer', true],
+            ['consumed', 'next', undefined], ['message', 'next'], ['consumed', 'next', undefined]
         ])
         client.close()
     })
@@ -2597,6 +2622,53 @@ describe('ApiSessionClient after session-end', () => {
 
         try {
             expect(lifecycleEvents(socket)).toEqual(['session-end'])
+        } finally {
+            client.close()
+        }
+    })
+})
+
+describe('ApiSessionClient background task snapshot', () => {
+    it('repeats the latest snapshot before the heartbeat when it reconnects', () => {
+        socketHarness.sockets.length = 0
+        const client = new ApiSessionClient('token', createSession())
+        const socket = socketHarness.sockets[0]!
+        client.keepAlive(false, 'remote')
+        client.sendClaudeSessionMessage({
+            type: 'system',
+            subtype: 'background_tasks_changed',
+            uuid: 'snapshot-1',
+            tasks: [{ task_id: 'bg-1', task_type: 'shell', description: 'build' }]
+        } as never)
+        socket.connected = false
+        socket.trigger('disconnect', 'transport close')
+        socket.emitted.length = 0
+        socket.triggerConnect()
+
+        try {
+            expect(socket.emitted.map((entry) => entry.event)
+                .filter((event) => event === 'message' || event === 'session-alive')).toEqual(['message', 'session-alive'])
+            expect(JSON.stringify(socket.emitted.find((entry) => entry.event === 'message'))).toContain('bg-1')
+        } finally {
+            client.close()
+        }
+    })
+})
+
+describe('ApiSessionClient peer reply waits', () => {
+    it('counts overlapping waits, and one that fails', async () => {
+        const client = new ApiSessionClient('token', createSession())
+        const counts: Array<number | undefined> = []
+        vi.spyOn(client, 'updateMetadata').mockImplementation((handler) => {
+            counts.push(handler({ path: '/', host: 'h' } as never).peerReplyWaits)
+        })
+        try {
+            let reply!: () => void
+            const first = client.trackPeerReplyWait(new Promise<void>((resolve) => { reply = resolve }))
+            await expect(client.trackPeerReplyWait(Promise.reject(new Error('gone')))).rejects.toThrow('gone')
+            reply()
+            await first
+            expect(counts).toEqual([1, 2, 1, 0])
         } finally {
             client.close()
         }

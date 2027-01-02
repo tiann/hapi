@@ -15,9 +15,9 @@ import {
     BranchConversationRequestSchema,
     ImplementCodexPlanRequestSchema,
     InitChunkedUploadRequestSchema,
-    getPermissionModesForFlavor,
-    isLiveLifecycleState,
-    isPermissionModeAllowedForFlavor,
+    getPermissionModesForSession,
+    canArchiveSession,
+    isPermissionModeAvailableForSession,
     RenameSessionRequestSchema,
     resolveMaxUploadBytes,
     SetSessionPinnedRequestSchema,
@@ -785,8 +785,19 @@ export function createSessionsRoutes(
 
         const { permissionMode } = parsed.data
         if (permissionMode !== undefined) {
+            // The body carries the session's current mode (the web resumes an
+            // inactive session with it); the engine resolves it onto a
+            // launchable mode before spawn. An echo of that stored mode stays
+            // acceptable after the CLI stopped advertising it (agy `auto`) —
+            // the engine downgrades the launch onto a launchable mode.
             const flavor = sessionResult.session.metadata?.flavor ?? 'claude'
-            if (!isPermissionModeAllowedForFlavor(permissionMode, flavor)) {
+            const storedMode = sessionResult.session.permissionMode
+                ?? sessionResult.session.metadata?.preferredPermissionMode
+            const isStoredEcho = permissionMode === storedMode
+            if (!isStoredEcho && !isPermissionModeAvailableForSession(permissionMode, {
+                flavor,
+                agyAvailableModes: sessionResult.session.metadata?.agyAvailableModes
+            })) {
                 return c.json({ error: 'Invalid permission mode for session flavor' }, 400)
             }
         }
@@ -1233,14 +1244,15 @@ export function createSessionsRoutes(
         const lifecycleState = sessionResult.session.metadata?.lifecycleState
         const runnerOwned = sessionResult.session.metadata?.startedBy === 'runner'
             || sessionResult.session.metadata?.startedFromRunner === true
-        if (!runnerOwned && !sessionResult.session.active && lifecycleState === 'archived') {
+        if (!runnerOwned && !sessionResult.session.active && lifecycleState === 'archived'
+            && !sessionResult.session.metadata?.codexResumePending) {
             return c.json({ ok: true, alreadyArchived: true })
         }
 
         // tiann/hapi#1820: `idle` is a live lifecycle too — a session the hub
         // reconciled as keepalive-only must stay archivable once its socket
         // finally drops, exactly like a stale `running` row.
-        if (!sessionResult.session.active && !isLiveLifecycleState(lifecycleState)
+        if (!canArchiveSession(sessionResult.session)
             && !(runnerOwned && lifecycleState === 'archived')) {
             return c.json({ error: 'Session is inactive' }, 409)
         }
@@ -1487,12 +1499,18 @@ export function createSessionsRoutes(
         const flavor = sessionResult.session.metadata?.flavor ?? 'claude'
         const mode = parsed.data.mode
 
-        const allowedModes = getPermissionModesForFlavor(flavor)
+        const availability = {
+            flavor,
+            // The list belongs to the running agy process: the next one starts
+            // without Auto and advertises its own modes.
+            agyAvailableModes: sessionResult.session.active ? sessionResult.session.metadata?.agyAvailableModes : undefined
+        }
+        const allowedModes = getPermissionModesForSession(availability)
         if (allowedModes.length === 0) {
             return c.json({ error: 'Permission mode not supported for session flavor' }, 400)
         }
 
-        if (!isPermissionModeAllowedForFlavor(mode, flavor)) {
+        if (!isPermissionModeAvailableForSession(mode, availability)) {
             return c.json({ error: 'Invalid permission mode for session flavor' }, 400)
         }
         if (flavor === 'opencode' && mode === 'plan' && sessionResult.session.agentState?.controlledByUser === true && !sessionResult.session.metadata?.capabilities?.concurrentClients) {
