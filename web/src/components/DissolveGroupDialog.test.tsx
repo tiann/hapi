@@ -148,6 +148,23 @@ describe('DissolveGroupDialog', () => {
         expect(localStorage.getItem('hapi.dissolve-unconfirmed.v1:test')).toBe('{}')
     })
 
+    it.each([false, true])('owes a refused leader a retry only if it did before: %s', async (owed) => {
+        if (owed) localStorage.setItem('hapi.dissolve-unconfirmed.v1:test', JSON.stringify({ leader: ['leader'] }))
+        const body = JSON.stringify({ error: 'A member of this group is still running', code: 'group_members_running' })
+        const { onClose } = renderDialog({
+            archiveSession: async (id) => {
+                if (id === 'leader') throw new ApiError(`HTTP 409 Conflict: ${body}`, 409, 'group_members_running', body)
+            },
+            getSessions: async () => ({ sessions: [leader] }),
+        })
+
+        fireEvent.click(screen.getByRole('button', { name: 'Archive' }))
+        await waitFor(() => expect(onClose).toHaveBeenCalledOnce())
+
+        expect(await screen.findByRole('alert', { hidden: true })).toBeInTheDocument()
+        expect(JSON.parse(localStorage.getItem('hapi.dissolve-unconfirmed.v1:test')!)).toEqual(owed ? { leader: ['leader'] } : {})
+    })
+
     it('archives only the sessions it counted when it opened', async () => {
         const late = makeSession('late', { metadata: { path: '/repo', name: 'Late', flavor: 'claude', groupLeaderId: 'leader' } })
         const { archiveSession, onClose, setMembers } = renderDialog({

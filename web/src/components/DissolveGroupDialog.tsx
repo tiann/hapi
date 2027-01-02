@@ -133,6 +133,7 @@ export function DissolveGroupDialog(props: {
             // Recorded before the request and cleared on success or once the
             // session has already moved elsewhere.
             const archive = async (session: SessionSummary, groupLeaderId: string | null) => {
+                const owedBefore = readUnconfirmed(scope, leader.id).has(session.id)
                 updateUnconfirmed(scope, leader.id, ids => ids.add(session.id))
                 const observer = new MutationObserver(queryClient, {
                     mutationKey: sessionArchiveMutationKey(session.id),
@@ -141,7 +142,12 @@ export function DissolveGroupDialog(props: {
                 try {
                     await observer.mutate()
                 } catch (error) {
-                    if (!(error instanceof ApiError && error.status === 409 && error.code === 'group_changed')) {
+                    const code = error instanceof ApiError && error.status === 409 ? error.code : undefined
+                    if (code !== 'group_changed') {
+                        // The hub refused before it started, so this request leaves nothing to retry.
+                        if (code === 'group_members_running' && !owedBefore) {
+                            updateUnconfirmed(scope, leader.id, ids => ids.delete(session.id))
+                        }
                         throw error
                     }
                 } finally {

@@ -292,6 +292,27 @@ struct SessionGroupsTests {
         #expect(store.unconfirmedIds(forLeaderId: "leader").isEmpty)
     }
 
+    @Test(arguments: [false, true]) @MainActor func dissolveOwesARefusedLeaderARetryOnlyIfItDidBefore(owed: Bool) async {
+        let leader = makeSession("leader", active: true)
+        let member = makeSession("member", active: true, groupLeaderId: "leader")
+        let store = SessionGroupDissolveStore(scope: "test", defaults: nil)
+        if owed { store.markUnconfirmed(sessionId: "leader", leaderId: "leader") }
+
+        let outcome = await GroupDissolver.dissolve(
+            leader: leader,
+            allMembers: [member],
+            store: store,
+            archiveSession: { id, _ in
+                if id == "leader" { throw APIError(status: 409, code: "group_members_running") }
+            },
+            fetchSessions: { [leader] },
+            refreshSessions: {}
+        )
+
+        #expect(outcome == .leaderFailed(total: 2))
+        #expect(store.unconfirmedIds(forLeaderId: "leader") == (owed ? ["leader"] : []))
+    }
+
     @Test @MainActor func dissolveArchivesOnlyConfirmedSessions() async {
         let leader = makeSession("leader", active: true)
         let counted = makeSession("counted", active: true, groupLeaderId: "leader")

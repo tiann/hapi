@@ -494,6 +494,10 @@ public enum GroupDissolver {
             await refreshSessions()
             return .succeeded
         } catch {
+            // Refused before it started, so this request leaves nothing to retry.
+            if (error as? APIError)?.code == "group_members_running", !unconfirmed.contains(leader.id) {
+                store.clearUnconfirmed(sessionId: leader.id, leaderId: leader.id)
+            }
             await refreshSessions()
             return .leaderFailed(total: targets.live.count)
         }
