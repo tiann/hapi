@@ -1510,7 +1510,13 @@ class ChatViewModelInteractionTest {
         // clears or the tray consumes, keeping both recoverable instead of
         // crashing later on the wire invariant.
         harness.viewModel.attachments.add(preparedShot())
-        harness.awaitAttachmentsReady()
+        // Poll without suspending: a suspended test skips virtual time past the pick's expiry.
+        repeat(2_000) {
+            if (harness.viewModel.attachments.hasUnsettled()) {
+                testScheduler.runCurrent()
+                Thread.sleep(1)
+            }
+        }
 
         val notices = mutableListOf<ChatNotice>()
         val collector = launch { harness.viewModel.events.collect { if (it is ChatEvent.Notice) notices += it.notice } }
