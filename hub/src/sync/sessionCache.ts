@@ -1,10 +1,10 @@
 import { randomUUID } from 'node:crypto'
 import { getFlavorForNativeIdField, getNativeIdDedupPolicy, getNativeIdentityBinding, getNativeSessionId, getNativeSessionIdField, isMachineScopedNativeIdField, isSameNativeIdDedupIdentity, mergeClaudeSessionIdHistory, mergeReadState, notifyBlockerKey, requestBlockerKey, resolveNativeIdDedupIdentity, resolveNativeIdForDedup, computePendingRequests, getNotifyBlockReason, type NativeIdDedupIdentity, type NativeSessionIdField } from '@hapi/protocol'
-import { SESSION_LIFECYCLE_IDLE, SESSION_LIFECYCLE_RUNNING } from '@hapi/protocol'
+import { SESSION_LIFECYCLE_IDLE, SESSION_LIFECYCLE_RUNNING, canArchiveSession, isStartingSession } from '@hapi/protocol'
 import type { ScratchlistAttachmentMetadata } from '@hapi/protocol'
 import { AgentStateSchema, ExternalRefsSchema, MetadataSchema, SessionPatchSchema, TeamStateSchema } from '@hapi/protocol/schemas'
 import type { BackgroundTask, CodexCollaborationMode, CopilotAgentMode, ExternalRef, PermissionMode, Session, SessionPatch } from '@hapi/protocol/types'
-import type { SessionGroupErrorCode, SessionGroupRequest, SessionGroupResponse } from '@hapi/protocol'
+import type { ArchiveGroupErrorCode, SessionGroupErrorCode, SessionGroupRequest, SessionGroupResponse } from '@hapi/protocol'
 import type { SessionTurnEndReason, SessionTurnTrigger, Store, StoredMessage, StoredSession } from '../store'
 import type { TransferSessionJobsResult } from '../store/sessionJobs'
 import { clampAliveTime } from './aliveTime'
@@ -4267,6 +4267,26 @@ export class SessionCache {
             response = { ok: true, released: changes.length }
         }
         return this.applyGroupLeaders(changes, namespace) ? response : { ok: false, code: 'group_update_failed' }
+    }
+
+    /**
+     * Why an archive that expects this membership must not run: `null` expects
+     * a session in no group that leads no running member. An id from before the
+     * leader was merged still matches.
+     */
+    checkArchiveGroup(sessionId: string, groupLeaderId: string | null, namespace: string): ArchiveGroupErrorCode | null {
+        const state = this.groupState(sessionId, namespace)
+        if (groupLeaderId !== null) {
+            const leader = this.resolveSessionAccessFollowingRedirects(groupLeaderId, namespace)
+            return leader.ok && leader.sessionId === state.leaderId ? null : 'group_changed'
+        }
+        if (state.leaderId) return 'group_changed'
+        const now = Date.now()
+        const running = state.memberIds.some(id => {
+            const member = this.sessions.get(id)
+            return member && (canArchiveSession(member) || isStartingSession(member, now))
+        })
+        return running ? 'group_members_running' : null
     }
 
     /** The leader for a session spawned by `parentSessionId`. A parent whose own leader is gone leads it itself. */

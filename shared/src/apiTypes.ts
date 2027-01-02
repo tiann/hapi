@@ -645,9 +645,15 @@ export type SessionGroupResponse = {
 
 /** POST /api/sessions/:id/archive */
 export const ArchiveSessionRequestSchema = z.object({
-    /** Archive only while the session is still a member of this leader, or with `null` while it is in no group. */
+    /**
+     * Archive only while the session is still a member of this leader, or with
+     * `null` while it is in no group and leads no running member.
+     */
     groupLeaderId: z.string().min(1).nullable().optional()
 })
+
+/** 409 codes of an archive whose `groupLeaderId` no longer fits. */
+export type ArchiveGroupErrorCode = 'group_changed' | 'group_members_running'
 
 /**
  * An empty string clears the custom name, so unlike session rename there is no

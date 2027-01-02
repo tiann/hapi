@@ -49,7 +49,7 @@ import {
     UploadFileRequestSchema
 } from '@hapi/protocol'
 import { RPC_TARGET_MISSING_ERROR_CODE } from '@hapi/protocol/rpcMethods'
-import type { SessionGroupErrorCode, SlashCommand } from '@hapi/protocol/apiTypes'
+import type { ArchiveGroupErrorCode, SessionGroupErrorCode, SlashCommand } from '@hapi/protocol/apiTypes'
 import { Hono, type Context } from 'hono'
 import { getConfiguration } from '../../configuration'
 import { bodyLimit } from 'hono/body-limit'
@@ -75,6 +75,11 @@ const UPLOAD_ID_RE = /^[A-Za-z0-9_-]{1,128}$/
 // scope itself remains bounded by MAX_CONTENT_SEARCH_SESSION_SCOPE_BYTES.
 const MAX_CONTENT_SEARCH_REQUEST_BYTES = MAX_CONTENT_SEARCH_SESSION_SCOPE_BYTES + 4 * 1024
 const MAX_CONTENT_SEARCH_QUERY_CHARACTERS = 200
+const ARCHIVE_GROUP_ERRORS: Record<ArchiveGroupErrorCode, string> = {
+    group_changed: 'Session group changed',
+    group_members_running: 'A member of this group is still running'
+}
+
 const GROUP_ERRORS: Record<SessionGroupErrorCode, { status: 404 | 409 | 500; error: string }> = {
     group_leader_not_found: { status: 404, error: 'The target session does not exist' },
     group_leader_invalid: { status: 409, error: 'Choose another session that is not a member of a group' },
@@ -1264,20 +1269,10 @@ export function createSessionsRoutes(
         }
 
         const { groupLeaderId } = parsed.data
-        const currentLeaderId = sessionResult.session.metadata?.groupLeaderId
-        if (groupLeaderId !== undefined && groupLeaderId !== currentLeaderId) {
-            const namespace = c.get('namespace')
-            let unchanged: boolean
-            if (groupLeaderId === null) {
-                // A session whose leader was deleted is in no group.
-                unchanged = !currentLeaderId || !engine.resolveSessionAccess(currentLeaderId, namespace).ok
-            } else {
-                // The caller's list may still name the leader by the id it had before a merge.
-                const leader = engine.resolveSessionAccess(groupLeaderId, namespace, { followRedirects: true })
-                unchanged = leader.ok && leader.sessionId === currentLeaderId
-            }
-            if (!unchanged) {
-                return c.json({ error: 'Session group changed', code: 'group_changed' }, 409)
+        if (groupLeaderId !== undefined) {
+            const code = engine.checkArchiveGroup(sessionResult.sessionId, groupLeaderId, c.get('namespace'))
+            if (code) {
+                return c.json({ error: ARCHIVE_GROUP_ERRORS[code], code }, 409)
             }
         }
 

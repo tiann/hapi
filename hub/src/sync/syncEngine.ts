@@ -5576,6 +5576,10 @@ export class SyncEngine {
         return this.sessionCache.changeGroup(sessionId, request, namespace)
     }
 
+    checkArchiveGroup(sessionId: string, groupLeaderId: string | null, namespace: string): ReturnType<SessionCache['checkArchiveGroup']> {
+        return this.sessionCache.checkArchiveGroup(sessionId, groupLeaderId, namespace)
+    }
+
     resolveSpawnGroupLeader(parentSessionId: string, namespace: string): string {
         return this.sessionCache.resolveSpawnGroupLeader(parentSessionId, namespace)
     }

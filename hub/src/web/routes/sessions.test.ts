@@ -92,8 +92,7 @@ function createApp(session: Session, opts?: {
     changeSessionGroup?: SyncEngine['changeSessionGroup']
     /** Ids of merged rows and the session that replaced each. */
     mergedInto?: Record<string, string>
-    /** Ids no session has anymore. */
-    deletedIds?: string[]
+    checkArchiveGroup?: SyncEngine['checkArchiveGroup']
     namespace?: string
 }) {
     const applySessionConfigCalls: Array<[string, Record<string, unknown>]> = []
@@ -163,7 +162,7 @@ function createApp(session: Session, opts?: {
     const engine = {
         resolveSessionAccess: (sessionId: string, _namespace: string, options?: { followRedirects?: boolean }) => options?.followRedirects && opts?.mergedInto?.[sessionId]
             ? { ok: true as const, sessionId: opts.mergedInto[sessionId], session }
-            : sessionExists && !opts?.deletedIds?.includes(sessionId)
+            : sessionExists
             ? { ok: true, sessionId: session.id, session }
             : { ok: false, reason: 'not-found' },
         applySessionConfig,
@@ -194,6 +193,7 @@ function createApp(session: Session, opts?: {
         })),
         archiveSession: archiveSessionMock,
         changeSessionGroup: opts?.changeSessionGroup,
+        checkArchiveGroup: opts?.checkArchiveGroup,
         setSessionExternalRefs: opts?.setSessionExternalRefs ?? (async () => {}),
         mutateSessionExternalRefs: opts?.mutateSessionExternalRefs ?? (async (_sessionId, mutate) => mutate([])),
         setSessionPinned: opts?.setSessionPinned ?? (() => {}),
@@ -3787,52 +3787,27 @@ describe('archive group guard', () => {
         expect(calls).toEqual(['session-1'])
     })
 
-    it('returns 409 and does not archive when groupLeaderId differs', async () => {
-        let called = false
-        const { app } = createApp(createSession({ metadata: { path: '/tmp', host: 'localhost', flavor: 'codex', groupLeaderId: 'leader-1' } as any }), {
-            archiveSession: async () => { called = true }
-        })
-        const res = await app.request('/api/sessions/session-1/archive', {
-            method: 'POST',
-            headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({ groupLeaderId: 'leader-2' })
-        })
-        expect(res.status).toBe(409)
-        expect(await res.json()).toEqual({ error: 'Session group changed', code: 'group_changed' })
-        expect(called).toBe(false)
-    })
-
     it.each([
-        ['in no group', undefined, 200],
-        ['whose leader was deleted', 'deleted-leader', 200],
-        ['in a group', 'leader-1', 409]
-    ] as const)('with null answers for a session %s', async (_, groupLeaderId, status) => {
-        const calls: string[] = []
-        const { app } = createApp(createSession({ metadata: { path: '/tmp', host: 'localhost', flavor: 'codex', groupLeaderId } as any }), {
-            archiveSession: async (id) => { calls.push(id) },
-            deletedIds: ['deleted-leader']
+        ['leader-1', null, 200],
+        ['leader-1', 'group_changed', 409],
+        [null, null, 200],
+        [null, 'group_changed', 409],
+        [null, 'group_members_running', 409]
+    ] as const)('with groupLeaderId %p and the check answering %p returns %i', async (groupLeaderId, code, status) => {
+        const archived: string[] = []
+        const checked: unknown[] = []
+        const { app } = createApp(createSession(), {
+            archiveSession: async (id) => { archived.push(id) },
+            checkArchiveGroup: (...args) => { checked.push(args); return code }
         })
         const res = await app.request('/api/sessions/session-1/archive', {
             method: 'POST',
             headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({ groupLeaderId: null })
+            body: JSON.stringify({ groupLeaderId })
         })
         expect(res.status).toBe(status)
-        expect(calls).toEqual(status === 200 ? ['session-1'] : [])
-    })
-
-    it('accepts the id the leader had before it was merged into another row', async () => {
-        const calls: string[] = []
-        const { app } = createApp(createSession({ metadata: { path: '/tmp', host: 'localhost', flavor: 'codex', groupLeaderId: 'leader-2' } as any }), {
-            archiveSession: async (id) => { calls.push(id) },
-            mergedInto: { 'leader-1': 'leader-2' }
-        })
-        const res = await app.request('/api/sessions/session-1/archive', {
-            method: 'POST',
-            headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({ groupLeaderId: 'leader-1' })
-        })
-        expect(res.status).toBe(200)
-        expect(calls).toEqual(['session-1'])
+        expect(await res.json()).toEqual(code ? { error: expect.any(String), code } : { ok: true })
+        expect(checked).toEqual([['session-1', groupLeaderId, 'default']])
+        expect(archived).toEqual(code ? [] : ['session-1'])
     })
 })

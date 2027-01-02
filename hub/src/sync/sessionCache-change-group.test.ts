@@ -253,6 +253,52 @@ describe('session group changes', () => {
             .toEqual({ ok: true, groupLeaderId: resumedLeader.id })
     })
 
+    it('archive check: a member matches its leader, also by the id from before a merge', async () => {
+        const { cache, make } = setup()
+        const a = make('a')
+        const b = make('b')
+        const m = make('m', { groupLeaderId: a.id })
+        expect(cache.checkArchiveGroup(m.id, a.id, 'default')).toBeNull()
+        expect(cache.checkArchiveGroup(m.id, b.id, 'default')).toBe('group_changed')
+        expect(cache.checkArchiveGroup(m.id, null, 'default')).toBe('group_changed')
+
+        const resumed = make('a-resumed')
+        await cache.mergeSessions(a.id, resumed.id, 'default')
+        expect(cache.checkArchiveGroup(m.id, a.id, 'default')).toBeNull()
+
+        cache.changeGroup(m.id, { action: 'leave' }, 'default')
+        expect(cache.checkArchiveGroup(m.id, a.id, 'default')).toBe('group_changed')
+    })
+
+    it('archive check: the members of a deleted leader are in no group', async () => {
+        const { cache, make, leaderOf } = setup()
+        const a = make('a', { active: false, archived: true })
+        const m = make('m', { groupLeaderId: a.id })
+        await cache.deleteSession(a.id)
+        expect(leaderOf(m.id)).toBe(a.id)
+        expect(cache.checkArchiveGroup(m.id, a.id, 'default')).toBe('group_changed')
+        expect(cache.checkArchiveGroup(m.id, null, 'default')).toBeNull()
+    })
+
+    it('archive check: a leader with a running or starting member is not archived', () => {
+        const { store, cache, make } = setup()
+        const a = make('a')
+        make('done', { groupLeaderId: a.id, active: false, archived: true })
+        expect(cache.checkArchiveGroup(a.id, null, 'default')).toBeNull()
+
+        // Created by the hub, its agent has not connected yet.
+        const m = make('m', { groupLeaderId: a.id })
+        expect(m.active).toBe(false)
+        expect(cache.checkArchiveGroup(a.id, null, 'default')).toBe('group_members_running')
+
+        store.sessions.updateSessionMetadata(m.id, { ...m.metadata!, lifecycleState: 'running' }, m.metadataVersion, 'default')
+        cache.refreshSession(m.id)
+        expect(cache.checkArchiveGroup(a.id, null, 'default')).toBe('group_members_running')
+
+        cache.changeGroup(m.id, { action: 'leave' }, 'default')
+        expect(cache.checkArchiveGroup(a.id, null, 'default')).toBeNull()
+    })
+
     it('random sequence keeps group invariants', async () => {
         const { store, cache, make, leaderOf } = setup()
         const ids: string[] = []
