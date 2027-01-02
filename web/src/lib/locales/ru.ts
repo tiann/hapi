@@ -531,7 +531,7 @@ export default {
   'newSession.type.simple': 'Обычная',
   'newSession.type.simple.desc': 'Использовать выбранный каталог как есть',
   'newSession.type.worktree': 'Рабочее дерево',
-  'newSession.type.worktree.desc': 'Создать новое рабочее дерево рядом с репозиторием (Cursor использует нативные ~/.cursor/worktrees)',
+  'newSession.type.worktree.desc': 'Создать новое рабочее дерево рядом с репозиторием',
   'newSession.type.worktree.placeholder': 'feature-x (по умолчанию 1228-xxxx)',
   'newSession.agent': 'Агент',
   'newSession.agentAvailabilityLoading': 'Проверка установленных агентов…',

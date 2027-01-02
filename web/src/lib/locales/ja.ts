@@ -604,7 +604,7 @@ export default {
   'newSession.type.simple': 'シンプル',
   'newSession.type.simple.desc': '選択したディレクトリをそのまま使用',
   'newSession.type.worktree': 'Worktree',
-  'newSession.type.worktree.desc': 'リポジトリの隣に新しい worktree を作成（Cursor はネイティブの ~/.cursor/worktrees を使用）',
+  'newSession.type.worktree.desc': 'リポジトリの隣に新しい worktree を作成',
   'newSession.type.worktree.placeholder': 'feature-x（デフォルト 1228-xxxx）',
   'newSession.agent': 'Agent',
   'newSession.agentAvailabilityLoading': 'インストール済みの Agent を確認中…',

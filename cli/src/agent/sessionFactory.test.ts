@@ -7,8 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Session } from '@/api/types'
 import { minimalGitEnv } from '@/utils/worktreeEnv'
 
-// Matches cli/src/utils/isLinkedGitWorktree.test.ts's helper: a real repo and
-// a real linked worktree are the only way to exercise
+// A real repo and a real linked worktree are the only way to exercise
 // discoverGitCommonDir (it shells out to git directly), not env vars.
 //
 // Deliberately not `...process.env`: an ambient GIT_DIR/GIT_WORK_TREE/
