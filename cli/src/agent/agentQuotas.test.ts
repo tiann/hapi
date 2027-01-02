@@ -556,6 +556,55 @@ process.exit(2)
         }
     })
 
+    it('reports both windows of a long-lived token from an allowed rate_limit_event', async () => {
+        const hapiHome = mkdtempSync(join(tmpdir(), 'hapi-usage-token-'))
+        try {
+            const env = { HAPI_HOME: hapiHome, CLAUDE_CODE_OAUTH_TOKEN: 'long-lived-token' }
+            const fiveHourReset = Math.floor(Date.now() / 1000) + 3600
+            const weekReset = fiveHourReset + 86_400
+            const event = {
+                status: 'allowed',
+                rateLimitType: 'five_hour',
+                resetsAt: fiveHourReset,
+                unifiedWindows: {
+                    five_hour: { utilization: 0.37, resetsAt: fiveHourReset, status: 'allowed' },
+                    seven_day: { utilization: 0.05, resetsAt: weekReset, status: 'allowed' }
+                }
+            }
+            recordClaudeRateLimitEvent(event, env)
+
+            vi.spyOn(agentAvailability, 'getAgentAvailability').mockImplementation((agent) => ({
+                agent,
+                available: agent === 'claude'
+            }))
+            _setClaudeStatusProbeForTests(async () => ({
+                account: { tokenSource: 'CLAUDE_CODE_OAUTH_TOKEN', apiProvider: 'firstParty' },
+                statusRows: new Map([['Auth token', 'CLAUDE_CODE_OAUTH_TOKEN']]),
+                rateLimits: null
+            }))
+
+            const claude = await probeClaudeQuota(env)
+            expect(claude.status).toBe('ok')
+            expect(claude.buckets.map((bucket) => [bucket.id, bucket.usedPercent, bucket.resetsAt])).toEqual(expect.arrayContaining([
+                ['claude-five_hour', 37, fiveHourReset * 1000],
+                ['claude-seven_day', 5, weekReset * 1000]
+            ]))
+            expect(claude.buckets).toHaveLength(2)
+
+            // Another token on the same machine must not see these numbers.
+            const other = await probeClaudeQuota({ ...env, CLAUDE_CODE_OAUTH_TOKEN: 'another-token' })
+            expect(other.buckets).toEqual([])
+
+            // The window that was refused is full, whatever its own entry says.
+            recordClaudeRateLimitEvent({ ...event, status: 'rejected' }, env)
+            const rejected = await probeClaudeQuota(env)
+            expect(rejected.buckets.find((bucket) => bucket.id === 'claude-five_hour')?.usedPercent).toBe(100)
+            expect(rejected.buckets.find((bucket) => bucket.id === 'claude-seven_day')?.usedPercent).toBe(5)
+        } finally {
+            rmSync(hapiHome, { recursive: true, force: true })
+        }
+    })
+
     it('probes Codex account and rate limits and formats credits and plan', async () => {
         vi.spyOn(agentAvailability, 'getAgentAvailability').mockReturnValue({
             agent: 'codex',
