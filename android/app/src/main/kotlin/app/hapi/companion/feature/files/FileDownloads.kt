@@ -203,7 +203,8 @@ object FileDownloads {
 
     /**
      * Web viewer parity (`file.tsx`): image extensions get their real mime,
-     * everything else downloads as `application/octet-stream`.
+     * everything else downloads as `application/octet-stream`. The web also
+     * types PDFs, which it previews inline.
      */
     fun downloadMimeType(path: String): String =
         FileViewerViewModel.imageMimeType(path) ?: FALLBACK_MIME

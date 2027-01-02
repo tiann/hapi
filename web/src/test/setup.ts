@@ -15,6 +15,18 @@ for (const name of ['localStorage', 'sessionStorage'] as const) {
     Object.defineProperty(window, name, { value: storage, configurable: true })
 }
 
+// jsdom's Blob has no text(), which every supported browser provides.
+if (typeof Blob.prototype.text !== 'function') {
+    Blob.prototype.text = function (this: Blob) {
+        return new Promise((resolve, reject) => {
+            const reader = new FileReader()
+            reader.onload = () => resolve(reader.result as string)
+            reader.onerror = () => reject(reader.error)
+            reader.readAsText(this)
+        })
+    }
+}
+
 if (!('IntersectionObserver' in globalThis)) {
     class MockIntersectionObserver implements IntersectionObserver {
         readonly root = null

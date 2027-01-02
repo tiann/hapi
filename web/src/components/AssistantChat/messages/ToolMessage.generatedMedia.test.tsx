@@ -8,6 +8,7 @@ import type { HappyChatContextValue } from '@/components/AssistantChat/context'
 
 function renderCard(options: {
     mimeType: string | null
+    fileName?: string
     locale?: 'en' | 'zh-CN' | 'ru'
     getGeneratedImageBlob?: ReturnType<typeof vi.fn>
 }) {
@@ -43,7 +44,7 @@ function renderCard(options: {
                         localId: null,
                         createdAt: 1,
                         imageId: 'img-1',
-                        fileName: 'clip.mp4',
+                        fileName: options.fileName ?? 'clip.mp4',
                         mimeType: options.mimeType,
                     }}
                 />
@@ -366,5 +367,36 @@ describe('GeneratedImageCard media fetch', () => {
         })
         expect(screen.getByRole('link', { name: /Download clip\.mp4/ }).closest('[data-hapi-generated-media-id]')).toHaveAttribute('data-hapi-generated-media-loaded', 'true')
         expect(screen.getByRole('link', { name: /Download clip\.mp4/ })).toHaveAttribute('data-hapi-generated-media-download', 'true')
+    })
+
+    it('previews PDF content next to its download link', async () => {
+        renderCard({
+            mimeType: 'application/octet-stream',
+            fileName: 'report.pdf',
+            getGeneratedImageBlob: vi.fn(async () => new Blob(['%PDF-1.7'], { type: 'application/octet-stream' })),
+        })
+        const createObjectURL = vi.spyOn(URL, 'createObjectURL')
+        try {
+            fireEvent.click(screen.getByRole('button', { name: 'Load PDF' }))
+
+            const frame = await screen.findByTitle('report.pdf')
+            const download = screen.getByRole('link', { name: /Download report\.pdf/ })
+            expect(frame).toHaveAttribute('src', `${download.getAttribute('href')}#navpanes=0`)
+            expect(createObjectURL).toHaveBeenCalledWith(expect.objectContaining({ type: 'application/pdf' }))
+        } finally {
+            createObjectURL.mockRestore()
+        }
+    })
+
+    it('does not preview a .pdf file without a PDF signature', async () => {
+        renderCard({
+            mimeType: 'application/octet-stream',
+            fileName: 'report.pdf',
+            getGeneratedImageBlob: vi.fn(async () => new Blob(['<script>'], { type: 'text/html' })),
+        })
+        fireEvent.click(screen.getByRole('button', { name: 'Load PDF' }))
+
+        await screen.findByRole('link', { name: /Download report\.pdf/ })
+        expect(document.querySelector('iframe')).toBeNull()
     })
 })
