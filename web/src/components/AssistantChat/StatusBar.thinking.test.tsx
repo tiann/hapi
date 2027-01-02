@@ -32,9 +32,9 @@ describe('StatusBar working label', () => {
 
     it('keeps both parentheses with the timer outside the truncating title', () => {
         vi.useFakeTimers({ now: 10_000 })
-        const bar = renderBar('Checking cache expiry ({elapsed})')
-        const title = bar.querySelector('[title="Checking cache expiry"]')
-        expect(title?.textContent).toBe('Checking cache expiry')
+        const bar = renderBar('Checking {elapsed} formatting ({elapsed})')
+        const title = bar.querySelector('[title="Checking {elapsed} formatting"]')
+        expect(title?.textContent).toBe('Checking {elapsed} formatting')
         expect(title?.nextElementSibling?.textContent).toBe(' (9s)')
     })
 

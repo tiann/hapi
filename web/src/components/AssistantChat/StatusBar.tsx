@@ -251,8 +251,12 @@ function WorkingLabel(props: { label: string | null | undefined; startedAt: numb
     // `startedAt` is hub time, and a phone's clock can be off from it.
     const hubClock = useHubClock()
     const [now, setNow] = useState(() => hubClock?.now() ?? Date.now())
-    const [text, afterElapsed] = props.label?.split(ELAPSED) ?? []
-    const hasElapsed = afterElapsed !== undefined
+    // A model-generated title may itself mention the literal placeholder.
+    const label = props.label ?? ''
+    const marker = props.startedAt == null ? -1 : label.lastIndexOf(ELAPSED)
+    const hasElapsed = marker >= 0
+    const text = hasElapsed ? label.slice(0, marker) : label
+    const afterElapsed = hasElapsed ? label.slice(marker + ELAPSED.length) : ''
     useEffect(() => {
         if (!hasElapsed) return
         const tick = () => setNow(hubClock?.now() ?? Date.now())
