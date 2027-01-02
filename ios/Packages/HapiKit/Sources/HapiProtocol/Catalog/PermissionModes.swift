@@ -86,7 +86,7 @@ extension AgentFlavor {
     ///
     /// Ports the per-flavor arrays in `shared/src/modes.ts`
     /// (`getPermissionModesForFlavor`): unknown flavors fall back to the
-    /// Claude set, and Pi offers none (its RPC mode always auto-approves).
+    /// Claude set. Pi's modes only gate HAPI peer-tool confirmations.
     public var permissionModes: [PermissionMode] {
         switch self {
         case .codex:
@@ -104,7 +104,7 @@ extension AgentFlavor {
         case .cursor:
             return [.default, .plan, .ask, .debug, .autoReview, .yolo]
         case .pi:
-            return []
+            return [.default, .yolo]
         case .claude, .other:
             return [.default, .acceptEdits, .auto, .bypassPermissions, .plan]
         }

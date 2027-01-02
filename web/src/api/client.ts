@@ -690,7 +690,7 @@ export class ApiClient {
         return await this.request<PiLocalSessionsResponse>(`/api/pi/sessions${query}`)
     }
 
-    async importPiSessions(payload: { sessionIds: string[]; cwd?: string | null; machineId?: string | null }): Promise<PiImportSessionsResponse> {
+    async importPiSessions(payload: { sessionIds: string[]; cwd?: string | null; machineId?: string | null; permissionMode?: PermissionMode }): Promise<PiImportSessionsResponse> {
         return await this.request<PiImportSessionsResponse>('/api/pi/import-sessions', {
             method: 'POST',
             body: JSON.stringify(payload)

@@ -651,9 +651,9 @@ export async function runHappyMcpStdioBridge(argv: string[]): Promise<void> {
         .describe('simple or worktree. Default simple (use directory as cwd). worktree creates a new tree from directory.'),
       permissionMode: PermissionModeSchema.optional()
         .describe(
-          'Permission mode for the new session. Omit to use hub/stock default (yolo). '
+          'Permission mode for the new session. Omit to use hub/stock default (yolo; Pi: default). '
           + 'Pass only to tighten or when the operator names a mode — do not clone the parent session. '
-          + 'yolo selects the agent\'s own auto-approve mode; always omit the mode for pi and dsh. '
+          + 'yolo selects the agent\'s own auto-approve mode; always omit the mode for dsh. '
           + 'Other modes differ per agent.'
         ),
       waitForReply: z.boolean().optional().describe(PEER_WAIT_FOR_REPLY_PARAM_DESCRIPTION),

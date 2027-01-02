@@ -224,6 +224,17 @@
                 "tone": "danger"
             }
         ],
-        "pi": []
+        "pi": [
+            {
+                "label": "Default",
+                "mode": "default",
+                "tone": "neutral"
+            },
+            {
+                "label": "Yolo",
+                "mode": "yolo",
+                "tone": "danger"
+            }
+        ]
     }
 }

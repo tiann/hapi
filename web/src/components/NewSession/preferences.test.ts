@@ -97,7 +97,8 @@ describe('NewSession preferences', () => {
         expect(resolvePreferredLaunchSettings('codex', null, 'read-only').permissionMode).toBe('read-only')
         expect(resolvePreferredLaunchSettings('codex', null, 'acceptEdits').permissionMode).toBe('default')
         expect(resolvePreferredLaunchSettings('codex', null).permissionMode).toBe('default')
-        expect(resolvePreferredLaunchSettings('pi', null, 'yolo').permissionMode).toBeUndefined()
+        expect(resolvePreferredLaunchSettings('pi', null, 'yolo').permissionMode).toBe('yolo')
+        expect(resolvePreferredLaunchSettings('dsh', null, 'yolo').permissionMode).toBeUndefined()
     })
 
     it('seeds New Session agent and permission from hub peerSpawnDefaults', () => {

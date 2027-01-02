@@ -14,7 +14,14 @@ describe('parseRemoteAgentCommandOptions', () => {
     })
 
     it('ignores --yolo when the declaration has no launch modes', () => {
-        expect(parseRemoteAgentCommandOptions(['--yolo'], Flavors.pi).permissionMode).toBeUndefined()
+        const noModes = { launchPermissionModes: [], allowsLaunchPermissionMode: (_mode: string): _mode is never => false, launchYoloPermissionMode: null }
+        expect(parseRemoteAgentCommandOptions(['--yolo'], noModes).permissionMode).toBeUndefined()
+    })
+
+    it('maps Pi --yolo and --permission-mode to its declared modes', () => {
+        expect(parseRemoteAgentCommandOptions(['--yolo'], Flavors.pi).permissionMode).toBe('yolo')
+        expect(parseRemoteAgentCommandOptions(['--permission-mode', 'default'], Flavors.pi).permissionMode).toBe('default')
+        expect(() => parseRemoteAgentCommandOptions(['--permission-mode', 'bypassPermissions'], Flavors.pi)).toThrow()
     })
 
     it('parses --hapi-session-id into reservedSessionId (fresh prealloc / adopt)', () => {
