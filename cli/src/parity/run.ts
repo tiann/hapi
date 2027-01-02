@@ -1,7 +1,7 @@
 import { spawn, execFileSync, type ChildProcess } from 'node:child_process'
 import { watch, readdirSync, mkdirSync, mkdtempSync, existsSync, writeFileSync, readFileSync, rmSync, realpathSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { dirname, join, resolve } from 'node:path'
+import { delimiter, dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { createInterface } from 'node:readline'
 import { connect } from 'node:net'
@@ -24,6 +24,19 @@ function waitForClose(child: ChildProcess) {
     return new Promise<void>(resolve => child.once('close', () => resolve()))
 }
 
+function createScenarioDirectory(): string {
+    // Git splits GIT_CEILING_DIRECTORIES on the path delimiter. Check the
+    // physical path both for that ceiling and for normalize()'s <tmp> match.
+    let root = realpathSync(tmpdir())
+    if (root.includes(delimiter) && process.platform !== 'win32') {
+        root = realpathSync('/tmp')
+    }
+    if (root.includes(delimiter)) {
+        throw new Error(`Parity requires a resolved temporary directory without "${delimiter}" for Git discovery`)
+    }
+    return mkdtempSync(join(root, 'hapi-parity-'))
+}
+
 export async function run(name: string, binary?: string) {
     const startedAt = Date.now()
     const directory = join(corpus, name)
@@ -32,17 +45,7 @@ export async function run(name: string, binary?: string) {
         hubScript: (ScriptStep & { until?: Fence | Fence[]; release?: { after: Fence; marker: string }[]
             settledAlive?: Record<string, unknown>; expectAck?: unknown })[] } =
         JSON.parse(readFileSync(join(directory, 'scenario.json'), 'utf8'))
-    // realpathSync, not the raw mkdtempSync string: on a symlinked temp
-    // root (e.g. macOS's /var/folders -> /private/var/folders),
-    // canonicalProjectKey resolves through the symlink (discoverGitCommonDir
-    // always realpaths), but normalize.ts's placeholder substitution is a
-    // literal string match against `out` — if `out` itself still carried
-    // the symlinked spelling, the resolved key wouldn't match it and the
-    // placeholder substitution would silently miss, leaking a real absolute
-    // path into normalized output instead of `<tmp>`. Realpathing once here
-    // keeps every downstream path (home, cwd, the git scenario's .git) and
-    // the facts passed to normalize() in the same, already-resolved spelling.
-    const out = realpathSync(mkdtempSync(join(tmpdir(), 'hapi-parity-')))
+    const out = createScenarioDirectory()
     const home = join(out, 'hapi')
     mkdirSync(home)
     const cwd = join(out, 'project')
@@ -70,12 +73,6 @@ export async function run(name: string, binary?: string) {
         // every scenario's result independent of where the box running the
         // suite keeps its temp files, the same fix already applied to this
         // repo's own unit test fixtures.
-        //
-        // KNOWN GAP (tiann/hapi#3043, declined on #2983): if `out` itself
-        // contains the platform path-list delimiter, git splits this
-        // value into unrelated fragments and the fence above doesn't
-        // actually constrain anything — harness-only, deferred, not a
-        // production risk.
         GIT_CEILING_DIRECTORIES: out
     }
     // Opt-in per scenario: most scenarios deliberately run from a plain,
