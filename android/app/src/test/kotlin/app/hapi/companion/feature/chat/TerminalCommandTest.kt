@@ -36,6 +36,7 @@ class TerminalCommandTest {
     @Test fun longPrefixDoesNotHideTheLastStepOrChangeApprovalInput() {
         val command = "echo " + "a".repeat(50_000) + "; make test; git push"
         val input = buildJsonObject { put("command", command) }
+        assertTrue(hasLargeCommand(input))
         assertTrue(terminalLine(command, TerminalWidth.Row.title).tail.endsWith("git push"))
         assertEquals(command, terminalCommand(input))
     }
