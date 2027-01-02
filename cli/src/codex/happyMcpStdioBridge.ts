@@ -1,7 +1,7 @@
 /**
  * HAPI MCP STDIO Bridge
  *
- * Minimal STDIO MCP server exposing HAPI tools such as `change_title`, `display_image`, `display_video`, `display_media`, `list_peers`, `search_peers`, `ping_peer`, `inspect_peer`, and `spawn_peer`.
+ * Minimal STDIO MCP server exposing HAPI tools such as `change_title`, `display_image`, `display_video`, `display_media`, `list_peers`, `search_peers`, `search_content`, `ping_peer`, `inspect_peer`, and `spawn_peer`.
  * `display_links` is Cursor-only and is registered only when `--tools` includes it.
  * On invocation it forwards the tool call to an existing HAPI HTTP MCP server
  * using the StreamableHTTPClientTransport.
@@ -18,6 +18,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { z } from 'zod';
 import { PeerDeliveryModeSchema } from '@/modules/pingPeer/deliveryMode';
+import { MAX_QUERY_CHARS, MIN_QUERY_CHARS, isWithinSearchContentQueryBudget } from '@/modules/searchContent/searchContent';
 import { DISPLAY_IMAGE_TOOL_DESCRIPTION, DISPLAY_LINKS_TOOL_DESCRIPTION, DISPLAY_MEDIA_TOOL_DESCRIPTION, DISPLAY_VIDEO_TOOL_DESCRIPTION } from '@/modules/common/displayToolDescriptions';
 import { CHANGE_TITLE_TOOL_DESCRIPTION } from '@/modules/common/titleInstruction';
 import {
@@ -70,6 +71,7 @@ const DEFAULT_TOOL_NAMES = [
   'display_media',
   'list_peers',
   'search_peers',
+  'search_content',
   'ping_peer',
   'inspect_peer',
   'spawn_peer',
@@ -775,6 +777,50 @@ export async function runHappyMcpStdioBridge(argv: string[]): Promise<void> {
             return {
               content: [
                 { type: 'text' as const, text: `Failed to search peers: ${error instanceof Error ? error.message : String(error)}` },
+              ],
+              isError: true,
+            };
+          }
+        }
+      );
+    }
+
+    const searchContentInputSchema: z.ZodTypeAny = z.object({
+      // .min()/.max() count UTF-16 code units, not code points — refine
+      // against the same code-point bounds the hub and searchSessionContent
+      // use. A single astral emoji is 2 units but 1 code point, so a plain
+      // .min(2) would wrongly accept it as "2 characters".
+      query: z.string().trim().refine(isWithinSearchContentQueryBudget, {
+        message: `query must be ${MIN_QUERY_CHARS}-${MAX_QUERY_CHARS} characters`
+      }).describe(
+        'Distinctive noun/phrase from transcript text. Avoid short/common substrings (trigram FTS noise).'
+      ),
+      sessionId: z.string().min(1).optional().describe(
+        'Optional full hub session id (not a prefix) to scope search to one conversation.'
+      ),
+      limit: z.number().int().min(1).max(100).optional().describe(
+        'Max matches to return (default 50, hub max 100).'
+      ),
+    });
+
+    if (toolNames.has('search_content')) {
+      server.registerTool<any, any>(
+        'search_content',
+        {
+          description:
+            'Search transcript text across HAPI sessions on the same hub/namespace. Uses session CLI credentials — never hand-mint a JWT. Auth/backend failures are errors, never empty lists. Prefer distinctive nouns (trigram FTS).',
+          title: 'Search Session Transcripts',
+          inputSchema: searchContentInputSchema,
+        },
+        async (args: Record<string, unknown>) => {
+          try {
+            const client = await ensureHttpClient();
+            const response = await client.callTool({ name: 'search_content', arguments: args });
+            return response as any;
+          } catch (error) {
+            return {
+              content: [
+                { type: 'text' as const, text: `Failed to search content: ${error instanceof Error ? error.message : String(error)}` },
               ],
               isError: true,
             };
