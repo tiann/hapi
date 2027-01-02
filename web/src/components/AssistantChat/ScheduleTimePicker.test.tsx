@@ -1,41 +1,71 @@
-import { fireEvent, render, screen } from '@testing-library/react'
-import { describe, expect, it, vi } from 'vitest'
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { I18nProvider } from '@/lib/i18n-context'
-import { ScheduleTimePicker } from './ScheduleTimePicker'
+import { ScheduleTimePicker, type ScheduleQuotaSource } from './ScheduleTimePicker'
 
-describe('ScheduleTimePicker interactions', () => {
-    it('submits the specific datetime when Enter is pressed in the datetime input', () => {
-        const anchorRef = { current: document.createElement('button') }
-        const onSchedule = vi.fn()
-        const onClose = vi.fn()
-        const future = new Date(Date.now() + 60 * 60 * 1000)
-        const pad = (n: number) => String(n).padStart(2, '0')
-        const value = `${future.getFullYear()}-${pad(future.getMonth() + 1)}-${pad(future.getDate())}T${pad(future.getHours())}:${pad(future.getMinutes())}`
+const getMachineAgentQuotas = vi.fn()
 
-        const onParentKeyDown = vi.fn()
+vi.mock('@/lib/app-context', () => ({
+    useAppContext: () => ({ api: { getMachineAgentQuotas } })
+}))
 
-        render(
+function renderPicker(quotaSource?: ScheduleQuotaSource) {
+    const onSchedule = vi.fn()
+    const onClose = vi.fn()
+    const onParentKeyDown = vi.fn()
+    render(
+        <QueryClientProvider client={new QueryClient()}>
             <I18nProvider>
                 <div onKeyDown={onParentKeyDown}>
                     <ScheduleTimePicker
-                        anchorRef={anchorRef}
+                        anchorRef={{ current: document.createElement('button') }}
                         onSchedule={onSchedule}
                         onClose={onClose}
-                        pendingSchedule={null}
+                        quotaSource={quotaSource}
                     />
                 </div>
             </I18nProvider>
-        )
+        </QueryClientProvider>
+    )
+    return { onSchedule, onClose, onParentKeyDown }
+}
 
-        fireEvent.click(screen.getByRole('button', { name: /specific/i }))
-        const input = screen.getByDisplayValue('')
-        fireEvent.change(input, { target: { value } })
+afterEach(cleanup)
 
-        const defaultNotPrevented = fireEvent.keyDown(input, { key: 'Enter' })
+describe('ScheduleTimePicker interactions', () => {
+    it('submits the prefilled custom time when Enter is pressed', () => {
+        const { onSchedule, onClose, onParentKeyDown } = renderPicker()
+        const input = screen.getByLabelText<HTMLInputElement>('Custom time')
 
-        expect(defaultNotPrevented).toBe(false)
+        expect(screen.queryByText('After limit reset')).toBeNull()
+        expect(fireEvent.keyDown(input, { key: 'Enter' })).toBe(false)
         expect(onParentKeyDown).not.toHaveBeenCalled()
-        expect(onSchedule).toHaveBeenCalledWith({ type: 'absolute', ms: new Date(value).getTime() })
+
+        const { ms } = onSchedule.mock.calls[0]![0]
+        expect(ms).toBe(new Date(input.value).getTime())
+        expect(Math.abs(ms - Date.now() - 60 * 60_000)).toBeLessThanOrEqual(31 * 60_000)
         expect(onClose).toHaveBeenCalledTimes(1)
+    })
+
+    it('schedules 1 to 5 minutes after the limit resets', async () => {
+        const resetsAt = Date.now() + 2 * 60 * 60_000
+        getMachineAgentQuotas.mockResolvedValue({
+            fetchedAt: 0,
+            accounts: [{
+                agent: 'claude',
+                available: true,
+                status: 'ok',
+                updatedAt: 0,
+                buckets: [{ id: '5h', label: '5h', window: '5h', usedPercent: 100, remainingPercent: 0, resetsAt }],
+            }],
+        })
+        const { onSchedule } = renderPicker({ machineId: 'm1', agentFlavor: 'claude' })
+
+        fireEvent.click(await screen.findByRole('button', { name: /After limit reset/ }))
+
+        const { ms } = onSchedule.mock.calls[0]![0]
+        expect(ms - resetsAt).toBeGreaterThanOrEqual(60_000)
+        expect(ms - resetsAt).toBeLessThanOrEqual(5 * 60_000)
     })
 })

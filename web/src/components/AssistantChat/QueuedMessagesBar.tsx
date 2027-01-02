@@ -144,19 +144,6 @@ export function computeEditPendingSchedule(
     return { type: 'absolute', ms: scheduledAt }
 }
 
-function pendingSchedulesEqual(a: PendingSchedule | null, b: PendingSchedule | null): boolean {
-    if (a === b) return true
-    if (a === null || b === null) return false
-    switch (a.type) {
-        case 'preset':
-            return b.type === 'preset' && a.preset === b.preset
-        case 'absolute':
-            return b.type === 'absolute' && a.ms === b.ms
-    }
-    const exhaustive: never = a
-    return exhaustive
-}
-
 /**
  * Determines whether the user can cancel or edit a queued message.
  *
@@ -477,7 +464,7 @@ export function QueuedMessagesBar({
                                     : composerTextRef.current
                                 const composerChanged = currentText !== composerTextAtEdit
                                 const scheduleChanged = pendingScheduleRevisionRef.current !== pendingScheduleRevisionAtEdit
-                                    || !pendingSchedulesEqual(pendingScheduleRef.current, pendingScheduleAtEdit)
+                                    || pendingScheduleRef.current?.ms !== pendingScheduleAtEdit?.ms
                                 // Restore text and schedule as one unit. If either changed while the
                                 // cancel was pending, the user's newer composer state wins.
                                 if (composerChanged || scheduleChanged) {

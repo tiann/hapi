@@ -43,7 +43,7 @@ describe('queued-edit-recovery', () => {
 
         store.saveQueuedEditRecovery('session-1', {
             text: 'queued edit',
-            pendingSchedule: { type: 'preset', preset: '+30m' },
+            pendingSchedule: { type: 'absolute', ms: 1_700_000_000_000 },
             composerTextAtEdit: 'before edit',
             pendingScheduleAtEdit: null,
         })
@@ -53,7 +53,7 @@ describe('queued-edit-recovery', () => {
         expect(store.beginQueuedOperation('session-1')).toBeNull()
         const first = store.getQueuedEditRecovery('session-1')!
         first.pendingSchedule = null
-        expect(store.getQueuedEditRecovery('session-1')?.pendingSchedule).toEqual({ type: 'preset', preset: '+30m' })
+        expect(store.getQueuedEditRecovery('session-1')?.pendingSchedule).toEqual({ type: 'absolute', ms: 1_700_000_000_000 })
 
         unsubscribe()
         store.saveQueuedEditRecovery('session-1', {

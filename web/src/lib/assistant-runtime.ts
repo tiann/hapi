@@ -3,7 +3,6 @@ import type React from 'react'
 import type { AppendMessage, AttachmentAdapter, ThreadMessageLike } from '@assistant-ui/react'
 import { useExternalMessageConverter, useExternalStoreRuntime } from '@assistant-ui/react'
 import type { PendingSchedule } from '@/components/AssistantChat/ScheduleTimePicker'
-import { resolvePendingSchedule } from '@/components/AssistantChat/ScheduleTimePicker'
 import {
     consumeComposerSendIntent,
     type ComposerSendIntent,
@@ -1219,11 +1218,7 @@ export function useHappyRuntime(props: {
             props.attachmentOrderRef?.current ?? [],
         )
         if (!text && orderedAttachments.length === 0) return
-        // Resolve pendingSchedule at send time (Date.now()) so preset-type schedules
-        // ("5 minutes from now") are relative to the actual send action, not the
-        // moment the user clicked the preset button.
-        const sendNow = Date.now()
-        const scheduledAt = resolvePendingSchedule(props.pendingScheduleRef?.current ?? null, sendNow)
+        const scheduledAt = props.pendingScheduleRef?.current?.ms ?? null
         props.onSendMessage(
             text,
             orderedAttachments.length > 0 ? orderedAttachments : undefined,

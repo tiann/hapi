@@ -1,48 +1,48 @@
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react'
+import type { AgentQuotaBucket } from '@hapi/protocol/apiTypes'
+import { formatShortScheduledTime } from '@/lib/scheduledTime'
 import { useTranslation } from '@/lib/use-translation'
+import { selectComposerQuotaBuckets, useMachineAgentQuotas } from './AgentQuotaStatus'
 
-// ---------------------------------------------------------------------------
-// PendingSchedule — discriminated union for "what the user chose"
-// ---------------------------------------------------------------------------
+/** The send time the user chose, as epoch-ms. It is fixed when picked. */
+export type PendingSchedule = { type: 'absolute'; ms: number }
 
-/**
- * Represents a schedule selection before it is resolved to an absolute epoch-ms.
- *
- * - preset: user clicked a relative preset (e.g. '+5m').  The absolute time is
- *   computed at send time (Date.now() + delay) so "5 minutes from now" always
- *   means 5 minutes from when the user hits Send, not when they clicked the preset.
- * - absolute: user picked a specific datetime-local value.  Stored as epoch-ms;
- *   unchanged at send time.
- */
-export type PendingSchedule =
-    | { type: 'preset'; preset: '+5m' | '+30m' | '+1h' | '+4h' }
-    | { type: 'absolute'; ms: number }
+const MINUTE_MS = 60_000
+const HOUR_MS = 60 * MINUTE_MS
 
 /**
- * Convert a PendingSchedule to an absolute epoch-ms at send time.
- * Returns null if pending is null.
- *
- * For 'preset' entries the base time is sendNow (the moment the user hits Send),
- * so "5 minutes from now" is always relative to the actual send action.
- * For 'absolute' entries the stored ms value is returned unchanged.
+ * When the limit that matters next resets: the last reset among used-up windows,
+ * or the next reset when none is used up. Null when that time is not known.
  */
-export function resolvePendingSchedule(pending: PendingSchedule | null, sendNow: number): number | null {
-    if (pending === null) return null
-    if (pending.type === 'preset') return parsePreset(pending.preset, sendNow)
-    return pending.ms
+export function nextLimitResetAt(buckets: readonly AgentQuotaBucket[], now: number): number | null {
+    const current = buckets.filter((bucket) => bucket.resetsAt == null || bucket.resetsAt > now)
+    const usedUp = current.filter((bucket) => bucket.remainingPercent <= 0)
+    if (usedUp.length > 0) {
+        return usedUp.some((bucket) => bucket.resetsAt == null)
+            ? null
+            : Math.max(...usedUp.map((bucket) => bucket.resetsAt!))
+    }
+    const resets = current.flatMap((bucket) => bucket.resetsAt ?? [])
+    return resets.length > 0 ? Math.min(...resets) : null
 }
 
-// ---------------------------------------------------------------------------
-// Pure utility functions (exported for unit testing)
-// ---------------------------------------------------------------------------
+/** 1 to 5 minutes, so sessions waiting for the same reset do not all send at once. */
+function randomResetDelay(): number {
+    return MINUTE_MS + Math.random() * 4 * MINUTE_MS
+}
 
-/** Parse a preset string like '+5m', '+30m', '+1h', '+4h' into an epoch-ms timestamp. */
-export function parsePreset(preset: string, now: number): number {
-    if (preset === '+5m') return now + 5 * 60 * 1000
-    if (preset === '+30m') return now + 30 * 60 * 1000
-    if (preset === '+1h') return now + 60 * 60 * 1000
-    if (preset === '+4h') return now + 4 * 60 * 60 * 1000
-    throw new Error(`Unknown preset: ${preset}`)
+/** Format for a datetime-local value: YYYY-MM-DDTHH:mm in local time. */
+function toDatetimeLocal(ms: number): string {
+    const date = new Date(ms)
+    const pad = (n: number) => String(n).padStart(2, '0')
+    return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`
+}
+
+/** The full hour closest to one hour from now. */
+function defaultCustomTime(now: number): string {
+    const date = new Date(now + 1.5 * HOUR_MS)
+    date.setMinutes(0, 0, 0)
+    return toDatetimeLocal(date.getTime())
 }
 
 /** Validate a specific datetime (epoch ms) against now.
@@ -128,15 +128,42 @@ export function computeSchedulePickerPlacement(params: {
 }
 
 // ---------------------------------------------------------------------------
-// Relative presets
-// ---------------------------------------------------------------------------
-
-const PRESETS = ['+5m', '+30m', '+1h', '+4h'] as const
-type Preset = typeof PRESETS[number]
-
-// ---------------------------------------------------------------------------
 // Component
 // ---------------------------------------------------------------------------
+
+export type ScheduleQuotaSource = {
+    machineId: string
+    agentFlavor: string | null | undefined
+    model?: string | null
+}
+
+function LimitResetOption(props: { source: ScheduleQuotaSource; onPick: (ms: number) => void }) {
+    const { t } = useTranslation()
+    const query = useMachineAgentQuotas(props.source.machineId)
+    // Drawn once per opening, so the time on the button is the time that gets scheduled.
+    const [delay] = useState(randomResetDelay)
+    if (query.isError) return null
+
+    const now = Date.now()
+    const resetAt = nextLimitResetAt(
+        selectComposerQuotaBuckets(query.data, props.source.agentFlavor, props.source.model),
+        now
+    )
+    if (resetAt === null) return null
+    const sendAt = Math.round(resetAt + delay)
+    if (validateSpecificDatetime(sendAt, now) !== null) return null
+
+    return (
+        <button
+            type="button"
+            onClick={() => props.onPick(sendAt)}
+            className="flex w-full items-center justify-between gap-3 rounded-lg border border-[var(--app-border)] px-3 py-2 text-sm font-medium text-[var(--app-fg)] transition-colors hover:border-[var(--app-link)] hover:bg-[var(--app-secondary-bg)]"
+        >
+            <span>{t('composer.scheduleAfterReset')}</span>
+            <span className="whitespace-nowrap text-[var(--app-hint)]">{formatShortScheduledTime(sendAt)}</span>
+        </button>
+    )
+}
 
 interface ScheduleTimePickerProps {
     /** Called with a PendingSchedule when user confirms a schedule selection. */
@@ -148,14 +175,13 @@ interface ScheduleTimePickerProps {
      * `position: fixed` so it escapes any `overflow: hidden` ancestor.
      */
     anchorRef: React.RefObject<HTMLButtonElement | null>
-    /** Currently active pending schedule, used to highlight the selected preset. */
-    pendingSchedule?: PendingSchedule | null
+    /** Where to read the limit reset time; omitted when the session has no machine. */
+    quotaSource?: ScheduleQuotaSource | null
 }
 
-export function ScheduleTimePicker({ onSchedule, onClose, anchorRef, pendingSchedule }: ScheduleTimePickerProps) {
+export function ScheduleTimePicker({ onSchedule, onClose, anchorRef, quotaSource }: ScheduleTimePickerProps) {
     const { t } = useTranslation()
-    const [tab, setTab] = useState<'relative' | 'specific'>('relative')
-    const [specificValue, setSpecificValue] = useState('')
+    const [specificValue, setSpecificValue] = useState(() => defaultCustomTime(Date.now()))
     const [specificError, setSpecificError] = useState<string | null>(null)
     const panelRef = useRef<HTMLDivElement>(null)
     const [pos, setPos] = useState<SchedulePickerPlacement | null>(null)
@@ -171,7 +197,7 @@ export function ScheduleTimePicker({ onSchedule, onClose, anchorRef, pendingSche
             if (!anchor) return
             const mobile = window.matchMedia('(max-width: 640px), (pointer: coarse)').matches
             setIsMobilePanel(mobile)
-            const fullHeight = (panel?.scrollHeight ?? (tab === 'specific' ? 260 : 180)) + 4
+            const fullHeight = (panel?.scrollHeight ?? 110) + 4
             if (mobile) {
                 const viewportHeight = window.visualViewport?.height ?? window.innerHeight
                 setIsContentConstrained(fullHeight > Math.min(viewportHeight * 0.85, viewportHeight - 24))
@@ -195,18 +221,22 @@ export function ScheduleTimePicker({ onSchedule, onClose, anchorRef, pendingSche
             setPos(placement)
         }
         measure()
+        // The reset option can appear after the quota request finishes.
+        const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(measure)
+        if (panelRef.current) observer?.observe(panelRef.current)
         window.addEventListener('resize', measure, { passive: true })
         window.addEventListener('scroll', measure, { passive: true, capture: true })
         window.visualViewport?.addEventListener('resize', measure, { passive: true })
         window.visualViewport?.addEventListener('scroll', measure, { passive: true })
         return () => {
+            observer?.disconnect()
             window.removeEventListener('resize', measure)
             window.removeEventListener('scroll', measure, true)
             window.visualViewport?.removeEventListener('resize', measure)
             window.visualViewport?.removeEventListener('scroll', measure)
         }
     // anchorRef is a useRef object — stable identity, so this effect runs once on mount.
-    }, [anchorRef, tab])
+    }, [anchorRef])
 
     // Click-outside closes the panel.
     //
@@ -227,24 +257,12 @@ export function ScheduleTimePicker({ onSchedule, onClose, anchorRef, pendingSche
         return () => document.removeEventListener('pointerdown', handlePointerDown)
     }, [onClose, anchorRef])
 
-    // Compute max value for datetime-local input (7 days from now)
-    const maxDatetimeLocal = (() => {
-        const now = new Date()
-        const max = new Date(now.getTime() + 7 * 24 * 60 * 60 * 1000)
-        // Format: YYYY-MM-DDTHH:mm (datetime-local format, no seconds)
-        const pad = (n: number) => String(n).padStart(2, '0')
-        return `${max.getFullYear()}-${pad(max.getMonth() + 1)}-${pad(max.getDate())}T${pad(max.getHours())}:${pad(max.getMinutes())}`
-    })()
+    const now = Date.now()
+    const minDatetimeLocal = toDatetimeLocal(now + MINUTE_MS)
+    const maxDatetimeLocal = toDatetimeLocal(now + 7 * 24 * HOUR_MS)
 
-    const minDatetimeLocal = (() => {
-        const now = new Date(Date.now() + 60 * 1000) // at least 1 min ahead
-        const pad = (n: number) => String(n).padStart(2, '0')
-        return `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}T${pad(now.getHours())}:${pad(now.getMinutes())}`
-    })()
-
-    const handlePresetClick = (preset: Preset) => {
-        // Store the preset key only — absolute ms is computed at send time (send-time base).
-        onSchedule({ type: 'preset', preset })
+    const pick = (ms: number) => {
+        onSchedule({ type: 'absolute', ms })
         onClose()
     }
 
@@ -262,8 +280,7 @@ export function ScheduleTimePicker({ onSchedule, onClose, anchorRef, pendingSche
             setSpecificError(t(errorKeyMap[error]))
             return
         }
-        onSchedule({ type: 'absolute', ms: parsed })
-        onClose()
+        pick(parsed)
     }
 
     const handleSpecificChange = (value: string) => {
@@ -297,89 +314,29 @@ export function ScheduleTimePicker({ onSchedule, onClose, anchorRef, pendingSche
             }
             onPointerDown={(e) => e.stopPropagation()}
         >
-            {/* Header */}
-            <div className="px-3 pt-3 pb-2">
-                <p className="text-xs font-semibold text-[var(--app-hint)]">
-                    {t('composer.scheduleSend')}
-                </p>
-            </div>
-
-            {/* Tab buttons */}
-            <div className="flex px-3 gap-1 mb-2">
-                <button
-                    type="button"
-                    onClick={() => setTab('relative')}
-                    className={`flex-1 rounded-md px-2 py-1 text-xs font-medium transition-colors ${
-                        tab === 'relative'
-                            ? 'bg-[var(--app-secondary-bg)] text-[var(--app-fg)]'
-                            : 'text-[var(--app-hint)] hover:text-[var(--app-fg)]'
-                    }`}
-                >
-                    {t('composer.scheduleRelativeTab')}
-                </button>
-                <button
-                    type="button"
-                    onClick={() => setTab('specific')}
-                    className={`flex-1 rounded-md px-2 py-1 text-xs font-medium transition-colors ${
-                        tab === 'specific'
-                            ? 'bg-[var(--app-secondary-bg)] text-[var(--app-fg)]'
-                            : 'text-[var(--app-hint)] hover:text-[var(--app-fg)]'
-                    }`}
-                >
-                    {t('composer.scheduleSpecificTab')}
-                </button>
-            </div>
-
-            {/* Tab content */}
-            <div className="px-3 pb-3">
-                {tab === 'relative' ? (
-                    <div className="grid grid-cols-2 gap-1.5">
-                        {PRESETS.map((preset) => {
-                            const isSelected = pendingSchedule?.type === 'preset' && pendingSchedule.preset === preset
-                            return (
-                                <button
-                                    key={preset}
-                                    type="button"
-                                    onClick={() => handlePresetClick(preset)}
-                                    className={`rounded-lg border px-3 py-2 text-sm font-medium transition-colors ${
-                                        isSelected
-                                            ? 'border-blue-500 bg-blue-500 text-white'
-                                            : 'border-[var(--app-border)] text-[var(--app-fg)] hover:bg-[var(--app-secondary-bg)] hover:border-[var(--app-link)]'
-                                    }`}
-                                >
-                                    {preset}
-                                </button>
-                            )
-                        })}
-                    </div>
-                ) : (
-                    <div className="flex flex-col gap-2">
-                        <input
-                            type="datetime-local"
-                            value={specificValue}
-                            min={minDatetimeLocal}
-                            max={maxDatetimeLocal}
-                            onChange={(e) => handleSpecificChange(e.target.value)}
-                            onKeyDown={handleSpecificKeyDown}
-                            className="w-full rounded-lg border border-[var(--app-border)] bg-[var(--app-bg)] px-3 py-2 text-sm text-[var(--app-fg)] focus:outline-none focus:ring-1 focus:ring-[var(--app-link)]"
-                        />
-                        {specificError ? (
-                            <p className="text-xs text-red-500">{specificError}</p>
-                        ) : (
-                            <p className="break-words text-xs text-[var(--app-hint)]">
-                                {t('composer.scheduleSpecificHint')}
-                            </p>
-                        )}
-                        <button
-                            type="button"
-                            disabled={!specificValue}
-                            onClick={handleSpecificSubmit}
-                            className="w-full rounded-lg bg-blue-500 px-3 py-2 text-sm font-medium text-white transition-colors hover:bg-blue-600 disabled:cursor-not-allowed disabled:opacity-40"
-                        >
-                            {t('composer.scheduleSend')}
-                        </button>
-                    </div>
-                )}
+            <div className="flex flex-col gap-2 p-3">
+                {quotaSource ? <LimitResetOption source={quotaSource} onPick={pick} /> : null}
+                <div className="flex gap-2">
+                    <input
+                        type="datetime-local"
+                        aria-label={t('composer.scheduleCustomTime')}
+                        value={specificValue}
+                        min={minDatetimeLocal}
+                        max={maxDatetimeLocal}
+                        onChange={(e) => handleSpecificChange(e.target.value)}
+                        onKeyDown={handleSpecificKeyDown}
+                        className="min-w-0 flex-1 rounded-lg border border-[var(--app-border)] bg-[var(--app-bg)] px-3 py-2 text-sm text-[var(--app-fg)] focus:outline-none focus:ring-1 focus:ring-[var(--app-link)]"
+                    />
+                    <button
+                        type="button"
+                        disabled={!specificValue}
+                        onClick={handleSpecificSubmit}
+                        className="shrink-0 rounded-lg bg-blue-500 px-3 py-2 text-sm font-medium text-white transition-colors hover:bg-blue-600 disabled:cursor-not-allowed disabled:opacity-40"
+                    >
+                        {t('composer.scheduleConfirm')}
+                    </button>
+                </div>
+                {specificError ? <p className="text-xs text-red-500">{specificError}</p> : null}
             </div>
         </div>
     )

@@ -289,7 +289,7 @@ describe('QueuedMessagesBar edit restore', () => {
 
         fireEvent.click(screen.getByRole('button', { name: 'Edit queued message' }))
         // The user changes only the clock selection while DELETE /messages/:id is pending.
-        rerender({ type: 'preset', preset: '+30m' }, 1)
+        rerender({ type: 'absolute', ms: scheduledAt + 1 }, 1)
         await resolveCancel({ status: 'cancelled' })
 
         expect(mocks.composerSetText).not.toHaveBeenCalled()
@@ -307,7 +307,7 @@ describe('QueuedMessagesBar edit restore', () => {
         const { onEdit, rerender } = renderQueuedMessage(scheduledAt)
 
         fireEvent.click(screen.getByRole('button', { name: 'Edit queued message' }))
-        rerender({ type: 'preset', preset: '+30m' }, 1)
+        rerender({ type: 'absolute', ms: scheduledAt + 1 }, 1)
         rerender(null, 2)
         await resolveCancel({ status: 'cancelled' })
 
@@ -338,10 +338,10 @@ describe('QueuedMessagesBar edit restore', () => {
 
     it('treats structurally equal schedule props as unchanged', async () => {
         const scheduledAt = Date.now() + 60_000
-        const { onEdit, rerender } = renderQueuedMessage(scheduledAt, { type: 'preset', preset: '+5m' })
+        const { onEdit, rerender } = renderQueuedMessage(scheduledAt, { type: 'absolute', ms: scheduledAt })
 
         fireEvent.click(screen.getByRole('button', { name: 'Edit queued message' }))
-        rerender({ type: 'preset', preset: '+5m' })
+        rerender({ type: 'absolute', ms: scheduledAt })
         await resolveCancel({ status: 'cancelled' })
 
         expect(mocks.composerSetText).toHaveBeenCalledWith('Queued request')

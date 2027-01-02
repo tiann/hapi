@@ -22,7 +22,7 @@ import {
     shouldShowReasoningStatusLabel
 } from '@/lib/codexStatusLabels'
 import { isFastServiceTier } from './codexFastMode'
-import { AgentQuotaStatus } from './AgentQuotaStatus'
+import { AgentQuotaStatus, resolveQuotaModel } from './AgentQuotaStatus'
 import { useTranslation } from '@/lib/use-translation'
 import { useSessionHeaderMetadata } from '@/hooks/useSessionHeaderMetadata'
 import {
@@ -330,10 +330,7 @@ export function StatusBar(props: {
     )
 
     const contextHeuristicModel = props.contextModel ?? props.model
-    const trimmedModel = props.model?.trim()
-    const quotaModel = trimmedModel && trimmedModel.toLowerCase() !== 'default'
-        ? trimmedModel
-        : props.contextModel
+    const quotaModel = resolveQuotaModel(props.model, props.contextModel)
     const contextWarning = useMemo(
         () => {
             if (props.contextSize === undefined) return null

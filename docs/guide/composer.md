@@ -55,8 +55,10 @@ The queued-message bar works the same way, with **Steer**, **Edit**, and **Cance
 
 Use the **clock** button in the composer toolbar to send a message later.
 
-- **Relative** presets: +5m, +30m, +1h, +4h. The delay is counted from when you press Send, not from when you pick the preset.
-- **Specific** time: any time up to 7 days ahead.
+- **After limit reset**: shortly after your agent's usage limit resets. HAPI waits for the limit you have used up (the later reset if both are), or for the next reset if none is. It adds a random 1 to 5 minutes, so that several sessions do not all send at once, and shows the resulting time. This option appears only when the agent reports a reset within 7 days.
+- **Custom time**: any time up to 7 days ahead. The field starts at a full hour about an hour from now.
+
+The time is fixed when you pick it: HAPI does not check again whether the limit has reset before it sends. The clock button shows the chosen time; press it to cancel.
 
 Scheduled messages appear in the queued-message bar as **Scheduled for …**, sorted by fire time after any immediate queued messages. You can edit or cancel them until they fire.
 
@@ -66,7 +68,7 @@ Limits:
 - Scheduled messages cannot carry attachments. The attach button is disabled while a schedule is set.
 - The hub must be running at the scheduled time. If the CLI is offline then, it catches up the next time it connects.
 
-Scheduled send is available on web, iOS (clock menu with the same presets plus **Pick a Time…**), and Android (clock button with Relative and Specific tabs).
+Scheduled send is available on web, iOS (clock menu with +5m, +30m, +1h, +4h and **Pick a Time…**), and Android (clock button with the same presets and a specific time).
 
 ## Model and effort
 
