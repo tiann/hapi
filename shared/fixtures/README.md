@@ -36,7 +36,7 @@ shared/fixtures/
 ├── sse/<name>.json
 ├── pagination/<name>.json
 ├── receipts/<name>.json
-├── terminal.json            # app card labels (iOS test bundle, Android app JVM tests)
+├── terminal.json            # app-level terminal card labels
 ├── catalogs/modes.json      # reference tables (see Catalogs below)
 └── README.md
 ```
@@ -369,8 +369,8 @@ bun run gen:fixtures        # from the repo root (runs web/scripts/generate-fixt
 Output is byte-deterministic, so `git status` after
 a regeneration is the drift signal: when `web/src/chat/**`,
 `web/src/lib/sessionPatch.ts`, `web/src/lib/message-window-store.ts`,
-`web/src/lib/messages.ts`, `web/src/components/ToolCard/knownTools.tsx` or
-`web/src/components/ToolCard/terminalCommand.ts` change behavior, regenerated fixtures differ, the
+`web/src/lib/messages.ts`, `web/src/lib/toolInputUtils.ts` or
+`web/src/components/ToolCard/**` change behavior, regenerated fixtures differ, the
 diff gets committed, and the native conformance suites go red until the ports
 catch up. The protocol suite self-checks (all in `bun run test:web`) re-run every
 stored input against the live implementation and fail on any divergence from
