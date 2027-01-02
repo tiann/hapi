@@ -5662,7 +5662,7 @@ describe('AgyAcpRemoteLauncher HAPI MCP bridge, systemPrompt.append, safe auto-a
         expect(mcpBridgeHarness.calls[0]?.options).toMatchObject({
             workingDirectory: '/tmp/agy-project',
             skillLookup: { workingDirectory: '/tmp/agy-project', flavor: 'agy' },
-            enabledTools: ['change_title', 'session_job', 'skill_lookup', 'list_peers', 'ping_peer', 'inspect_peer', 'spawn_peer']
+            enabledTools: ['change_title', 'session_job', 'skill_lookup', 'list_peers', 'ping_peer', 'inspect_peer', 'spawn_peer', 'archive_peer']
         });
 
         const expectedMcpServers = [{
@@ -5730,7 +5730,7 @@ describe('AgyAcpRemoteLauncher HAPI MCP bridge, systemPrompt.append, safe auto-a
         await vi.waitFor(() => expect(backend2.resumeSessionConfigs).toHaveLength(1));
 
         expect(mcpBridgeHarness.calls.map((call) => (call.options as { enabledTools: string[] }).enabledTools)).toEqual([
-            ['change_title', 'session_job', 'skill_lookup', 'list_peers', 'ping_peer', 'inspect_peer', 'spawn_peer'],
+            ['change_title', 'session_job', 'skill_lookup', 'list_peers', 'ping_peer', 'inspect_peer', 'spawn_peer', 'archive_peer'],
             ['change_title', 'session_job', 'skill_lookup']
         ]);
         // The peer-enabled bridge is gone before the older runtime starts.
@@ -5852,6 +5852,7 @@ describe('AgyAcpRemoteLauncher HAPI MCP bridge, systemPrompt.append, safe auto-a
         expect(resolveAgyHapiMcpAutoApproval(mkMcpReq('5', 'hapi', 'ping_peer'), 'request-review')).toBeNull();
         expect(resolveAgyHapiMcpAutoApproval(mkMcpReq('6', 'hapi', 'inspect_peer'), 'request-review')).toBeNull();
         expect(resolveAgyHapiMcpAutoApproval(mkMcpReq('7', 'hapi', 'spawn_peer'), 'request-review')).toBeNull();
+        expect(resolveAgyHapiMcpAutoApproval(mkMcpReq('8', 'hapi', 'archive_peer'), 'request-review')).toBeNull();
         expect(resolveAgyHapiMcpAutoApproval(mkMcpReq('8', 'hapi', 'link_pr'), 'request-review')).toBeNull();
         expect(resolveAgyHapiMcpAutoApproval(mkMcpReq('9', 'hapi', 'display_image'), 'request-review')).toBeNull();
         expect(resolveAgyHapiMcpAutoApproval(mkMcpReq('10', 'other', 'change_title'), 'request-review')).toBeNull();

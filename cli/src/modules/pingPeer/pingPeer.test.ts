@@ -3,7 +3,9 @@ import { MessageDeliveryModeSchema } from '@hapi/protocol'
 import { PeerDeliveryModeSchema } from './deliveryMode'
 import {
     PingPeerError,
+    archivePeer,
     exitCodeForPingPeerError,
+    formatArchivePeerResult,
     inspectPeer,
     listPeerSessions,
     pingPeer,
@@ -1546,5 +1548,124 @@ describe('searchPeerSessions', () => {
             accessToken: 'tok',
             http: makeHttp(404) as never
         })).rejects.toSatisfy((error: unknown) => !(error instanceof PingPeerError && /auth login|credentials/i.test(error.message)))
+    })
+})
+
+describe('archivePeer', () => {
+    const originalFlag = process.env.HAPI_DISABLE_PEER_TOOLS
+
+    afterEach(() => {
+        if (originalFlag === undefined) delete process.env.HAPI_DISABLE_PEER_TOOLS
+        else process.env.HAPI_DISABLE_PEER_TOOLS = originalFlag
+    })
+
+    it('archives a peer by prefix or citation', async () => {
+        const http = createHttpMock({
+            get: (url) => {
+                if (url === 'http://hub.test/api/sessions') {
+                    return {
+                        status: 200,
+                        data: {
+                            sessions: [
+                                { id: '11111111-aaaa-bbbb-cccc-000000000001', active: true, metadata: { name: 'Worker task' } }
+                            ]
+                        }
+                    }
+                }
+                throw new Error(`unexpected GET ${url}`)
+            },
+            post: (url) => {
+                if (url === 'http://hub.test/api/auth') return { status: 200, data: { token: 'jwt-1' } }
+                if (url === 'http://hub.test/api/sessions/11111111-aaaa-bbbb-cccc-000000000001/archive') {
+                    return { status: 200, data: { ok: true } }
+                }
+                throw new Error(`unexpected POST ${url}`)
+            }
+        })
+
+        const result = await archivePeer({
+            sessionIdPrefix: '[Worker task](/sessions/11111111-aaaa-bbbb-cccc-000000000001)',
+            excludeSessionId: 'caller-session-id',
+            apiUrl: 'http://hub.test',
+            accessToken: 'tok',
+            http: http as never
+        })
+
+        expect(result).toEqual({
+            sessionId: '11111111-aaaa-bbbb-cccc-000000000001',
+            name: 'Worker task',
+            alreadyArchived: false
+        })
+        expect(formatArchivePeerResult(result)).toBe(
+            'Archived 11111111-aaaa-bbbb-cccc-000000000001 (Worker task)'
+        )
+    })
+
+    it('refuses to archive the caller session itself', async () => {
+        const http = createHttpMock({
+            get: () => ({
+                status: 200,
+                data: { sessions: [{ id: 'self-session-1', active: true, metadata: { name: 'Self' } }] }
+            }),
+            post: (url) => {
+                if (url === 'http://hub.test/api/auth') return { status: 200, data: { token: 'jwt-1' } }
+                throw new Error(`unexpected POST ${url}`)
+            }
+        })
+
+        await expect(archivePeer({
+            sessionIdPrefix: 'self-session-1',
+            excludeSessionId: 'self-session-1',
+            apiUrl: 'http://hub.test',
+            accessToken: 'tok',
+            http: http as never
+        })).rejects.toMatchObject({
+            code: 'bad_args',
+            message: expect.stringContaining('cannot archive the current session')
+        })
+    })
+
+    it('refuses when HAPI_DISABLE_PEER_TOOLS is set', async () => {
+        process.env.HAPI_DISABLE_PEER_TOOLS = '1'
+        await expect(archivePeer({
+            sessionIdPrefix: 'peer-1',
+            apiUrl: 'http://hub.test',
+            accessToken: 'tok'
+        })).rejects.toMatchObject({ code: 'disabled' })
+    })
+
+    it('maps hub archive errors to PingPeerError codes', async () => {
+        const makeHttp = (status: number, error: string) => createHttpMock({
+            get: () => ({
+                status: 200,
+                data: { sessions: [{ id: 'peer-1', active: true, metadata: { name: 'Worker' } }] }
+            }),
+            post: (url) => {
+                if (url === 'http://hub.test/api/auth') return { status: 200, data: { token: 'jwt-1' } }
+                return { status, data: { error } }
+            }
+        })
+
+        await expect(archivePeer({
+            sessionIdPrefix: 'peer-1',
+            apiUrl: 'http://hub.test',
+            accessToken: 'tok',
+            http: makeHttp(503, 'Timed out waiting for Runner') as never
+        })).rejects.toMatchObject({ code: 'timeout' })
+
+        await expect(archivePeer({
+            sessionIdPrefix: 'peer-1',
+            apiUrl: 'http://hub.test',
+            accessToken: 'tok',
+            http: makeHttp(409, 'Session is inactive') as never
+        })).rejects.toMatchObject({ code: 'apply_failed' })
+    })
+
+    it('formats alreadyArchived results', () => {
+        expect(formatArchivePeerResult({
+            sessionId: 's-1',
+            name: 'Old',
+            alreadyArchived: true
+        })).toBe('Already archived s-1 (Old)')
     })
 })

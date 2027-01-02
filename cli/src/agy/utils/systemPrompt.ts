@@ -26,7 +26,8 @@ export const AGY_HAPI_MCP_TOOLS: readonly HapiMcpToolName[] = [
     'list_peers',
     'ping_peer',
     'inspect_peer',
-    'spawn_peer'
+    'spawn_peer',
+    'archive_peer'
 ] as const;
 
 /**

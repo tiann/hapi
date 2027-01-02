@@ -100,11 +100,11 @@ function isVerifiedHapiDisplayLinksTool(toolName: string, context?: AutoApproval
 // ACP titles are spoofable (tool-name derivation prefers backend title).
 // Auto-approve only via trusted HAPI bridge config (Codex tools map /
 // Claude --allowedTools / trustedHapiMcp elicitation).
-// ping_peer / inspect_peer / spawn_peer intentionally omitted from always-approve:
-// they can resume+inject into another session, read peer histories, or create a
-// new session with an injected remit, so permission modes must still gate them.
+// ping_peer / inspect_peer / spawn_peer / archive_peer intentionally omitted from always-approve:
+// they can resume+inject into another session, read peer histories, create a
+// new session with an injected remit, or archive another session, so permission modes must still gate them.
 // Treat them as write-like in read-only so ACP titles such as "Ping Peer Session"
-// / "Inspect Peer Session" / "Spawn Peer Session" also require approval.
+// / "Inspect Peer Session" / "Spawn Peer Session" / "Archive Peer Session" also require approval.
 // list_peers is discovery-only and is auto-approved above.
 const AUTO_APPROVE_TOOL_ID_HINTS = ['change_title', 'save_memory'];
 const SENSITIVE_TOOL_NAME_HINTS = [
@@ -114,6 +114,8 @@ const SENSITIVE_TOOL_NAME_HINTS = [
     'inspect peer',
     'spawn_peer',
     'spawn peer',
+    'archive_peer',
+    'archive peer',
 ];
 const AUTO_APPROVE_WRITE_TOOL_HINTS = [
     'write',

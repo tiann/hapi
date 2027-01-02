@@ -6,7 +6,7 @@ description: "Let agents list, inspect, message and spawn other HAPI sessions wi
 
 Agents running under HAPI can find, read, message, and start other HAPI sessions on the same hub and namespace. Use this to hand work to another agent, ask a session that already has the context, or split a task across several sessions and collect the answers.
 
-The agent does this through five MCP tools that HAPI adds to the session. The same actions are available as `hapi` shell commands.
+The agent does this through six MCP tools that HAPI adds to the session. The same actions are available as `hapi` shell commands.
 
 ## The tools
 
@@ -17,12 +17,13 @@ The agent does this through five MCP tools that HAPI adds to the session. The sa
 | `inspect_peer` | `hapi inspect-peer <id> [--limit N]` | Read a session's metadata and recent message text (default 30 messages, max 100). Read-only; it never resumes the session. |
 | `ping_peer` | `hapi ping-peer <id> <message>` | Send a message to another session. |
 | `spawn_peer` | `hapi spawn-peer --dir PATH --name TITLE <message>` | Create a new session and deliver its first message (the remit). |
+| `archive_peer` | `hapi archive-peer <id>` | Stop another session's running process and mark it archived. Refuses to archive the current session. |
 
 Sessions are addressed by id or a unique id prefix (8 characters is usually enough; the full UUID is best). Titles are only labels — the tools and the agent's instructions treat the UUID as the identity, so renaming a session never breaks a reference.
 
 Inside a session, prefer the MCP tools. The shell commands use the CLI's own hub URL and token (`HAPI_API_URL` / `CLI_API_TOKEN`, or `~/.hapi/settings.json` from `hapi auth login`); on a runner that talks to a hub on another host, `list_peers` already works with the session's credentials while `hapi ping-peer --list` needs that configuration. See [Installation → Split hub + remote runner](./installation.md#split-hub-remote-runner-peer-discovery).
 
-For Claude, `list_peers` and `search_peers` are pre-approved; `inspect_peer`, `ping_peer`, and `spawn_peer` go through the normal permission prompt unless the session's permission mode auto-approves them.
+For Claude, `list_peers` and `search_peers` are pre-approved; `inspect_peer`, `ping_peer`, `spawn_peer`, and `archive_peer` go through the normal permission prompt unless the session's permission mode auto-approves them.
 
 ## Pointing an agent at another session
 

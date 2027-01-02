@@ -42,6 +42,7 @@ import {
     readDisplayLinksRequestToken,
 } from '@/claude/utils/displayLinksAuth';
 import {
+    ARCHIVE_PEER_TOOL_DESCRIPTION,
     INSPECT_PEER_TOOL_DESCRIPTION,
     LIST_PEERS_INCLUDE_INACTIVE_PARAM_DESCRIPTION,
     LIST_PEERS_TOOL_DESCRIPTION,
@@ -58,7 +59,7 @@ import { fetchGithubPrAwarenessEnabled } from "@/api/fetchGithubPrAwareness";
 import { upsertSessionExternalRef } from "@/api/upsertSessionExternalRef";
 import { CREATABLE_AGENT_FLAVORS } from '@hapi/protocol/modes'
 import { PermissionModeSchema } from '@hapi/protocol/schemas'
-import { PingPeerError, formatInspectPeerReport, formatPeerSessionsList, formatSearchPeersEmptyMessage, forwardPeerReply, inspectPeer, listPeerSessions, peerListFetchLimit, pingPeer, searchPeerSessions, supportsPeerReply } from "@/modules/pingPeer/pingPeer";
+import { PingPeerError, archivePeer, formatArchivePeerResult, formatInspectPeerReport, formatPeerSessionsList, formatSearchPeersEmptyMessage, forwardPeerReply, inspectPeer, listPeerSessions, peerListFetchLimit, pingPeer, searchPeerSessions, supportsPeerReply } from "@/modules/pingPeer/pingPeer";
 import { resolveReplyVia, settlePeerReply, type PeerReplyVia } from "@/modules/pingPeer/replyVia";
 import { registerSessionReceipt } from "@/modules/pingPeer/sessionReceipt";
 import { applySessionDisplayRename, normalizeSessionDisplayTitle } from "@/agent/sessionDisplayRename";
@@ -117,6 +118,7 @@ export type HapiMcpToolName =
     | 'ping_peer'
     | 'inspect_peer'
     | 'spawn_peer'
+    | 'archive_peer'
     | 'session_job'
     | 'session_waiting'
     | 'skill_lookup';
@@ -364,7 +366,8 @@ const CLAUDE_MANUAL_APPROVAL_HAPI_TOOLS = new Set([
     'display_video',
     'ping_peer',
     'inspect_peer',
-    'spawn_peer'
+    'spawn_peer',
+    'archive_peer'
 ]);
 
 /**
@@ -580,6 +583,10 @@ function createHapiMcpServer(
         messageLimit: z.number().int().min(1).max(100).optional().describe(
             'Recent message page size (default 30, max 100). Text snippets only.'
         ),
+    });
+
+    const archivePeerInputSchema: z.ZodTypeAny = z.object({
+        sessionIdPrefix: z.string().trim().min(1).describe(SESSION_ID_PREFIX_PARAM_DESCRIPTION),
     });
 
     const listPeersInputSchema: z.ZodTypeAny = z.object({
@@ -1046,6 +1053,45 @@ function createHapiMcpServer(
             }
         });
 
+        registerTool('archive_peer', {
+            description: ARCHIVE_PEER_TOOL_DESCRIPTION,
+            title: 'Archive Peer Session',
+            inputSchema: archivePeerInputSchema,
+        }, async (args: { sessionIdPrefix: string }) => {
+            logger.debug('[hapiMCP] archive_peer:', args.sessionIdPrefix);
+            try {
+                const result = await archivePeer({
+                    sessionIdPrefix: args.sessionIdPrefix,
+                    excludeSessionId: client.sessionId,
+                });
+                return {
+                    content: [
+                        {
+                            type: 'text' as const,
+                            text: formatArchivePeerResult(result),
+                        },
+                    ],
+                    isError: false,
+                };
+            } catch (error) {
+                const message = error instanceof PingPeerError
+                    ? error.message
+                    : error instanceof Error
+                        ? error.message
+                        : String(error);
+                logger.debug('[hapiMCP] archive_peer failed:', message);
+                return {
+                    content: [
+                        {
+                            type: 'text' as const,
+                            text: `Failed to archive peer: ${message}`,
+                        },
+                    ],
+                    isError: true,
+                };
+            }
+        });
+
         registerTool('inspect_peer', {
             description: INSPECT_PEER_TOOL_DESCRIPTION,
             title: 'Inspect Peer Session',
@@ -1267,7 +1313,7 @@ export async function startHappyServer(client: ApiSessionClient, options: StartH
         toolNames.push(buildDisplayLinksToolName(client.sessionId));
     }
     if (!peerToolsDisabled) {
-        for (const name of ['list_peers', 'search_peers', 'ping_peer', 'inspect_peer', 'spawn_peer'] as const) {
+        for (const name of ['list_peers', 'search_peers', 'ping_peer', 'inspect_peer', 'spawn_peer', 'archive_peer'] as const) {
             if (includeTool(name)) toolNames.push(name);
         }
     }

@@ -5,6 +5,7 @@ import { configuration } from '@/configuration';
 import {
     buildSessionCitationSteerInstruction,
     SESSION_CITATION_DISABLED_STEER,
+    ARCHIVE_PEER_TOOL_DESCRIPTION,
     INSPECT_PEER_TOOL_DESCRIPTION,
     PING_PEER_TOOL_DESCRIPTION,
     LIST_PEERS_TOOL_DESCRIPTION,
@@ -45,13 +46,15 @@ const PEER_TOOL_NAMES = Object.freeze({
     inspect: 'mcp__hapi__inspect_peer',
     ping: 'mcp__hapi__ping_peer',
     spawn: 'mcp__hapi__spawn_peer',
+    archive: 'mcp__hapi__archive_peer',
     list: 'mcp__hapi__list_peers',
     search: 'mcp__hapi__search_peers'
 });
 const PEER_TOOL_APPROVALS = Object.freeze({
     [PEER_TOOL_NAMES.inspect]: 'Read metadata and recent messages from another HAPI session?',
     [PEER_TOOL_NAMES.ping]: 'Send a message to another HAPI session?',
-    [PEER_TOOL_NAMES.spawn]: 'Create a new HAPI session with an injected work request?'
+    [PEER_TOOL_NAMES.spawn]: 'Create a new HAPI session with an injected work request?',
+    [PEER_TOOL_NAMES.archive]: 'Stop and archive another HAPI session?'
 });
 const SEARCH_PEERS_TOOL_DESCRIPTION = ${JSON.stringify('Search peer HAPI sessions on the same hub/namespace by keyword (name, summary/displayed title, path, agentSessionId, id). Not bounded by list_peers recency — finds quiet/aged sessions. Returns a dense table: legend `# id a=active|i=inactive flavor title` then one row per hit (full UUID; a=active i=inactive — same as list_peers, not "idle"; title truncated). Prefer this over /proc→SQLite archaeology. Then call inspect_peer / ping_peer with a returned id.')};
 
@@ -309,6 +312,18 @@ export default function hapiPiExtension(pi) {
             }),
             async execute(_toolCallId, params, third, _fourth, fifth) {
                 return await executePeerTool('spawn_peer', params, extractSignal(third, fifth));
+            }
+        });
+
+        piInstance.registerTool({
+            name: PEER_TOOL_NAMES.archive,
+            label: 'Archive Peer Session',
+            description: ${JSON.stringify(ARCHIVE_PEER_TOOL_DESCRIPTION)},
+            parameters: Type.Object({
+                sessionIdPrefix: Type.String({ minLength: 1, description: ${JSON.stringify(SESSION_ID_PREFIX_PARAM_DESCRIPTION)} })
+            }),
+            async execute(_toolCallId, params, third, _fourth, fifth) {
+                return await executePeerTool('archive_peer', params, extractSignal(third, fifth));
             }
         });
     }
