@@ -1,5 +1,8 @@
 package app.hapi.companion.feature.chat.blocks
 
+import app.hapi.companion.feature.chat.TerminalWidth
+import app.hapi.companion.feature.chat.TerminalLine
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.annotation.DrawableRes
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -72,8 +75,9 @@ fun ToolCallBlockView(block: ToolCallBlock, basePath: String?, modifier: Modifie
 private fun ActivityToolCard(block: ToolCallBlock, basePath: String?, modifier: Modifier, processSteps: Int?) {
     val tool = block.tool
     val resources = LocalContext.current.resources
-    val presentation = remember(tool.name, tool.input, tool.description, basePath, resources) {
-        app.hapi.companion.feature.chat.toolSummaryPresentation(tool, basePath, resources)
+    val width = if (LocalWindowInfo.current.containerSize.width >= with(LocalDensity.current) { 600.dp.roundToPx() }) TerminalWidth.Wide else TerminalWidth.Phone
+    val presentation = remember(tool.name, tool.input, tool.description, basePath, resources, width) {
+        app.hapi.companion.feature.chat.toolSummaryPresentation(tool, basePath, resources, width)
     }
     val inspection = app.hapi.companion.feature.chat.LocalChatInspection.current
     val steps = processSteps ?: block.children.size.takeIf { app.hapi.companion.feature.chat.opensToolProcess(block) }
@@ -97,6 +101,11 @@ private fun ActivityToolCard(block: ToolCallBlock, basePath: String?, modifier: 
                 },
             )
 
+            if (pendingApproval != null && presentation.line != null) {
+                app.hapi.companion.feature.chat.terminalCommand(tool.input)?.let {
+                    ToolTextContent(code = it, language = "bash")
+                }
+            }
             if (planProposal && expanded) {
                 ToolCallBody(
                     tool = tool,
@@ -230,6 +239,9 @@ internal fun ToolSummaryRow(
         icon = presentation.icon,
         title = presentation.title,
         subtitle = presentation.subtitle,
+        directory = presentation.directory,
+        line = presentation.line,
+        commandTitle = presentation.commandTitle,
         expanded = expanded,
         onClick = onClick,
     ) {
@@ -242,6 +254,9 @@ internal fun ToolSummaryLayout(
     @DrawableRes icon: Int,
     title: String,
     subtitle: String?,
+    directory: String? = null,
+    line: TerminalLine? = null,
+    commandTitle: Boolean = false,
     expanded: Boolean? = null,
     onClick: () -> Unit,
     status: @Composable () -> Unit,
@@ -261,23 +276,47 @@ internal fun ToolSummaryLayout(
                     modifier = Modifier.padding(top = 2.dp, end = 10.dp).size(16.dp),
                 )
                 Column {
-                    Text(
+                    if (commandTitle && line != null) CommandLabel(line, true)
+                    else Text(
                         title, style = HapiTypography.rowTitle, color = MaterialTheme.colorScheme.onSurface,
                         maxLines = if (stacked) 2 else 1,
                         overflow = if (stacked) TextOverflow.Ellipsis else TextOverflow.MiddleEllipsis,
                     )
                     subtitle?.let {
-                        Text(
+                        if (line != null) CommandLabel(line, false)
+                        else Text(
                             it, style = HapiTypography.rowSubtitle, color = secondary,
                             maxLines = if (stacked) 2 else 1, overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.padding(top = 2.dp),
                         )
+                    }
+                    directory?.let {
+                        Text(it, style = HapiTypography.rowSubtitle, color = secondary,
+                            maxLines = 1, overflow = TextOverflow.MiddleEllipsis)
                     }
                 }
             }
             if (!stacked) SummaryTrailing(expanded, status)
         }
         if (stacked) Row(Modifier.padding(start = 26.dp, top = 6.dp)) { SummaryTrailing(expanded, status) }
+    }
+}
+
+// Compose only supports middle ellipsis on single lines. If wrapping would
+// hide the final step, reserve the second line for it instead.
+@Composable
+private fun CommandLabel(line: TerminalLine, title: Boolean) {
+    val style = if (title) HapiTypography.rowTitle else HapiTypography.rowSubtitle
+    val color = if (title) MaterialTheme.colorScheme.onSurface else MaterialTheme.hapi.textSecondary
+    var split by remember(line, title) { mutableStateOf(false) }
+    if (!split) {
+        Text(line.text, style = style, color = color, maxLines = if (title) 2 else 1,
+            onTextLayout = { if (it.hasVisualOverflow) split = true })
+    } else if (title && line.head.isNotEmpty() && line.tail.isNotEmpty()) {
+        Text(line.head, style = style, color = color, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(line.tail, style = style, color = color, maxLines = 1, overflow = TextOverflow.MiddleEllipsis)
+    } else {
+        Text(line.text, style = style, color = color, maxLines = 1, overflow = TextOverflow.MiddleEllipsis)
     }
 }
 

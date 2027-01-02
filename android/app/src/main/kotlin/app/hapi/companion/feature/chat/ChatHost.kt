@@ -305,7 +305,7 @@ internal fun ToolGroupBrowser(
                     }
                     itemsIndexed(group.tools, key = { _, block -> block.id }, contentType = { _, _ -> "tool-summary" }) { index, block ->
                         val presentation = remember(block.tool.name, block.tool.input, block.tool.description, basePath, resources) {
-                            toolSummaryPresentation(block.tool, basePath, resources)
+                            toolSummaryPresentation(block.tool, basePath, resources, TerminalWidth.Row)
                         }
                         // One continuous card: rounded only at the list ends, inset hairlines between calls.
                         val first = index == 0

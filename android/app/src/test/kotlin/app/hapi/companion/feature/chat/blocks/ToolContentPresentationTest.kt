@@ -101,7 +101,7 @@ class ToolContentPresentationTest {
         val rendered = assertIs<ResultRendering.Code>(resultRendering(tool("functions.Read", input, result)))
         assertEquals("let x = 1\n", rendered.text)
         assertEquals("swift", rendered.language)
-        val parsed = json("""{"parsed_cmd":[{"type":"read","name":"main.kt"}]}""")
+        val parsed = json("""{"command":"cat main.kt","command_actions":[{"type":"read","name":"main.kt","path":"main.kt"}]}""")
         assertEquals(ToolResultStyle.Code("kotlin"), toolResultStyle(tool("CodexBash", input = parsed)))
         assertEquals(ToolResultStyle.Markdown, toolResultStyle(tool("WebFetch")))
         assertEquals(ToolResultStyle.Terminal, toolResultStyle(tool("WebFetch", state = "error")))
