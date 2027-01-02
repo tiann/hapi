@@ -1653,6 +1653,8 @@ export default {
   'misc.copilotAgentMode': '代理模式',
   'misc.permissionMode': '权限模式',
   'misc.model': '模型',
+  'misc.searchModels': '搜索模型名称或 ID',
+  'misc.noMatchingModels': '没有匹配的模型',
   'misc.otherModels': '其他模型',
   'misc.effort': '推理强度',
   'misc.fastMode': '快速模式',

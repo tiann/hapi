@@ -1555,6 +1555,8 @@ export default {
   'misc.copilotAgentMode': 'Agent モード',
   'misc.permissionMode': '権限モード',
   'misc.model': 'モデル',
+  'misc.searchModels': 'モデル名または ID で検索',
+  'misc.noMatchingModels': '一致するモデルがありません',
   'misc.otherModels': 'その他のモデル',
   'misc.effort': '推論強度',
   'misc.fastMode': '高速モード',

@@ -130,8 +130,8 @@ describe('flat vs dual cursor model pickers', () => {
         const picker = buildNewSessionCursorPickerState([...acpModels], 'auto')
         expect(picker.mode).toBe('dual')
         expect(buildNewSessionCursorModelOptions(picker)).toEqual([
-            { value: 'auto', label: 'Auto' },
-            { value: 'composer-2.5', label: 'composer-2.5' },
+            { value: 'auto', label: 'Auto', variantIds: [] },
+            { value: 'composer-2.5', label: 'composer-2.5', variantIds: ['composer-2.5[fast=true]', 'composer-2.5[fast=false]'] },
         ])
     })
 })
@@ -207,8 +207,8 @@ describe('new session cursor model options', () => {
     it('maps base options with auto default and raw variant labels', () => {
         const picker = buildNewSessionCursorPickerState([...acpModels], 'composer-2.5[fast=true]')
         expect(buildNewSessionCursorModelOptions(picker)).toEqual([
-            { value: 'auto', label: 'Auto' },
-            { value: 'composer-2.5', label: 'composer-2.5' },
+            { value: 'auto', label: 'Auto', variantIds: [] },
+            { value: 'composer-2.5', label: 'composer-2.5', variantIds: ['composer-2.5[fast=true]', 'composer-2.5[fast=false]'] },
         ])
         expect(buildNewSessionCursorEffortOptions(picker)).toEqual([
             { value: 'composer-2.5[fast=true]', label: 'fast=true' },

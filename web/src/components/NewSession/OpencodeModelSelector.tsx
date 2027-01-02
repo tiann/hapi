@@ -1,6 +1,6 @@
 import { useTranslation } from '@/lib/use-translation'
 import type { OpencodeModelSummary } from '@/types/api'
-import { SelectControl } from '@/components/ui/select-control'
+import { ModelSelectControl } from './ModelSelectControl'
 
 export type OpencodeModelSelectorProps = {
     cwd: string
@@ -63,19 +63,19 @@ export function OpencodeModelSelector(props: OpencodeModelSelectorProps) {
                     {t('newSession.opencodeModel.empty')}
                 </div>
             ) : (
-                <SelectControl
-                    data-testid="opencode-model-list"
+                <ModelSelectControl
+                    testId="opencode-model-list"
                     value={props.selectedModel ?? ''}
-                    onChange={(event) => props.onModelChange(event.target.value || null)}
-                    className="w-full px-3 py-2 text-sm rounded-lg border border-[var(--app-divider)] bg-[var(--app-bg)] text-[var(--app-text)] focus:outline-none focus:ring-2 focus:ring-[var(--app-link)]"
-                >
-                    <option value="">{t('newSession.model.default')}</option>
-                    {props.availableModels.map((model) => (
-                        <option key={model.modelId} value={model.modelId}>
-                            {model.name ?? model.modelId}{props.currentModelId === model.modelId ? ` (${t('newSession.opencodeModel.default')})` : ''}
-                        </option>
-                    ))}
-                </SelectControl>
+                    onChange={value => props.onModelChange(value || null)}
+                    options={[
+                        { value: '', label: t('newSession.model.default') },
+                        ...props.availableModels.map(model => ({
+                            value: model.modelId,
+                            label: (model.name ?? model.modelId) + (props.currentModelId === model.modelId
+                                ? ` (${t('newSession.opencodeModel.default')})` : '')
+                        }))
+                    ]}
+                />
             )}
         </div>
     )

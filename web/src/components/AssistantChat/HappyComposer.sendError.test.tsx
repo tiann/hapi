@@ -298,10 +298,9 @@ it('keeps Pi model selection available while a message is pending', () => {
     const valueButton = screen.getByRole('button', { name: 'Pi model' })
     expect(valueButton).not.toBeDisabled()
     fireEvent.click(valueButton)
-    const modelRows = screen.getAllByRole('button', { name: 'Pi model' })
-    expect(modelRows.length).toBeGreaterThan(1)
-    // The sheet renders before the toolbar in the DOM, so the first match is the row.
-    fireEvent.click(modelRows[0])
+    const modelRow = screen.getByRole('button', { name: 'Pi model (Pi)' })
+    expect(modelRow).toBeEnabled()
+    fireEvent.click(modelRow)
     expect(runtime.modelChanges).toEqual([{ provider: 'pi', modelId: 'pi-model' }])
 })
 

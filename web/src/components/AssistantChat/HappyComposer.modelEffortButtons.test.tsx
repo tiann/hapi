@@ -3,6 +3,7 @@ import type { ReactNode, TextareaHTMLAttributes } from 'react'
 import { useRef, useState } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { I18nProvider } from '@/lib/i18n-context'
+import { buildCursorCatalogFromSources, buildCursorPickerState } from '@/lib/cursorPickerState'
 import type { PendingSchedule } from '@/components/AssistantChat/ScheduleTimePicker'
 import type { ComposerSendIntent } from '@/lib/messageDelivery'
 import type { ComposerToolbarLayout } from '@/hooks/useComposerToolbarLayout'
@@ -112,7 +113,6 @@ vi.mock('@/hooks/usePlatform', () => ({ usePlatform: () => ({ haptic: { impact: 
 vi.mock('@/hooks/usePWAInstall', () => ({ usePWAInstall: () => ({ isStandalone: false, isIOS: false }) }))
 vi.mock('@/hooks/useActiveWord', () => ({ useActiveWord: () => null }))
 vi.mock('@/hooks/useActiveSuggestions', () => ({ useActiveSuggestions: () => [[], -1, () => {}, () => {}, () => {}] }))
-vi.mock('@/components/ChatInput/FloatingOverlay', () => ({ FloatingOverlay: ({ children }: { children: ReactNode }) => <>{children}</> }))
 vi.mock('@/components/ChatInput/Autocomplete', () => ({ Autocomplete: () => null }))
 vi.mock('@/components/AssistantChat/StatusBar', () => ({ StatusBar: () => null }))
 
@@ -140,6 +140,8 @@ function renderComposer(agentFlavor: string, overrides: Partial<Parameters<typeo
 describe('HappyComposer generic model/effort value buttons', () => {
     afterEach(() => {
         cleanup()
+        vi.restoreAllMocks()
+        vi.unstubAllGlobals()
         runtime.setSnapshot = null
         runtime.narrowViewport = false
         runtime.toolbarLayout = null
@@ -184,6 +186,49 @@ describe('HappyComposer generic model/effort value buttons', () => {
         expect(screen.queryByText('Effort')).toBeNull()
     })
 
+    it.each(['Sonnet 4', 'Settings'])('focuses search on keyboard activation of %s and returns on Escape', label => {
+        localStorage.setItem('hapi.fue.v1.rich-composer-mentions', '1')
+        renderComposer('claude')
+        const trigger = screen.getByRole('button', { name: label })
+        trigger.focus()
+        fireEvent.click(trigger, { detail: 0 })
+        const input = screen.getByRole('searchbox')
+        expect(input).toHaveFocus()
+        fireEvent.keyDown(input, { key: 'Escape' })
+        expect(trigger).toHaveFocus()
+    })
+
+    it('filters the sheet by ID without sending the draft or changing the model on Enter', () => {
+        const onModelChange = vi.fn()
+        renderComposer('claude', {
+            model: 'opus',
+            availableModelOptions: [
+                { value: 'opus', label: 'Opus' },
+                { value: 'old-a', label: 'Earlier A', group: 'Other models' },
+                { value: 'old-b', label: 'Earlier B', group: 'Other models' },
+            ],
+            onModelChange,
+        })
+        fireEvent.click(screen.getByRole('button', { name: 'Opus' }))
+        const search = screen.getByRole('searchbox')
+        fireEvent.change(search, { target: { value: 'missing' } })
+        expect(screen.getByText('No matching models')).toHaveAttribute('role', 'status')
+        expect(screen.queryByText('Other models')).toBeNull()
+        fireEvent.change(search, { target: { value: '' } })
+        expect(screen.getByRole('button', { name: 'Opus', pressed: true })).toBeInTheDocument()
+        expect(screen.getByText('Earlier A')).toBeInTheDocument()
+        fireEvent.change(search, { target: { value: ' OLD-B ' } })
+        expect(screen.queryByText('Earlier A')).toBeNull()
+        expect(screen.getByText('Other models')).toBeInTheDocument()
+        expect(fireEvent.keyDown(search, { key: 'Enter' })).toBe(false)
+        expect(runtime.sentIntents).toEqual([])
+        expect(onModelChange).not.toHaveBeenCalled()
+        fireEvent.click(screen.getByRole('button', { name: 'Earlier B (Other models)' }))
+        expect(onModelChange).toHaveBeenCalledWith('old-b')
+        fireEvent.click(screen.getByRole('button', { name: 'Opus' }))
+        expect(screen.getByRole('searchbox')).toHaveValue('')
+    })
+
     it('heads grouped model rows with their group name once', () => {
         renderComposer('claude', {
             model: 'opus',
@@ -195,7 +240,7 @@ describe('HappyComposer generic model/effort value buttons', () => {
         })
         fireEvent.click(screen.getByRole('button', { name: 'Opus 5.5' }))
         expect(screen.getAllByText('Other models')).toHaveLength(1)
-        expect(screen.getByRole('button', { name: 'Opus 4.7' })).toBeTruthy()
+        expect(screen.getByRole('button', { name: 'Opus 4.7 (Other models)' })).toBeTruthy()
     })
 
     it('offers only the effort levels the current Claude model accepts', () => {
@@ -335,6 +380,129 @@ describe('HappyComposer generic model/effort value buttons', () => {
         expect(screen.getByRole('button', { name: 'Settings' })).toBeTruthy()
     })
 
+    it('keeps the model search and scrollable results above the phone keyboard', () => {
+        runtime.narrowViewport = true
+        const viewport = Object.assign(new EventTarget(), { height: 700, offsetTop: 0 })
+        vi.stubGlobal('visualViewport', viewport)
+        const bounds = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect')
+            .mockReturnValue(new DOMRect(0, 280, 360, 320))
+        renderComposer('claude', {
+            availableModelOptions: Array.from({ length: 20 }, (_, i) => ({ value: `model-${i}`, label: `Model ${i}` })),
+        })
+        fireEvent.click(screen.getByRole('button', { name: 'Settings' }))
+        const input = screen.getByRole('searchbox')
+        const results = input.closest<HTMLElement>('.overflow-y-auto')!
+        expect(results.style.maxHeight).toBe('320px')
+        input.focus()
+        // The bottom edge now sits 230px below the top of the visible viewport.
+        bounds.mockReturnValue(new DOMRect(0, -70, 360, 320))
+        viewport.height = 350
+        viewport.offsetTop = 20
+        act(() => { viewport.dispatchEvent(new Event('resize')) })
+        expect(results.style.maxHeight).toBe('222px')
+        expect(results.parentElement!.style.maxHeight).toBe('222px')
+        fireEvent.change(input, { target: { value: 'model-19' } })
+        expect(screen.getByRole('button', { name: 'Model 19' })).toBeVisible()
+        viewport.offsetTop = 40
+        act(() => { viewport.dispatchEvent(new Event('scroll')) })
+        expect(results.style.maxHeight).toBe('202px')
+        bounds.mockReturnValue(new DOMRect(0, 280, 360, 320))
+        viewport.height = 700
+        viewport.offsetTop = 0
+        act(() => { viewport.dispatchEvent(new Event('resize')) })
+        expect(results.style.maxHeight).toBe('320px')
+        expect(input).toHaveValue('model-19')
+    })
+
+    it('keeps results reachable when a landscape keyboard leaves only 40px above the composer', () => {
+        runtime.narrowViewport = true
+        const viewport = Object.assign(new EventTarget(), { height: 216, offsetTop: 30 })
+        vi.stubGlobal('visualViewport', viewport)
+        const bounds = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect')
+            .mockReturnValue(new DOMRect(0, -250, 640, 320))
+        const onModelChange = vi.fn()
+        renderComposer('claude', {
+            onModelChange,
+            availableModelOptions: [{ value: 'opus', label: 'Opus' }, { value: 'sonnet', label: 'Sonnet' }],
+        })
+        fireEvent.click(screen.getByRole('button', { name: 'Settings' }))
+        const input = screen.getByRole('searchbox')
+        const results = input.closest<HTMLElement>('.overflow-y-auto')!
+        const panel = results.parentElement!
+        input.focus()
+        fireEvent.change(input, { target: { value: 'opu' } })
+        // The panel now spans y=38..238, leaving 8px clear at both viewport edges.
+        expect(results.style.maxHeight).toBe('200px')
+        expect(panel.style.transform).toBe('translateY(168px)')
+        viewport.height = 96
+        act(() => { viewport.dispatchEvent(new Event('resize')) })
+        expect(results.style.maxHeight).toBe('80px')
+        expect(input.parentElement).not.toHaveClass('sticky')
+        bounds.mockReturnValue(new DOMRect(0, 280, 640, 320))
+        viewport.height = 700
+        viewport.offsetTop = 0
+        act(() => { viewport.dispatchEvent(new Event('resize')) })
+        expect(panel.style.transform).toBe('')
+        expect(results.style.maxHeight).toBe('320px')
+        expect(input).toHaveFocus()
+        expect(input).toHaveValue('opu')
+        bounds.mockReturnValue(new DOMRect(0, -250, 640, 320))
+        viewport.height = 216
+        viewport.offsetTop = 30
+        act(() => { viewport.dispatchEvent(new Event('resize')) })
+        expect(panel.style.transform).toBe('translateY(168px)')
+        fireEvent.click(screen.getByRole('button', { name: 'Opus' }))
+        expect(onModelChange).toHaveBeenCalledExactlyOnceWith('opus')
+    })
+
+    it('refits the search panel when the composer grows without a viewport change', () => {
+        runtime.narrowViewport = true
+        const observers = new Map<Element, () => void>()
+        vi.stubGlobal('ResizeObserver', class {
+            constructor(private callback: () => void) {}
+            observe(target: Element) { observers.set(target, this.callback) }
+            disconnect() {
+                for (const [target, callback] of observers) {
+                    if (callback === this.callback) observers.delete(target)
+                }
+            }
+        })
+        const bounds = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect')
+            .mockReturnValue(new DOMRect(0, -90, 360, 320))
+        renderComposer('claude')
+        fireEvent.click(screen.getByRole('button', { name: 'Settings' }))
+        const input = screen.getByRole('searchbox')
+        const results = input.closest<HTMLElement>('.overflow-y-auto')!
+        const composer = input.closest('form')!
+        expect(results.style.maxHeight).toBe('222px')
+        bounds.mockReturnValue(new DOMRect(0, -60, 360, 222))
+        act(() => { observers.get(composer)?.() })
+        expect(results.style.maxHeight).toBe('154px')
+        fireEvent.click(screen.getByRole('button', { name: 'Settings' }))
+        expect(input).not.toBeInTheDocument()
+        expect(observers.has(composer)).toBe(false)
+    })
+
+    it('keeps the Pi provider when searching from the settings gear on a narrow screen', () => {
+        runtime.narrowViewport = true
+        const onModelChange = vi.fn()
+        renderComposer('pi', {
+            piModels: [
+                { provider: 'first', modelId: 'same', name: 'Fast', reasoning: true },
+                { provider: 'second', modelId: 'same', name: 'Fast', reasoning: true },
+            ],
+            piSelectedModel: { provider: 'first', modelId: 'same' },
+            onModelChange,
+        })
+        fireEvent.click(screen.getByRole('button', { name: 'Settings' }))
+        expect(screen.getByRole('button', { name: 'Fast (First)', pressed: true })).toBeInTheDocument()
+        expect(screen.getByRole('button', { name: 'Fast (Second)', pressed: false })).toBeInTheDocument()
+        fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'second/same' } })
+        expect(screen.queryByText('First')).toBeNull()
+        fireEvent.click(screen.getByRole('button', { name: 'Fast (Second)' }))
+        expect(onModelChange).toHaveBeenCalledWith({ provider: 'second', modelId: 'same' })
+    })
+
     it('opens the settings sheet with provider-grouped model rows for Pi', () => {
         renderComposer('pi', {
             piModels: [
@@ -385,6 +553,39 @@ describe('HappyComposer generic model/effort value buttons', () => {
         expect(screen.getByText('Gemini 2.5 Pro')).toBeTruthy()
     })
 
+    it('leaves a bare Pi ID unselected when several providers offer it', () => {
+        const onModelChange = vi.fn()
+        const onEffortChange = vi.fn()
+        renderComposer('pi', {
+            model: 'shared',
+            piSelectedModel: null,
+            piModels: [
+                { provider: 'first', modelId: 'shared', name: 'Fast', reasoning: false },
+                { provider: 'second', modelId: 'shared', name: 'Fast', reasoning: true },
+            ],
+            onModelChange,
+            onEffortChange,
+        })
+        fireEvent.click(screen.getByRole('button', { name: 'shared' }))
+        expect(screen.getByRole('button', { name: 'Fast (First)', pressed: false })).toBeInTheDocument()
+        fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'second/' } })
+        fireEvent.click(screen.getByRole('button', { name: 'Fast (Second)', pressed: false }))
+        expect(onModelChange).toHaveBeenCalledExactlyOnceWith({ provider: 'second', modelId: 'shared' })
+        expect(onEffortChange).not.toHaveBeenCalled()
+    })
+
+    it('can identify an unambiguous bare Pi ID', () => {
+        renderComposer('pi', {
+            model: 'unique',
+            piModels: [
+                { provider: 'first', modelId: 'unique', name: 'Fast', reasoning: true },
+                { provider: 'second', modelId: 'other', name: 'Other', reasoning: true },
+            ],
+        })
+        fireEvent.click(screen.getByRole('button', { name: 'Settings' }))
+        expect(screen.getByRole('button', { name: 'Fast (First)', pressed: true })).toBeInTheDocument()
+    })
+
     it('highlights only the matching provider row when model IDs collide across providers', () => {
         renderComposer('pi', {
             piModels: [
@@ -394,11 +595,8 @@ describe('HappyComposer generic model/effort value buttons', () => {
             piSelectedModel: { provider: 'vertex', modelId: 'gemini-2.5-pro' },
         })
         fireEvent.click(screen.getByRole('button', { name: 'Vertex Gemini 2.5 Pro' }))
-        const sheetRow = (name: string) => screen.getAllByText(name)
-            .map((el) => el.closest('button'))
-            .find((btn) => btn?.className.includes('w-full'))!
-        const geminiRow = sheetRow('Gemini 2.5 Pro')
-        const vertexRow = sheetRow('Vertex Gemini 2.5 Pro')
+        const geminiRow = screen.getByRole('button', { name: 'Gemini 2.5 Pro (Gemini)', pressed: false })
+        const vertexRow = screen.getByRole('button', { name: 'Vertex Gemini 2.5 Pro (Vertex)', pressed: true })
         const selectedClass = 'text-[var(--app-link)]'
         expect(geminiRow.querySelector('span')!.className).not.toContain(selectedClass)
         expect(vertexRow.querySelector('span')!.className).toContain(selectedClass)
@@ -453,19 +651,49 @@ describe('HappyComposer generic model/effort value buttons', () => {
         expect(screen.getByText('Model')).toBeTruthy()
     })
 
+    it('shows only the actionable family when searching for the active Cursor CLI variant', () => {
+        runtime.narrowViewport = true
+        const model = 'gpt-5.5-high-fast'
+        const catalog = buildCursorCatalogFromSources({
+            sessionModels: [{ modelId: 'gpt-5.5[context=272k,reasoning=medium,fast=false]' }],
+            cliModelSkus: [{ modelId: 'gpt-5.5-medium' }, { modelId: model }],
+        })
+        const picker = buildCursorPickerState({ catalog, currentWireId: model })
+        const onModelChange = vi.fn()
+        renderComposer('cursor', {
+            model,
+            selectedModelBase: picker.baseKey,
+            selectedModelVariant: model,
+            availableModelOptions: picker.modelOptions,
+            resolveModelVariantsForBase: base => base === picker.baseKey ? picker.effortOptions : [],
+            onModelChange,
+        })
+        fireEvent.click(screen.getByRole('button', { name: 'Settings' }))
+        fireEvent.change(screen.getByRole('searchbox'), { target: { value: model } })
+        expect(screen.queryByRole('button', { name: model })).toBeNull()
+        fireEvent.click(screen.getByRole('button', { name: 'gpt-5.5', pressed: true }), { detail: 1 })
+        const back = screen.getByRole('button', { name: '← Models' })
+        expect(back).toBeVisible()
+        fireEvent.click(back, { detail: 1 })
+        expect(screen.getByRole('searchbox')).not.toHaveFocus()
+        expect(onModelChange).not.toHaveBeenCalled()
+    })
+
     it('sends nothing when a Cursor base is opened and one request when a variant is picked', () => {
         const onModelChange = vi.fn()
         const onModelEffortChange = vi.fn()
+        const acpId = 'gpt-5.5[context=272k,reasoning=medium,fast=false]'
+        const catalog = buildCursorCatalogFromSources({
+            sessionModels: [{ modelId: 'composer-2.5' }, { modelId: acpId }],
+            cliModelSkus: [{ modelId: 'gpt-5.5-medium' }, { modelId: 'gpt-5.5-high-fast' }],
+        })
         renderComposer('cursor', {
             model: 'composer-2.5-fast',
             selectedModelBase: 'composer-2.5',
             selectedModelVariant: 'composer-2.5-fast',
             onModelChange,
             onModelEffortChange,
-            availableModelOptions: [
-                { value: 'composer-2.5', label: 'Composer 2.5' },
-                { value: 'gpt-5.5', label: 'GPT-5.5' },
-            ],
+            availableModelOptions: buildCursorPickerState({ catalog }).modelOptions,
             resolveModelVariantsForBase: (base) => base === 'gpt-5.5'
                 ? [
                     { value: 'gpt-5.5-medium', label: 'Medium' },
@@ -473,16 +701,29 @@ describe('HappyComposer generic model/effort value buttons', () => {
                 ]
                 : [],
         })
-        fireEvent.click(screen.getByRole('button', { name: 'Composer 2.5' }))
-        fireEvent.click(screen.getByRole('button', { name: 'GPT-5.5' }))
+        const trigger = screen.getByRole('button', { name: 'composer-2.5' })
+        trigger.focus()
+        fireEvent.click(trigger, { detail: 0 })
+        fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'gpt-5.5-high-fast' } })
+        const family = screen.getByRole('button', { name: 'gpt-5.5' })
+        family.focus()
+        fireEvent.click(family, { detail: 0 })
         // Browsing: no request, and no variant of the unapplied base is marked.
+        expect(screen.queryByRole('searchbox')).toBeNull()
         expect(onModelChange).not.toHaveBeenCalled()
         expect(screen.getByRole('button', { name: 'Medium' }).innerHTML).not.toContain('bg-[var(--app-link)]')
         // Going back leaves the session untouched.
-        fireEvent.click(screen.getByText('← Models'))
+        const back = screen.getByRole('button', { name: '← Models' })
+        expect(back).toHaveFocus()
+        fireEvent.click(back, { detail: 0 })
+        expect(screen.getByRole('searchbox')).toHaveFocus()
         expect(onModelChange).not.toHaveBeenCalled()
-        fireEvent.click(screen.getByRole('button', { name: 'GPT-5.5' }))
-        fireEvent.click(screen.getByRole('button', { name: 'High Fast' }))
+        fireEvent.change(screen.getByRole('searchbox'), { target: { value: acpId } })
+        fireEvent.click(screen.getByRole('button', { name: 'gpt-5.5' }), { detail: 0 })
+        const variant = screen.getByRole('button', { name: 'High Fast' })
+        variant.focus()
+        fireEvent.click(variant, { detail: 0 })
+        expect(trigger).toHaveFocus()
         expect(onModelEffortChange).toHaveBeenCalledTimes(1)
         expect(onModelEffortChange).toHaveBeenCalledWith('gpt-5.5-high-fast')
         expect(onModelChange).not.toHaveBeenCalled()
@@ -546,8 +787,7 @@ describe('HappyComposer generic model/effort value buttons', () => {
         )
         // Open the sheet while controls are live.
         fireEvent.click(screen.getByRole('button', { name: 'Gemini 2.5 Pro' }))
-        const sheetRow = () => screen.getAllByRole('button', { name: 'Gemini 2.5 Pro' })
-            .find((btn) => btn.className.includes('w-full'))!
+        const sheetRow = () => screen.getByRole('button', { name: 'Gemini 2.5 Pro (Gemini)' })
         expect(sheetRow()).not.toBeDisabled()
         // Inactive session disables configuration controls; the sheet rows must follow.
         rerender(

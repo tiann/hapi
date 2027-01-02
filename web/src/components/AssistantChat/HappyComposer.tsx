@@ -13,7 +13,6 @@ import {
     type KeyboardEvent as ReactKeyboardEvent,
     type MutableRefObject,
     type SyntheticEvent as ReactSyntheticEvent,
-    Fragment,
     useCallback,
     useEffect,
     useImperativeHandle,
@@ -53,6 +52,7 @@ import { useComposerDraft } from '@/hooks/useComposerDraft'
 import { saveDraftAttachments, type AttachmentDraftInput } from '@/lib/composer-attachment-drafts'
 import { persistInactiveComposerAttachments, setComposerDraftSnapshot, updateComposerDraftTextSnapshot, attachmentDraftRevision, resetInactiveComposerAttachmentVisibility } from '@/lib/composer-draft-transfer'
 import { useComposerEnterBehavior } from '@/hooks/useComposerEnterBehavior'
+import { ModelSearchList } from '@/components/ModelSearchList'
 import { FloatingOverlay } from '@/components/ChatInput/FloatingOverlay'
 import { Autocomplete } from '@/components/ChatInput/Autocomplete'
 import { ClaudePluginStatus } from '@/components/AssistantChat/ClaudePluginStatus'
@@ -374,7 +374,7 @@ export function HappyComposer(props: {
     agentFlavor?: string | null
     /** Session machine, for the plan-quota readout in the status bar. */
     machineId?: string | null
-    availableModelOptions?: Array<{ value: string | null; label: string; group?: string }>
+    availableModelOptions?: Array<{ value: string | null; label: string; group?: string; variantIds?: string[] }>
     /** Full Pi model data with thinkingLevelMap for provider grouping + thinking level filtering */
     piModels?: PiModelSummary[]
     /** Pi: provider-qualified selected model from metadata (survives reload;
@@ -689,6 +689,7 @@ export function HappyComposer(props: {
     const modelValueButtonRef = useRef<HTMLButtonElement>(null)
     const effortValueButtonRef = useRef<HTMLButtonElement>(null)
     const settingsOverlayRef = useRef<HTMLDivElement>(null)
+    const keyboardPickerTriggerRef = useRef<HTMLButtonElement | null>(null)
     // `composer.text === ''` alone is not enough to identify the empty state
     // created by a send. A user can type and delete a fresh draft before the
     // failed mutation reports back. Keep monotonic interaction generations so
@@ -1144,10 +1145,15 @@ export function HappyComposer(props: {
         () => agentFlavor === 'copilot' ? getCopilotAgentModeOptions() : [],
         [agentFlavor]
     )
-    const modelOptions = useMemo(
-        () => getModelOptionsForFlavor(agentFlavor, model, availableModelOptions),
-        [agentFlavor, model, availableModelOptions]
-    )
+    const modelOptions = useMemo(() => {
+        // A loaded Cursor variant already has a family row in the picker.
+        // The model shortcut still uses its original exact-ID order.
+        const cursorId = agentFlavor === 'cursor' ? model?.trim() : null
+        if (cursorId && availableModelOptions?.some(option => option.variantIds?.includes(cursorId))) {
+            return availableModelOptions
+        }
+        return getModelOptionsForFlavor(agentFlavor, model, availableModelOptions)
+    }, [agentFlavor, model, availableModelOptions])
 
     // Cursor dual picker: choosing a multi-variant base only drills into its
     // variant rows in-place (picker stays open, nothing is sent). The variant
@@ -1189,12 +1195,13 @@ export function HappyComposer(props: {
     // Prefer provider-qualified match (metadata.piSelectedModel) when available —
     // two providers may share a modelId, and a modelId-only match would pick the
     // wrong one, sending the wrong provider on the next model/effort change.
-    const selectedPiModel = useMemo(
-        () => piSelectedModel
-            ? piModels?.find((m) => m.provider === piSelectedModel.provider && m.modelId === piSelectedModel.modelId)
-            : piModels?.find((m) => m.modelId === model),
-        [piModels, piSelectedModel, model]
-    )
+    const selectedPiModel = useMemo(() => {
+        if (piSelectedModel) {
+            return piModels?.find(m => m.provider === piSelectedModel.provider && m.modelId === piSelectedModel.modelId)
+        }
+        const matches = piModels?.filter(m => m.modelId === model)
+        return matches?.length === 1 ? matches[0] : undefined
+    }, [piModels, piSelectedModel, model])
 
     // Pi: reset effort to highest supported level when model changes and current level is unsupported
     useEffect(() => {
@@ -1735,6 +1742,22 @@ export function HappyComposer(props: {
         setShowSettings(true)
     }, [haptic, showSettings, settingsSection])
 
+    useLayoutEffect(() => {
+        const origin = keyboardPickerTriggerRef.current
+        keyboardPickerTriggerRef.current = null
+        if (!showSettings) {
+            origin?.focus({ preventScroll: true })
+            return
+        }
+        if (settingsSection === 'effort') return
+        const trigger = settingsSection === 'model' ? modelValueButtonRef.current : settingsButtonRef.current
+        // The first control is Back in the variant list and search in the model list.
+        if (origin || trigger?.matches(':focus-visible')) {
+            const target = origin ? 'input[type="search"], button:enabled' : 'input[type="search"]'
+            settingsOverlayRef.current?.querySelector<HTMLElement>(target)?.focus()
+        }
+    }, [showSettings, settingsSection, cursorVariantDrillDownActive])
+
     const handleModelChange = useCallback((nextModel: { provider: string; modelId: string } | string | null) => {
         if (!onModelChange || configurationControlsDisabled) return
         onModelChange(nextModel)
@@ -2036,13 +2059,10 @@ export function HappyComposer(props: {
     const modelValueLabel = useMemo(() => {
         if (isNarrowViewport) return undefined
         if (!onModelChange || !supportsModelChange(agentFlavor)) return undefined
-        // Pi models come from the dynamic piModels catalog; show the
-        // provider-qualified selection name. No button until the catalog
-        // resolves: a bare session model id has no provider and the sheet
-        // would have no Model section to open anyway.
+        // Keep the picker reachable for ambiguous IDs without guessing a provider.
         if (agentFlavor === 'pi') {
-            if (!selectedPiModel) return undefined
-            return selectedPiModel.name ?? selectedPiModel.modelId
+            if (selectedPiModel) return selectedPiModel.name ?? selectedPiModel.modelId
+            return model && piModels?.some(m => m.modelId === model) ? model : undefined
         }
         if (modelOptions.length === 0) return undefined
         const rawKey = selectedModelBase !== undefined ? selectedModelBase : model
@@ -2051,7 +2071,7 @@ export function HappyComposer(props: {
             : (!rawKey || rawKey === 'auto' || rawKey === 'default' ? null : rawKey)
         const option = modelOptions.find((candidate) => candidate.value === normalizedKey)
         return option?.label ?? rawKey ?? undefined
-    }, [isNarrowViewport, onModelChange, agentFlavor, selectedPiModel, model, modelOptions, selectedModelBase])
+    }, [isNarrowViewport, onModelChange, agentFlavor, selectedPiModel, piModels, model, modelOptions, selectedModelBase])
     const effortValueLabel = useMemo(() => {
         if (isNarrowViewport) return undefined
         if (showModelReasoningEffortSettings) {
@@ -2116,104 +2136,53 @@ export function HappyComposer(props: {
         const sheetOtherSettings = sheetFastModeSettings || sheetCollaborationSettings || sheetCopilotAgentModeSettings
         if (showSettings && (sheetCollaborationSettings || sheetCopilotAgentModeSettings || sheetPermissionSettings || sheetModelSettings || sheetModelEffortSettings || sheetModelReasoningEffortSettings || sheetEffortSettings || sheetFastModeSettings)) {
             return (
-                <div ref={settingsOverlayRef} className={`${overlayPositionClass} w-full`}>
-                    <FloatingOverlay maxHeight={320}>
+                <div
+                    ref={settingsOverlayRef}
+                    className={`${overlayPositionClass} w-full`}
+                    onClickCapture={event => {
+                        // Keyboard and assistive clicks have detail zero. Remember the opener
+                        // before the focused result unmounts, without focusing search on taps.
+                        if (!sheetModelSettings && !cursorVariantDrillDownActive) return
+                        const keyboardClick = event.detail === 0 && event.target instanceof Element && event.target.closest('button')
+                        keyboardPickerTriggerRef.current = keyboardClick
+                            ? (settingsSection === 'model' ? modelValueButtonRef.current : settingsButtonRef.current)
+                            : null
+                    }}
+                >
+                    <FloatingOverlay maxHeight={320} fitAbove={sheetModelSettings || cursorVariantDrillDownActive}>
                         {sheetModelSettings ? (
                             <div className="py-2">
                                 <div className="px-3 pb-1 text-xs font-semibold text-[var(--app-hint)]">
                                     {t('misc.model')}
                                 </div>
-                                {agentFlavor === 'pi'
-                                    ? piModelGroups?.map((group) => (
-                                        <div key={group.provider}>
-                                            <div className="px-3 pt-2 pb-0.5 text-xs font-medium text-[var(--app-hint)]">
-                                                {group.label}
-                                            </div>
-                                            {group.models.map((piModel) => {
-                                                const piRowSelected = piSelectedModel
-                                                    ? piSelectedModel.provider === piModel.provider
-                                                        && piSelectedModel.modelId === piModel.modelId
-                                                    : model === piModel.modelId
-                                                return (
-                                                <button
-                                                    key={`${piModel.provider}:${piModel.modelId}`}
-                                                    type="button"
-                                                    disabled={modelEffortControlsDisabled}
-                                                    className={`flex w-full items-center gap-2 px-3 py-2 text-left text-sm transition-colors ${
-                                                        modelEffortControlsDisabled
-                                                            ? 'cursor-not-allowed opacity-50'
-                                                            : 'cursor-pointer hover:bg-[var(--app-secondary-bg)]'
-                                                    }`}
-                                                    onClick={() => handleModelChange({ provider: piModel.provider, modelId: piModel.modelId })}
-                                                    onMouseDown={(e) => e.preventDefault()}
-                                                >
-                                                    <div
-                                                        className={`flex h-4 w-4 items-center justify-center rounded-full border-2 ${
-                                                            piRowSelected
-                                                                ? 'border-[var(--app-link)]'
-                                                                : 'border-[var(--app-hint)]'
-                                                    }`}
-                                                    >
-                                                        {piRowSelected && (
-                                                            <div className="h-2 w-2 rounded-full bg-[var(--app-link)]" />
-                                                        )}
-                                                    </div>
-                                                    <span className={piRowSelected ? 'text-[var(--app-link)]' : ''}>
-                                                        {piModel.name ?? piModel.modelId}
-                                                    </span>
-                                                </button>
-                                                )
-                                            })}
-                                        </div>
-                                    ))
-                                    : modelOptions.map((option, index) => {
-                                        const isSelected = selectedModelBase !== undefined
-                                            ? selectedModelBase === option.value
-                                            : model === option.value
-                                        const startsGroup = option.group !== undefined
-                                            && option.group !== modelOptions[index - 1]?.group
-                                        return (
-                                        <Fragment key={option.value ?? 'auto'}>
-                                        {startsGroup ? (
-                                            <div className="px-3 pt-2 pb-0.5 text-xs font-medium text-[var(--app-hint)]">
-                                                {option.group}
-                                            </div>
-                                        ) : null}
-                                        <button
-                                            type="button"
-                                            disabled={modelEffortControlsDisabled}
-                                            className={`flex w-full items-center gap-2 px-3 py-2 text-left text-sm transition-colors ${
-                                                modelEffortControlsDisabled
-                                                    ? 'cursor-not-allowed opacity-50'
-                                                    : 'cursor-pointer hover:bg-[var(--app-secondary-bg)]'
-                                            }`}
-                                            onClick={() => {
-                                                if (resolveModelVariantsForBase) {
-                                                    handleCursorModelRowClick(option.value)
-                                                } else {
-                                                    handleModelChange(option.value)
-                                                }
-                                            }}
-                                            onMouseDown={(e) => e.preventDefault()}
-                                        >
-                                            <div
-                                                className={`flex h-4 w-4 items-center justify-center rounded-full border-2 ${
-                                                    isSelected
-                                                        ? 'border-[var(--app-link)]'
-                                                        : 'border-[var(--app-hint)]'
-                                                }`}
-                                            >
-                                                {isSelected && (
-                                                    <div className="h-2 w-2 rounded-full bg-[var(--app-link)]" />
-                                                )}
-                                            </div>
-                                            <span className={isSelected ? 'text-[var(--app-link)]' : ''}>
-                                                {option.label}
-                                            </span>
-                                        </button>
-                                        </Fragment>
-                                        )
-                                    })}
+                                {agentFlavor === 'pi' ? (
+                                    <ModelSearchList
+                                        key={sessionId}
+                                        options={(piModelGroups ?? []).flatMap(group => group.models.map(item => ({
+                                            value: `${item.provider}/${item.modelId}`,
+                                            label: item.name ?? item.modelId,
+                                            group: group.label,
+                                            item
+                                        })))}
+                                        selectedValue={selectedPiModel && `${selectedPiModel.provider}/${selectedPiModel.modelId}`}
+                                        disabled={modelEffortControlsDisabled}
+                                        onSelect={({ item }) => handleModelChange({ provider: item.provider, modelId: item.modelId })}
+                                    />
+                                ) : (
+                                    <ModelSearchList
+                                        key={sessionId}
+                                        options={modelOptions}
+                                        selectedValue={selectedModelBase !== undefined ? selectedModelBase : model}
+                                        disabled={modelEffortControlsDisabled}
+                                        onSelect={option => {
+                                            if (resolveModelVariantsForBase) {
+                                                handleCursorModelRowClick(option.value)
+                                            } else {
+                                                handleModelChange(option.value)
+                                            }
+                                        }}
+                                    />
+                                )}
                             </div>
                         ) : null}
 
@@ -2506,9 +2475,8 @@ export function HappyComposer(props: {
     }, [
         showSettings,
         settingsSection,
+        sessionId,
         agentFlavor,
-        piModels,
-        piSelectedModel,
         selectedPiModel,
         showCollaborationSettings,
         showCopilotAgentModeSettings,

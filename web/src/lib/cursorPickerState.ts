@@ -34,7 +34,7 @@ export function mergeCursorCliModelSkus(
 
 export type CursorPickerMode = 'dual' | 'flat'
 
-export type CursorPickerOption = { value: string; label: string }
+export type CursorPickerOption = { value: string; label: string; variantIds?: string[] }
 
 export type CursorPickerState = {
     catalog: CursorModelCatalog
@@ -146,7 +146,9 @@ export function buildCursorPickerState(args: {
     const modelOptions: CursorPickerOption[] = useDual
         ? args.catalog.baseOptions.map((option) => ({
             value: option.value ?? 'auto',
-            label: option.label
+            label: option.label,
+            // ACP IDs remain searchable even when only CLI variants are selectable.
+            variantIds: args.catalog.variantsByBase.get(option.value ?? 'auto')?.map(variant => variant.wireId) ?? []
         }))
         : buildFlatCursorModelPickerOptions(args.catalog, {
             defaultValue: CURSOR_AUTO_MODEL_ID
