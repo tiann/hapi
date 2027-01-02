@@ -6,7 +6,7 @@
 import { randomUUID } from 'node:crypto'
 import { execSync } from 'node:child_process'
 import { join } from 'node:path'
-import { recordClaudeRateLimitEvent, resolveClaudeSessionAccountKey } from '@/agent/agentQuotas'
+import { normalizeClaudeAccountKey, noteClaudeLogin, recordClaudeRateLimitEvent } from '@/agent/agentQuotas'
 import type {
     SDKMessage,
     SDKUserMessage,
@@ -167,7 +167,7 @@ export class SDKToLogConverter {
             parentUuid: null
         }
         this.responses = responses
-        this.accountIdentity = resolveClaudeSessionAccountKey(process.env, context.accountIdentity)
+        this.accountIdentity = normalizeClaudeAccountKey(context.accountIdentity)
     }
 
     /**
@@ -246,17 +246,12 @@ export class SDKToLogConverter {
     }
 
     /**
-     * Bind the session's verified Claude account/provider identity so all subsequent
-     * rate_limit_event observations from this session stay attributed to its account.
-     * Retains any credential-specific binding captured at session startup when
-     * initialize returns no verified account identity.
+     * Keep the account/provider identity the Claude process reported. A login from
+     * the config file can change while Claude runs, so that file decides again for
+     * each rate_limit_event.
      */
     updateAccountIdentity(accountIdentity: string | null | undefined): void {
-        if (!accountIdentity) return
-        const verified = resolveClaudeSessionAccountKey({}, accountIdentity)
-        if (verified) {
-            this.accountIdentity = verified
-        }
+        this.accountIdentity = normalizeClaudeAccountKey(accountIdentity) ?? this.accountIdentity
     }
 
     /**
@@ -525,6 +520,7 @@ export class SDKToLogConverter {
                     if (initEmail) {
                         this.updateAccountIdentity(initEmail)
                     }
+                    noteClaudeLogin(process.env, this.accountIdentity)
                 }
 
                 // Capture the resolved model name on init. The remote launcher re-emits

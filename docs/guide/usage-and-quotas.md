@@ -72,7 +72,7 @@ The **CLI account quotas** section at the top of **Settings → Token usage** as
 - Plan and, for Codex, credit balance when the account reports them
 - Each limit window as a bar with the percent remaining and used, and when it resets
 
-**Refresh quotas** forces a fresh read on every machine. Otherwise the runner caches results for about a minute, and the page does not refetch on its own.
+**Refresh quotas** forces a fresh read on every machine. Otherwise the runner caches results for about a minute (Claude usage for longer, see below), and the page does not refetch on its own.
 
 On Android, open **Settings → Usage → CLI account quotas** and tap **Refresh** for a fresh reading.
 
@@ -80,7 +80,7 @@ On Android, open **Settings → Usage → CLI account quotas** and tap **Refresh
 
 | Agent | Source | Notes |
 |-------|--------|-------|
-| Claude Code | Reads the plan's 5-hour and 7-day windows on demand from Claude Code (the same data as its `/usage` command), plus `rate_limit` events observed during Claude turns | Expired login shows **Not signed in**. A custom endpoint or API key with no plan window shows **Custom endpoint / API key** |
+| Claude Code | Takes the plan's 5-hour and 7-day windows from the `rate_limit` events of running Claude sessions. Without a value from the last 15 minutes, and on a refresh, reads them from Claude Code (the same data as its `/usage` command). Anthropic answers only about 30 such reads an hour per login | Usage outside this machine's HAPI sessions can show up to 15 minutes late. If a read brings no new values, the card keeps the last ones and says how old they are. Expired login shows **Not signed in**. A custom endpoint or API key with no plan window shows **Custom endpoint / API key** |
 | Codex | Asks the Codex app-server for the account and its rate limits, plus rate-limit updates observed during Codex turns | Shows plan and credits; additional named limits appear as separate groups. API-key accounts without plan windows show **Custom endpoint / API key** |
 | Cursor | Reads current billing-cycle usage from the Dashboard service Cursor CLI uses, with the runner's existing Cursor login (`CURSOR_AUTH_TOKEN`, macOS keychain, or `auth.json`) | Shows the included pool plus Auto and API pools. Free plans, which report 0% with no included limit, show no pools. Logins kept only in the Linux keyring or Windows credential store show **Not signed in**; the card links to Cursor's usage dashboard |
 | Antigravity | Runs `agy usage` (Antigravity CLI 1.5.22 or later) | Windows are grouped by model group. If `agy` takes longer than 17 seconds, the card shows the last reading from the past 15 minutes, or asks you to refresh again |

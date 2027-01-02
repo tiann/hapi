@@ -18,6 +18,7 @@ import { ClaudeResumeUnavailableError } from "./utils/claudeResumeUnavailableErr
 import { extractResumeIdFromClaudeArgs, resolveClaudeRemoteResumeTarget } from "./utils/claudeResumeGuard";
 import { buildCompactCompletionEvent } from "./utils/compactCompletion";
 import { findLatestCompactSummary } from "./utils/compactSummaryLookup";
+import { noteClaudeLogin } from "@/agent/agentQuotas";
 
 export { ClaudeResumeUnavailableError } from "./utils/claudeResumeUnavailableError";
 
@@ -258,6 +259,7 @@ export async function claudeRemote(opts: {
     const pushedUuids = new Set<string>();
     const pushUserMessage = (content: string, uuid: string = randomUUID()) => {
         pushedUuids.add(uuid);
+        noteClaudeLogin();
         messages.push({ type: 'user', uuid, message: { role: 'user', content } });
         return uuid;
     };

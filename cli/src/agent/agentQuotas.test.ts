@@ -515,7 +515,7 @@ process.exit(2)
     it('prefers get_usage windows over live rate_limit_event observations and keeps the rest', async () => {
         const hapiHome = mkdtempSync(join(tmpdir(), 'hapi-usage-probe-'))
         try {
-            const env = { HAPI_HOME: hapiHome }
+            const env = { HOME: hapiHome, HAPI_HOME: hapiHome }
             const resetSec = Math.floor(Date.now() / 1000) + 3600
             recordClaudeRateLimitEvent({
                 status: 'allowed_warning',
@@ -538,8 +538,8 @@ process.exit(2)
                 account: { email: 'userA@example.com', subscriptionType: 'Claude Pro' },
                 statusRows: new Map([['Email', 'userA@example.com']]),
                 rateLimits: {
-                    five_hour: { utilization: 12, resets_at: '2026-11-16T18:00:00Z' },
-                    seven_day: { utilization: 40, resets_at: '2026-11-19T16:00:00Z' }
+                    five_hour: { utilization: 12, resets_at: new Date(resetSec * 1000).toISOString() },
+                    seven_day: { utilization: 40, resets_at: new Date((resetSec + 86_400) * 1000).toISOString() }
                 }
             }))
 
@@ -551,6 +551,55 @@ process.exit(2)
                 ['claude-seven_day', 40],
                 ['claude-seven_day_opus', 50]
             ])
+        } finally {
+            rmSync(hapiHome, { recursive: true, force: true })
+        }
+    })
+
+    it('reports both windows of a long-lived token from an allowed rate_limit_event', async () => {
+        const hapiHome = mkdtempSync(join(tmpdir(), 'hapi-usage-token-'))
+        try {
+            const env = { HAPI_HOME: hapiHome, CLAUDE_CODE_OAUTH_TOKEN: 'long-lived-token' }
+            const fiveHourReset = Math.floor(Date.now() / 1000) + 3600
+            const weekReset = fiveHourReset + 86_400
+            const event = {
+                status: 'allowed',
+                rateLimitType: 'five_hour',
+                resetsAt: fiveHourReset,
+                unifiedWindows: {
+                    five_hour: { utilization: 0.37, resetsAt: fiveHourReset, status: 'allowed' },
+                    seven_day: { utilization: 0.05, resetsAt: weekReset, status: 'allowed' }
+                }
+            }
+            recordClaudeRateLimitEvent(event, env)
+
+            vi.spyOn(agentAvailability, 'getAgentAvailability').mockImplementation((agent) => ({
+                agent,
+                available: agent === 'claude'
+            }))
+            _setClaudeStatusProbeForTests(async () => ({
+                account: { tokenSource: 'CLAUDE_CODE_OAUTH_TOKEN', apiProvider: 'firstParty' },
+                statusRows: new Map([['Auth token', 'CLAUDE_CODE_OAUTH_TOKEN']]),
+                rateLimits: null
+            }))
+
+            const claude = await probeClaudeQuota(env)
+            expect(claude.status).toBe('ok')
+            expect(claude.buckets.map((bucket) => [bucket.id, bucket.usedPercent, bucket.resetsAt])).toEqual(expect.arrayContaining([
+                ['claude-five_hour', 37, fiveHourReset * 1000],
+                ['claude-seven_day', 5, weekReset * 1000]
+            ]))
+            expect(claude.buckets).toHaveLength(2)
+
+            // Another token on the same machine must not see these numbers.
+            const other = await probeClaudeQuota({ ...env, CLAUDE_CODE_OAUTH_TOKEN: 'another-token' })
+            expect(other.buckets).toEqual([])
+
+            // The window that was refused is full, whatever its own entry says.
+            recordClaudeRateLimitEvent({ ...event, status: 'rejected' }, env)
+            const rejected = await probeClaudeQuota(env)
+            expect(rejected.buckets.find((bucket) => bucket.id === 'claude-five_hour')?.usedPercent).toBe(100)
+            expect(rejected.buckets.find((bucket) => bucket.id === 'claude-seven_day')?.usedPercent).toBe(5)
         } finally {
             rmSync(hapiHome, { recursive: true, force: true })
         }
@@ -639,7 +688,7 @@ process.exit(2)
         expect(claude.status).toBe('unavailable')
     })
 
-    it('shares live quota observations across process boundaries, isolates session credentials, and binds to the producing session account across switches', async () => {
+    it('shares live quota observations across process boundaries, isolates session credentials, and follows a login change of a running session', async () => {
         const hapiHome = mkdtempSync(join(tmpdir(), 'hapi-live-quotas-'))
         try {
             const runnerEnv = { HOME: hapiHome, HAPI_HOME: hapiHome }
@@ -725,53 +774,36 @@ process.exit(2)
             expect(claudeFirst?.buckets[0]?.usedPercent).toBe(40)
             expect(claudeFirst?.buckets[0]?.remainingPercent).toBe(60)
 
-            // 3. Switch machine default Claude account to userB@example.com while a userA session is still running
-            const lateSessionAScript = `
+            // 3. The login changes to userB while a userA session is still running
+            const switchedSessionScript = `
                 import { writeFileSync } from 'node:fs';
                 import { join } from 'node:path';
                 import { SDKToLogConverter } from './src/claude/utils/sdkToLogConverter.ts';
-                // Session A starts while HOME/.claude.json is still userA@example.com
-                const converterA = new SDKToLogConverter({
+                const converter = new SDKToLogConverter({
                     sessionId: 'session-a-long-running',
                     cwd: process.cwd()
                 });
-                // Host config then switches to userB@example.com
+                converter.updateAccountIdentity('acct:usera@example.com');
+                const report = (utilization, resetsAt) => converter.convert({
+                    type: 'rate_limit_event',
+                    rate_limit_info: {
+                        status: 'allowed',
+                        rateLimitType: 'five_hour',
+                        resetsAt,
+                        unifiedWindows: { five_hour: { utilization, resetsAt, status: 'allowed' } }
+                    }
+                });
+                report(0.7, ${resetSec});
                 writeFileSync(
                     join(process.env.HOME, '.claude.json'),
                     JSON.stringify({ oauthAccount: { emailAddress: 'userB@example.com' } }),
                     'utf8'
                 );
-                // Session A emits a new event after the switch; it must stay bound to userA
-                converterA.convert({
-                    type: 'rate_limit_event',
-                    rate_limit_info: {
-                        status: 'allowed',
-                        rateLimitType: 'five_hour',
-                        utilization: 0.75,
-                        resetsAt: ${resetSec}
-                    }
-                });
+                // The response to a request sent before the login changed
+                report(0.75, ${resetSec});
+                report(0.1, ${resetSec + 600});
             `
-            _resetAgentQuotasCacheForTests()
-            vi.spyOn(agentAvailability, 'getAgentAvailability').mockImplementation((agent) => ({
-                agent,
-                available: agent === 'claude'
-            }))
-            _setClaudeStatusProbeForTests(async () => ({
-                account: { email: 'userB@example.com', subscriptionType: 'Claude Pro' },
-                statusRows: new Map([
-                    ['Email', 'userB@example.com'],
-                    ['Login method', 'Claude Pro Account']
-                ])
-            }))
-
-            // Runner probes userB first
-            const beforeLateEvent = await probeClaudeQuota(runnerEnv)
-            expect(beforeLateEvent.accountLabel).toBe('userB@example.com')
-            expect(beforeLateEvent.buckets).toEqual([])
-
-            // Then the still-running userA session emits its late event after runner probed userB
-            const lateRes = spawnSync('bun', ['-e', lateSessionAScript], {
+            const switchedRes = spawnSync('bun', ['-e', switchedSessionScript], {
                 cwd: process.cwd(),
                 env: {
                     PATH: process.env.PATH,
@@ -780,25 +812,17 @@ process.exit(2)
                 },
                 encoding: 'utf8'
             })
-            expect(lateRes.status).toBe(0)
+            expect(switchedRes.status).toBe(0)
 
-            // Probing userB still must NOT inherit session A's late event
-            const afterLateEventB = await probeClaudeQuota(runnerEnv)
-            expect(afterLateEventB.accountLabel).toBe('userB@example.com')
-            expect(afterLateEventB.buckets).toEqual([])
-
-            // Probing userA sees the updated 75% bucket
-            _setClaudeStatusProbeForTests(async () => ({
-                account: { email: 'userA@example.com', subscriptionType: 'Claude Max' },
-                statusRows: new Map([
-                    ['Email', 'userA@example.com'],
-                    ['Login method', 'Claude Max Account']
-                ])
-            }))
-            const afterLateEventA = await probeClaudeQuota(runnerEnv)
-            expect(afterLateEventA.accountLabel).toBe('userA@example.com')
-            expect(afterLateEventA.buckets).toHaveLength(1)
-            expect(afterLateEventA.buckets[0]?.usedPercent).toBe(75)
+            for (const [email, usedPercent] of [['userB@example.com', 10], ['userA@example.com', 70]] as const) {
+                _setClaudeStatusProbeForTests(async () => ({
+                    account: { email, subscriptionType: 'Claude Pro' },
+                    statusRows: new Map([['Email', email]])
+                }))
+                const account = await probeClaudeQuota(runnerEnv)
+                expect(account.accountLabel).toBe(email)
+                expect(account.buckets.map((bucket) => bucket.usedPercent)).toEqual([usedPercent])
+            }
         } finally {
             rmSync(hapiHome, { recursive: true, force: true })
         }
@@ -880,7 +904,7 @@ process.exit(2)
     it('marks Claude window as exhausted when a rejected rate_limit_event omits utilization after a warning', async () => {
         const hapiHome = mkdtempSync(join(tmpdir(), 'hapi-rejected-quota-'))
         try {
-            const env = { HAPI_HOME: hapiHome }
+            const env = { HOME: hapiHome, HAPI_HOME: hapiHome }
             const resetSec = Math.floor(Date.now() / 1000) + 3600
 
             recordClaudeRateLimitEvent({

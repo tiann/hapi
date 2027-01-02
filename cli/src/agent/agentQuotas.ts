@@ -2,7 +2,8 @@ import { spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { dirname, isAbsolute, join } from 'node:path'
+import { isDeepStrictEqual } from 'node:util'
 import type {
     AgentQuotaAccount,
     AgentQuotaBucket,
@@ -42,7 +43,16 @@ const CLAUDE_INIT_REQ_ID = 'hapi-claude-quota-init'
 const CLAUDE_STATUS_REQ_ID = 'hapi-claude-quota-status'
 const CLAUDE_USAGE_REQ_ID = 'hapi-claude-quota-usage'
 // Plan windows read from the CLI `get_usage` control request, in display order.
-const CLAUDE_USAGE_WINDOW_KEYS = ['five_hour', 'seven_day'] as const
+const CLAUDE_USAGE_WINDOW_KEYS: readonly string[] = ['five_hour', 'seven_day']
+// `get_usage` asks an endpoint that refuses a login for a while after about 30 requests
+// an hour, also for `/usage` and other tools. Running sessions report the same windows
+// for free, so an ordinary poll only asks when their values are older than this.
+const CLAUDE_USAGE_MAX_AGE_MS = 15 * 60_000
+// Claude uses its last answer again for this long before it asks the endpoint.
+const CLAUDE_USAGE_REUSE_MS = 60_000
+// For how long after a login change a response can be for a request from before. No request
+// waits that long.
+const CLAUDE_LATE_RESPONSE_MAX_AGE_MS = 24 * 60 * 60_000
 
 type RecordValue = Record<string, unknown>
 
@@ -198,6 +208,7 @@ type LiveClaudeBucketRecord = AgentQuotaBucket & {
 type PersistedLiveQuotaState = {
     codexUpdatedAt?: number
     claudeBuckets?: Record<string, LiveClaudeBucketRecord>
+    claudeAnswers?: Record<string, LiveClaudeBucketRecord[]>
     agyTierLabel?: string | null
     agyUpdatedAt?: number
 }
@@ -205,6 +216,12 @@ type PersistedLiveQuotaState = {
 let cachedResponse: { startedAt: number; expiresAt: number; response: AgentQuotasResponse } | null = null
 let inflightPromise: Promise<AgentQuotasResponse> | null = null
 const liveClaudeBuckets = new Map<string, LiveClaudeBucketRecord>()
+// The windows of the last `get_usage` answer per account, and when it was last asked for.
+const liveClaudeAnswers = new Map<string, LiveClaudeBucketRecord[]>()
+const claudeAskedAt = new Map<string, number>()
+let claudeLoginKey: string | null = null
+// When this process noticed the change away from each earlier login.
+const earlierClaudeLogins = new Map<string, number>()
 let liveAgyTierLabel: string | null = null
 // The latest finished read, good or failed, reused by ordinary polls until it expires.
 // `late` marks one that a request gave up waiting for; it is kept for the next refresh.
@@ -247,7 +264,7 @@ export function resolveClaudeEnvCredentialKey(env: NodeJS.ProcessEnv = process.e
     return `cred:${shortHash(token)}`
 }
 
-function normalizeClaudeAccountKey(rawIdentity: string | null | undefined): string | null {
+export function normalizeClaudeAccountKey(rawIdentity: string | null | undefined): string | null {
     const trimmed = asNonEmptyString(rawIdentity)
     if (!trimmed) return null
     const lower = trimmed.toLowerCase()
@@ -268,7 +285,8 @@ function normalizeClaudeAccountKey(rawIdentity: string | null | undefined): stri
     return `acct:${lower}`
 }
 
-function readClaudeConfigAccountKey(env: NodeJS.ProcessEnv = process.env): string | null {
+/** Claude's config file, the first one with a login. */
+function readClaudeConfig(env: NodeJS.ProcessEnv): RecordValue | null {
     const configDir = asNonEmptyString(env.CLAUDE_CONFIG_DIR)
     const home = asNonEmptyString(env.HOME) ?? (env.VITEST === 'true' ? null : homedir())
     const candidates: string[] = []
@@ -281,13 +299,8 @@ function readClaudeConfigAccountKey(env: NodeJS.ProcessEnv = process.env): strin
     for (const filePath of candidates) {
         if (!existsSync(filePath)) continue
         try {
-            const parsed = asRecord(JSON.parse(readFileSync(filePath, 'utf8')))
-            const oauthAccount = asRecord(parsed?.oauthAccount)
-            const identity = asNonEmptyString(oauthAccount?.emailAddress)
-                ?? asNonEmptyString(oauthAccount?.accountUuid)
-            if (identity) {
-                return `acct:${identity.toLowerCase()}`
-            }
+            const config = asRecord(JSON.parse(readFileSync(filePath, 'utf8')))
+            if (asRecord(config?.oauthAccount)) return config
         } catch {
             // Ignore malformed config file
         }
@@ -295,16 +308,33 @@ function readClaudeConfigAccountKey(env: NodeJS.ProcessEnv = process.env): strin
     return null
 }
 
+function readClaudeConfigAccountKey(env: NodeJS.ProcessEnv): string | null {
+    const oauthAccount = asRecord(readClaudeConfig(env)?.oauthAccount)
+    const identity = asNonEmptyString(oauthAccount?.emailAddress)
+        ?? asNonEmptyString(oauthAccount?.accountUuid)
+    if (!identity) return null
+    // One login can be in several organizations, each with its own limits.
+    const organization = asNonEmptyString(oauthAccount?.organizationUuid)
+    return `acct:${identity}${organization ? ` org:${organization}` : ''}`.toLowerCase()
+}
+
+/** The login from Claude's config file, or null when a token or an endpoint decides the account. */
+function readClaudeLoginKey(env: NodeJS.ProcessEnv, explicit: string | null): string | null {
+    if (resolveClaudeEnvCredentialKey(env) || (explicit && !explicit.startsWith('acct:'))) return null
+    return readClaudeConfigAccountKey(env)
+}
+
 export function resolveClaudeSessionAccountKey(
     env: NodeJS.ProcessEnv = process.env,
     explicitIdentity?: string | null
 ): string | null {
     const explicit = normalizeClaudeAccountKey(explicitIdentity)
+    // A running Claude follows a login change, so the account it reported at its start can be outdated.
+    const loginKey = readClaudeLoginKey(env, explicit)
+    if (loginKey) return loginKey
     if (explicit) return explicit
     const envCredKey = resolveClaudeEnvCredentialKey(env)
     if (envCredKey) return envCredKey
-    const configKey = readClaudeConfigAccountKey(env)
-    if (configKey) return configKey
     const baseUrl = asNonEmptyString(env.ANTHROPIC_BASE_URL)
     if (baseUrl) return `url:${baseUrl.toLowerCase()}`
     return null
@@ -353,6 +383,7 @@ function readPersistedLiveQuotaState(env: NodeJS.ProcessEnv = process.env): Pers
     let agyTierLabel: string | null = null
     let agyUpdatedAt: number | undefined
     const claudeBuckets: Record<string, LiveClaudeBucketRecord> = {}
+    const claudeAnswers: Record<string, LiveClaudeBucketRecord[]> = {}
 
     try {
         const files = readdirSync(dirPath)
@@ -383,6 +414,9 @@ function readPersistedLiveQuotaState(env: NodeJS.ProcessEnv = process.env): Pers
                             claudeBuckets[compKey] = bucket
                         }
                     }
+                } else if (name.startsWith('claude-usage-') && Array.isArray(parsed.windows)) {
+                    const windows = parsed.windows.flatMap((entry) => parsePersistedClaudeBucket(entry) ?? [])
+                    if (windows.length > 0) claudeAnswers[windows[0].accountKey] = windows
                 }
             } catch {
                 // Ignore individual file parse errors
@@ -392,7 +426,7 @@ function readPersistedLiveQuotaState(env: NodeJS.ProcessEnv = process.env): Pers
         // Ignore directory read errors
     }
 
-    return { codexUpdatedAt, claudeBuckets, agyTierLabel, agyUpdatedAt }
+    return { codexUpdatedAt, claudeBuckets, claudeAnswers, agyTierLabel, agyUpdatedAt }
 }
 
 function getLatestLiveQuotaUpdateAt(env: NodeJS.ProcessEnv = process.env): number {
@@ -439,6 +473,91 @@ function describeClaudeRateLimitWindow(rateLimitType: string): { window: string;
     return { window, label }
 }
 
+type ClaudeWindowObservation = {
+    rateLimitType: string
+    usedPercent: number
+    resetsAt: number | null
+}
+
+/**
+ * Follow the login a running session uses. Called for each prompt, turn start and event, so
+ * that a change before the first response is noticed too.
+ */
+export function noteClaudeLogin(
+    env: NodeJS.ProcessEnv = process.env,
+    accountIdentity?: string | null
+): string | null {
+    const accountKey = readClaudeLoginKey(env, normalizeClaudeAccountKey(accountIdentity))
+    if (!accountKey) return null
+    if (claudeLoginKey && claudeLoginKey !== accountKey) earlierClaudeLogins.set(claudeLoginKey, Date.now())
+    earlierClaudeLogins.delete(accountKey)
+    claudeLoginKey = accountKey
+    return accountKey
+}
+
+type ClaudeWindow = Pick<LiveClaudeBucketRecord, 'rateLimitType' | 'resetsAt'>
+
+/**
+ * Whether windows are from the same account as the known ones, null if nothing tells. A
+ * running window keeps its reset time, but the usage endpoint can give it a moment early.
+ */
+function matchClaudeWindows(windows: ClaudeWindow[], known: ClaudeWindow[]): boolean | null {
+    const now = Date.now()
+    const matches = windows.flatMap(({ rateLimitType, resetsAt }) => {
+        const knownReset = known.find((entry) => entry.rateLimitType === rateLimitType)?.resetsAt
+        return resetsAt && resetsAt > now && knownReset ? [Math.abs(resetsAt - knownReset) < 60_000] : []
+    })
+    return matches.length > 0 ? matches.every(Boolean) : null
+}
+
+/** Whether a response with these windows can be for a request sent with an earlier login. */
+function canBeEarlierLogin(persisted: PersistedLiveQuotaState, loginKey: string, windows: ClaudeWindow[]): boolean {
+    const now = Date.now()
+    const earlierKeys = [...earlierClaudeLogins]
+        .filter(([, leftAt]) => now - leftAt < CLAUDE_LATE_RESPONSE_MAX_AGE_MS)
+        .map(([accountKey]) => accountKey)
+    const matches = (accountKey: string) => (
+        matchClaudeWindows(windows, pickActiveClaudeRecords(listClaudeRecords(persisted, new Set([accountKey]))))
+    )
+    return earlierKeys.some((accountKey) => matches(accountKey) ?? matches(loginKey) !== true)
+}
+
+/**
+ * Windows Claude attaches to every `rate_limit_event`, also while the status is
+ * plainly `allowed` and the top level has no utilization. With a long-lived
+ * token this is the only source: `get_usage` has no rate limits there.
+ */
+function readClaudeUnifiedWindows(value: unknown): ClaudeWindowObservation[] {
+    const windows = asRecord(value)
+    if (!windows) return []
+    const observations: ClaudeWindowObservation[] = []
+    for (const rateLimitType of CLAUDE_USAGE_WINDOW_KEYS) {
+        const entry = asRecord(windows[rateLimitType])
+        const utilization = asFiniteNumber(entry?.utilization)
+        if (!entry || utilization === null) continue
+        observations.push({
+            rateLimitType,
+            // Always a fraction here, slightly above 1 when over the limit.
+            usedPercent: clampPercent(utilization * 100),
+            resetsAt: normalizeResetTimestampMs(entry.resetsAt)
+        })
+    }
+    return observations
+}
+
+function readClaudeTopLevelWindow(record: RecordValue): ClaudeWindowObservation | null {
+    const rejected = asNonEmptyString(record.status)?.toLowerCase() === 'rejected'
+    const utilization = asFiniteNumber(record.utilization)
+    if (!rejected && utilization === null) return null
+    return {
+        rateLimitType: asNonEmptyString(record.rateLimitType) ?? 'default',
+        usedPercent: rejected || utilization === null
+            ? 100
+            : clampPercent(utilization <= 1 ? utilization * 100 : utilization),
+        resetsAt: normalizeResetTimestampMs(record.resetsAt)
+    }
+}
+
 export function recordClaudeRateLimitEvent(
     info: unknown,
     env: NodeJS.ProcessEnv = process.env,
@@ -446,54 +565,63 @@ export function recordClaudeRateLimitEvent(
 ): void {
     const record = asRecord(info)
     if (!record) return
-    const status = asNonEmptyString(record.status)?.toLowerCase()
-    const rawUtilization = asFiniteNumber(record.utilization)
-    const effectiveUtilization = status === 'rejected'
-        ? (rawUtilization !== null ? Math.max(1, rawUtilization) : 1)
-        : rawUtilization
-    if (effectiveUtilization === null) return
+    const unifiedWindows = readClaudeUnifiedWindows(record.unifiedWindows)
+    const observations = new Map(unifiedWindows.map((observation) => [observation.rateLimitType, observation]))
+    // The top level describes the window that decided the status, so it wins.
+    const topLevel = readClaudeTopLevelWindow(record)
+    // Claude keeps a warning there from an earlier response, even after a switch to an account
+    // without that window. The windows of the current response then lack it.
+    const isLeftover = topLevel !== null
+        && asRecord(record.unifiedWindows) !== null
+        && CLAUDE_USAGE_WINDOW_KEYS.includes(topLevel.rateLimitType)
+        && !observations.has(topLevel.rateLimitType)
+    if (topLevel && !isLeftover) {
+        const sameWindow = observations.get(topLevel.rateLimitType)
+        observations.set(topLevel.rateLimitType, {
+            ...topLevel,
+            resetsAt: topLevel.resetsAt ?? sameWindow?.resetsAt ?? null
+        })
+    }
+    if (observations.size === 0) return
 
-    const rateLimitType = asNonEmptyString(record.rateLimitType) ?? 'default'
     const explicitAccount = accountIdentity
         ?? asNonEmptyString(record.accountEmail)
         ?? asNonEmptyString(record.email)
-    const accountKey = resolveClaudeSessionAccountKey(env, explicitAccount)
+    const loginKey = noteClaudeLogin(env, explicitAccount)
+    const accountKey = loginKey ?? resolveClaudeSessionAccountKey(env, explicitAccount)
     cachedResponse = null
     if (!accountKey) {
         return
     }
-    const compKey = claudeBucketCompositeKey(accountKey, rateLimitType)
+    // Older CLIs only report the top level.
+    const reported = unifiedWindows.length > 0 ? unifiedWindows : [...observations.values()]
+    const persisted = readPersistedLiveQuotaState(env)
+    if (loginKey && canBeEarlierLogin(persisted, loginKey, reported)) return
 
-    const existingInMemory = liveClaudeBuckets.get(compKey)
-    const existingPersisted = readPersistedLiveQuotaState(env).claudeBuckets?.[compKey]
-    const resetsAt = normalizeResetTimestampMs(record.resetsAt)
-        ?? existingInMemory?.resetsAt
-        ?? existingPersisted?.resetsAt
-        ?? null
-
-    const usedPercent = status === 'rejected'
-        ? 100
-        : clampPercent(effectiveUtilization <= 1 ? effectiveUtilization * 100 : effectiveUtilization)
-    const remainingPercent = clampPercent(100 - usedPercent)
-    const { window, label } = describeClaudeRateLimitWindow(rateLimitType)
-
-    const bucketRecord: LiveClaudeBucketRecord = {
-        id: `claude-${rateLimitType}`,
-        label,
-        group: null,
-        window,
-        usedPercent,
-        remainingPercent,
-        resetsAt,
-        updatedAt: Date.now(),
-        accountKey,
-        rateLimitType
-    }
-    liveClaudeBuckets.set(compKey, bucketRecord)
-    cachedResponse = null
     const dirPath = resolveLiveQuotaStateDir(env)
-    if (dirPath) {
-        writeAtomicJsonFile(join(dirPath, claudeBucketFileName(accountKey, rateLimitType)), bucketRecord)
+    const persistedBuckets = persisted.claudeBuckets
+    for (const { rateLimitType, usedPercent, resetsAt } of observations.values()) {
+        const compKey = claudeBucketCompositeKey(accountKey, rateLimitType)
+        const { window, label } = describeClaudeRateLimitWindow(rateLimitType)
+        const bucketRecord: LiveClaudeBucketRecord = {
+            id: `claude-${rateLimitType}`,
+            label,
+            group: null,
+            window,
+            usedPercent,
+            remainingPercent: clampPercent(100 - usedPercent),
+            resetsAt: resetsAt
+                ?? liveClaudeBuckets.get(compKey)?.resetsAt
+                ?? persistedBuckets?.[compKey]?.resetsAt
+                ?? null,
+            updatedAt: Date.now(),
+            accountKey,
+            rateLimitType
+        }
+        liveClaudeBuckets.set(compKey, bucketRecord)
+        if (dirPath) {
+            writeAtomicJsonFile(join(dirPath, claudeBucketFileName(accountKey, rateLimitType)), bucketRecord)
+        }
     }
 }
 
@@ -1028,7 +1156,11 @@ export function parseClaudeQuotaControlLine(
     return none
 }
 
-function runClaudeStatusProbe(executable: string, env: NodeJS.ProcessEnv): Promise<ClaudeControlProbeResult> {
+function runClaudeStatusProbe(
+    executable: string,
+    env: NodeJS.ProcessEnv,
+    readUsage: boolean
+): Promise<ClaudeControlProbeResult> {
     const args = [
         '--print',
         '--input-format', 'stream-json',
@@ -1054,7 +1186,7 @@ function runClaudeStatusProbe(executable: string, env: NodeJS.ProcessEnv): Promi
         }
         let initDone = false
         let statusDone = false
-        let usageDone = false
+        let usageDone = !readUsage
         let stdoutBuffer = ''
         let stderr = ''
         let settled = false
@@ -1118,7 +1250,9 @@ function runClaudeStatusProbe(executable: string, env: NodeJS.ProcessEnv): Promi
         child.stdin?.write(
             `${JSON.stringify({ type: 'control_request', request_id: CLAUDE_INIT_REQ_ID, request: { subtype: 'initialize' } })}\n`
             + `${JSON.stringify({ type: 'control_request', request_id: CLAUDE_STATUS_REQ_ID, request: { subtype: 'get_status' } })}\n`
-            + `${JSON.stringify({ type: 'control_request', request_id: CLAUDE_USAGE_REQ_ID, request: { subtype: 'get_usage', skip_behaviors: true } })}\n`
+            + (readUsage
+                ? `${JSON.stringify({ type: 'control_request', request_id: CLAUDE_USAGE_REQ_ID, request: { subtype: 'get_usage', skip_behaviors: true } })}\n`
+                : '')
         )
     })
 }
@@ -1136,61 +1270,127 @@ function computeProbedClaudeAccountKey(params: {
     return null
 }
 
-export function getActiveClaudeBuckets(
-    env: NodeJS.ProcessEnv = process.env,
-    allowedAccountKeys?: ReadonlySet<string>
-): AgentQuotaBucket[] {
-    const now = Date.now()
-    const defaultSessionKey = resolveClaudeSessionAccountKey(env)
-    const effectiveAllowed = allowedAccountKeys
-        ?? (defaultSessionKey ? new Set([defaultSessionKey]) : new Set<string>())
-    if (effectiveAllowed.size === 0) return []
-    const byRateLimitType = new Map<string, LiveClaudeBucketRecord>()
-    const persisted = readPersistedLiveQuotaState(env)
-
-    const consider = (compKey: string, entry: LiveClaudeBucketRecord) => {
-        if (!effectiveAllowed.has(entry.accountKey)) return
-        if (entry.resetsAt && entry.resetsAt <= now) {
-            liveClaudeBuckets.delete(compKey)
-            return
-        }
-        const existing = byRateLimitType.get(entry.rateLimitType)
-        if (!existing || entry.updatedAt >= existing.updatedAt) {
-            byRateLimitType.set(entry.rateLimitType, entry)
-        }
-    }
-
-    if (persisted.claudeBuckets) {
-        for (const [compKey, entry] of Object.entries(persisted.claudeBuckets)) {
-            consider(compKey, entry)
-        }
-    }
-    for (const [compKey, entry] of liveClaudeBuckets.entries()) {
-        consider(compKey, entry)
-    }
-
-    const buckets: AgentQuotaBucket[] = []
-    for (const entry of byRateLimitType.values()) {
-        const {
-            updatedAt: _updatedAt,
-            accountKey: _accountKey,
-            rateLimitType: _rateLimitType,
-            ...bucket
-        } = entry
-        buckets.push(bucket)
-    }
-    return buckets
+/** The last `get_usage` answer. Sessions and a restarted runner have it from the shared folder. */
+function getClaudeAnswer(accountKey: string, persisted: PersistedLiveQuotaState): LiveClaudeBucketRecord[] {
+    return liveClaudeAnswers.get(accountKey) ?? persisted.claudeAnswers?.[accountKey] ?? []
 }
 
-let claudeStatusProbeOverrideForTests: ((executable: string, env: NodeJS.ProcessEnv) => Promise<ClaudeControlProbeResult>) | null = null
+/** The values of these accounts from events and `get_usage` answers, also of windows that have reset. */
+function listClaudeRecords(
+    persisted: PersistedLiveQuotaState,
+    accountKeys: ReadonlySet<string>
+): LiveClaudeBucketRecord[] {
+    const answered = [...accountKeys].flatMap((accountKey) => getClaudeAnswer(accountKey, persisted))
+    const answeredAt = Math.max(0, ...answered.map((entry) => entry.updatedAt))
+    return [
+        ...Object.values(persisted.claudeBuckets ?? {}),
+        ...liveClaudeBuckets.values(),
+        ...answered
+    ].filter((entry) => accountKeys.has(entry.accountKey) && (
+        // An answer lists all plan windows, so an older value is void even if the answer lacks its window.
+        entry.updatedAt >= answeredAt || !CLAUDE_USAGE_WINDOW_KEYS.includes(entry.rateLimitType)
+    ))
+}
 
-export function _setClaudeStatusProbeForTests(
-    fn: ((executable: string, env: NodeJS.ProcessEnv) => Promise<ClaudeControlProbeResult>) | null
-): void {
+/** The newest value of each window that has not reset since, plan windows first. */
+function pickActiveClaudeRecords(records: LiveClaudeBucketRecord[]): LiveClaudeBucketRecord[] {
+    const now = Date.now()
+    const newest = new Map<string, LiveClaudeBucketRecord>()
+    for (const entry of records) {
+        if (entry.resetsAt && entry.resetsAt <= now) continue
+        const existing = newest.get(entry.rateLimitType)
+        if (!existing || entry.updatedAt >= existing.updatedAt) {
+            newest.set(entry.rateLimitType, entry)
+        }
+    }
+    return [
+        ...CLAUDE_USAGE_WINDOW_KEYS.flatMap((key) => newest.get(key) ?? []),
+        ...[...newest.values()].filter((entry) => !CLAUDE_USAGE_WINDOW_KEYS.includes(entry.rateLimitType))
+    ]
+}
+
+function toClaudeBuckets(records: LiveClaudeBucketRecord[]): AgentQuotaBucket[] {
+    return records.map(({
+        updatedAt: _updatedAt,
+        accountKey: _accountKey,
+        rateLimitType: _rateLimitType,
+        ...bucket
+    }) => bucket)
+}
+
+/**
+ * The last answer Claude stored. It uses it again for a minute, and for an hour when the
+ * endpoint refuses, and reports success each time.
+ */
+function readClaudeStoredUsage(env: NodeJS.ProcessEnv): { storedAt: number; buckets: AgentQuotaBucket[] } | null {
+    const stored = asRecord(readClaudeConfig(env)?.cachedUsageUtilization)
+    const storedAt = asFiniteNumber(stored?.fetchedAtMs)
+    return storedAt === null ? null : { storedAt, buckets: extractClaudeUsageBuckets(stored?.utilization) }
+}
+
+/** Remember an answer. Two reads can overlap, such as a refresh and a poll; the later one counts. */
+function storeClaudeAnswer(env: NodeJS.ProcessEnv, accountKey: string, windows: LiveClaudeBucketRecord[]): void {
+    const last = liveClaudeAnswers.get(accountKey)
+    if (last && last[0].updatedAt > windows[0].updatedAt) return
+    liveClaudeAnswers.set(accountKey, windows)
+    const dirPath = resolveLiveQuotaStateDir(env)
+    if (dirPath) {
+        writeAtomicJsonFile(join(dirPath, `claude-usage-${shortHash(accountKey)}.json`), { windows })
+    }
+}
+
+/** Remember when an account was asked. Overlapping reads can end in any order. */
+function noteClaudeUsageRead(accountKey: string, askedAt: number): void {
+    claudeAskedAt.set(accountKey, Math.max(askedAt, claudeAskedAt.get(accountKey) ?? 0))
+}
+
+function needsClaudeUsageRead(env: NodeJS.ProcessEnv, accountKey: string): boolean {
+    const now = Date.now()
+    const persisted = readPersistedLiveQuotaState(env)
+    const records = listClaudeRecords(persisted, new Set([accountKey]))
+        .filter((entry) => CLAUDE_USAGE_WINDOW_KEYS.includes(entry.rateLimitType))
+    // After an answer, only the windows in it or in later events belong to the plan.
+    const windows = getClaudeAnswer(accountKey, persisted).length > 0
+        ? new Set(records.map((entry) => entry.rateLimitType))
+        : new Set(CLAUDE_USAGE_WINDOW_KEYS)
+    const recent = pickActiveClaudeRecords(records).filter((entry) => now - entry.updatedAt < CLAUDE_USAGE_MAX_AGE_MS)
+    if (recent.length === windows.size) return false
+
+    // A failed read counts too, it may have been one request too many. Only a reset makes the
+    // last values wrong at once.
+    const askedAt = claudeAskedAt.get(accountKey) ?? 0
+    const hasResetSince = records.some(({ resetsAt }) => resetsAt && resetsAt > askedAt && resetsAt <= now)
+    return hasResetSince || now - askedAt >= CLAUDE_USAGE_MAX_AGE_MS
+}
+
+/** The age of the plan windows, if a request should have got newer ones. */
+function describeClaudeUsageAge(records: LiveClaudeBucketRecord[], requestedAt: number, refresh: boolean): string | null {
+    const ageMs = Math.max(0, ...records
+        .filter((entry) => CLAUDE_USAGE_WINDOW_KEYS.includes(entry.rateLimitType))
+        .map((entry) => requestedAt - entry.updatedAt))
+    if (ageMs < (refresh ? CACHE_TTL_MS : CLAUDE_USAGE_MAX_AGE_MS)) return null
+    const minutes = Math.max(1, Math.round(ageMs / 60_000))
+    const age = minutes < 120 ? `${minutes} min` : `${Math.round(minutes / 60)} h`
+    return `Read about ${age} ago; Claude gave no newer values`
+}
+
+let claudeStatusProbeOverrideForTests: typeof runClaudeStatusProbe | null = null
+
+export function _setClaudeStatusProbeForTests(fn: typeof runClaudeStatusProbe | null): void {
     claudeStatusProbeOverrideForTests = fn
 }
 
-export async function probeClaudeQuota(env: NodeJS.ProcessEnv = process.env): Promise<AgentQuotaAccount> {
+/** The probe runs in the home directory, so its Claude looks for a relative config directory there. */
+function resolveClaudeProbeEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+    const configDir = asNonEmptyString(env.CLAUDE_CONFIG_DIR)
+    return configDir && !isAbsolute(configDir) ? { ...env, CLAUDE_CONFIG_DIR: join(homedir(), configDir) } : env
+}
+
+export async function probeClaudeQuota(
+    runnerEnv: NodeJS.ProcessEnv = process.env,
+    options?: { refresh?: boolean }
+): Promise<AgentQuotaAccount> {
+    const env = resolveClaudeProbeEnv(runnerEnv)
     const updatedAt = Date.now()
     const availability = getAgentAvailability('claude', env)
     if (!availability.available) {
@@ -1203,10 +1403,28 @@ export async function probeClaudeQuota(env: NodeJS.ProcessEnv = process.env): Pr
         }
     }
 
+    const sessionAccountKey = resolveClaudeSessionAccountKey(env) ?? ''
+    const refresh = options?.refresh === true
+    const readUsage = refresh || needsClaudeUsageRead(env, sessionAccountKey)
+    const storedBefore = readClaudeStoredUsage(env)
     try {
         const probeRunner = claudeStatusProbeOverrideForTests ?? runClaudeStatusProbe
         const executable = claudeStatusProbeOverrideForTests ? 'claude' : getDefaultClaudeCodePath(env)
-        const probe = await probeRunner(executable, env)
+        const probe = await probeRunner(executable, env, readUsage)
+        if ((resolveClaudeSessionAccountKey(env) ?? '') !== sessionAccountKey) {
+            // The login changed meanwhile, so the answer can be for either account.
+            return await probeClaudeQuota(env, options)
+        }
+        const answer = extractClaudeUsageBuckets(probe.rateLimits)
+        // Another read can have replaced the stored values that Claude answered with.
+        const stored = [readClaudeStoredUsage(env), storedBefore]
+            .find((entry) => isDeepStrictEqual(entry?.buckets, answer))
+        const storedAt = stored && stored.storedAt < updatedAt ? stored.storedAt : null
+        // Stored values can be from another organization of the login, and Claude doesn't tell.
+        const usageBuckets = storedAt === null ? answer : []
+        const isReused = storedAt !== null && updatedAt - storedAt < CLAUDE_USAGE_REUSE_MS
+        if (readUsage && !isReused) noteClaudeUsageRead(sessionAccountKey, updatedAt)
+
         const rows = probe.statusRows
         const account = probe.account
 
@@ -1257,26 +1475,29 @@ export async function probeClaudeQuota(env: NodeJS.ProcessEnv = process.env): Pr
         })
         const allowedKeys = new Set<string>()
         if (probedAccountKey) {
-            allowedKeys.add(probedAccountKey)
+            // The probe reports the organization only by name, the session key has its id.
+            const isSessionAccount = sessionAccountKey.split(' org:')[0] === probedAccountKey
+            allowedKeys.add(isSessionAccount ? sessionAccountKey : probedAccountKey)
         }
         const envCredKey = resolveClaudeEnvCredentialKey(env)
         if (envCredKey) {
             allowedKeys.add(envCredKey)
         }
-        if (!probedAccountKey && !envCredKey) {
-            const configKey = readClaudeConfigAccountKey(env)
-            if (configKey) {
-                allowedKeys.add(configKey)
-            }
+        if (allowedKeys.size === 0) {
+            allowedKeys.add(sessionAccountKey)
         }
 
-        // Prefer the CLI's on-demand usage read; keep live rate_limit_event windows it did not report.
-        const usageBuckets = extractClaudeUsageBuckets(probe.rateLimits)
-        const usageBucketIds = new Set(usageBuckets.map((bucket) => bucket.id))
-        const buckets = [
-            ...usageBuckets,
-            ...getActiveClaudeBuckets(env, allowedKeys).filter((bucket) => !usageBucketIds.has(bucket.id))
-        ]
+        if (usageBuckets.length > 0) {
+            const accountKey = allowedKeys.has(sessionAccountKey) ? sessionAccountKey : [...allowedKeys][0]
+            storeClaudeAnswer(env, accountKey, usageBuckets.map((bucket) => ({
+                ...bucket,
+                rateLimitType: bucket.id.replace(/^claude-/, ''),
+                accountKey,
+                updatedAt
+            })))
+        }
+        const records = pickActiveClaudeRecords(listClaudeRecords(readPersistedLiveQuotaState(env), allowedKeys))
+        const buckets = toClaudeBuckets(records)
 
         const isCustomProvider = Boolean(baseUrl) || (apiProvider !== null && apiProvider !== 'firstParty') || (!loginMethod && Boolean(authTokenSource))
         const accountLabel = email ?? baseUrl ?? organization ?? authTokenSource
@@ -1307,15 +1528,20 @@ export async function probeClaudeQuota(env: NodeJS.ProcessEnv = process.env): Pr
             accountLabel,
             planLabel,
             buckets,
-            note: buckets.length === 0 ? 'Quota utilization updates on the next Claude turn' : null,
+            note: buckets.length === 0
+                ? 'Quota utilization updates on the next Claude turn'
+                : describeClaudeUsageAge(records, updatedAt, refresh),
             updatedAt
         }
     } catch (error) {
+        if (readUsage) noteClaudeUsageRead(sessionAccountKey, updatedAt)
         return {
             agent: 'claude',
             available: true,
             status: 'error',
-            buckets: getActiveClaudeBuckets(env),
+            buckets: toClaudeBuckets(pickActiveClaudeRecords(
+                listClaudeRecords(readPersistedLiveQuotaState(env), new Set([sessionAccountKey]))
+            )),
             note: error instanceof Error ? error.message : 'Failed to query Claude status',
             updatedAt
         }
@@ -1351,7 +1577,7 @@ export async function getAgentQuotasResponse(options?: {
         const accounts = await Promise.all([
             probeCodexQuota(env, probeTimeoutMs),
             probeAgyQuota(env, { refresh }),
-            probeClaudeQuota(env),
+            probeClaudeQuota(env, { refresh }),
             probeCursorQuota(env, probeTimeoutMs)
         ])
         const agyReadAt = accounts[1].updatedAt
@@ -1381,6 +1607,10 @@ export function _resetAgentQuotasCacheForTests(): void {
     cachedResponse = null
     inflightPromise = null
     liveClaudeBuckets.clear()
+    liveClaudeAnswers.clear()
+    claudeAskedAt.clear()
+    claudeLoginKey = null
+    earlierClaudeLogins.clear()
     liveAgyTierLabel = null
     agyRecentRead = null
     agyLastReading = null
