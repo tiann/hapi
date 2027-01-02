@@ -3,6 +3,7 @@ import { randomBytes } from 'node:crypto';
 import { access, mkdir } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
 import { promisify } from 'node:util';
+import { gitEnv } from '@/utils/git';
 
 const execFileAsync = promisify(execFile);
 
@@ -26,7 +27,7 @@ const MAX_ATTEMPTS = 5;
 
 async function runGit(args: string[], cwd: string): Promise<{ stdout: string; stderr: string }> {
   try {
-    const result = await execFileAsync('git', args, { cwd });
+    const result = await execFileAsync('git', args, { cwd, env: gitEnv() });
     return {
       stdout: result.stdout ? result.stdout.toString() : '',
       stderr: result.stderr ? result.stderr.toString() : ''
