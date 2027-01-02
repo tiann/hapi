@@ -142,6 +142,7 @@ describe('startHappyServer skill_lookup', () => {
             'inspect_peer',
             'list_peers',
             'ping_peer',
+            'search_content',
             'search_peers',
             'session_job',
             'session_waiting',
@@ -500,6 +501,7 @@ describe('startHappyServer skill_lookup', () => {
             'display_media',
             'list_peers',
             'search_peers',
+            'search_content',
             'ping_peer',
             'inspect_peer',
             'spawn_peer',
@@ -517,6 +519,7 @@ describe('startHappyServer skill_lookup', () => {
             'inspect_peer',
             'list_peers',
             'ping_peer',
+            'search_content',
             'search_peers',
             'session_job',
             'session_waiting',
@@ -1181,7 +1184,7 @@ describe('startHappyServer change_title', () => {
     })
 })
 describe('toClaudeAllowedHapiMcpTools', () => {
-    it('keeps local-path and peer tools registered but out of Claude --allowedTools', () => {
+    it('keeps local-path, peer, and search_content tools registered but out of Claude --allowedTools', () => {
         expect(toClaudeAllowedHapiMcpTools([
             'change_title',
             'display_image',
@@ -1189,6 +1192,7 @@ describe('toClaudeAllowedHapiMcpTools', () => {
             'display_media',
             'list_peers',
             'search_peers',
+            'search_content',
             'ping_peer',
             'inspect_peer',
             'spawn_peer',
@@ -1208,6 +1212,7 @@ describe('toClaudeAllowedHapiMcpTools', () => {
         ])
         expect(toClaudeAllowedHapiMcpTools(['display_video'])).not.toContain('mcp__hapi__display_video')
         expect(toClaudeAllowedHapiMcpTools(['display_media'])).not.toContain('mcp__hapi__display_media')
+        expect(toClaudeAllowedHapiMcpTools(['search_content'])).not.toContain('mcp__hapi__search_content')
     })
 })
 
@@ -1284,27 +1289,27 @@ describe('startHappyServer peer tools kill switch', () => {
         delete process.env.HAPI_DISABLE_PEER_TOOLS
         const { toolNames } = await startServer({
             enableChangeTitle: false,
-            enabledTools: ['list_peers', 'search_peers', 'ping_peer', 'inspect_peer', 'spawn_peer'],
+            enabledTools: ['list_peers', 'search_peers', 'search_content', 'ping_peer', 'inspect_peer', 'spawn_peer'],
         })
-        expect(toolNames).toEqual(['list_peers', 'search_peers', 'ping_peer', 'inspect_peer', 'spawn_peer'])
+        expect(toolNames).toEqual(['list_peers', 'search_peers', 'search_content', 'ping_peer', 'inspect_peer', 'spawn_peer'])
         const tools = await client!.listTools()
-        expect(tools.tools.map((tool) => tool.name)).toEqual(expect.arrayContaining(['list_peers', 'search_peers', 'ping_peer', 'inspect_peer', 'spawn_peer']))
+        expect(tools.tools.map((tool) => tool.name)).toEqual(expect.arrayContaining(['list_peers', 'search_peers', 'search_content', 'ping_peer', 'inspect_peer', 'spawn_peer']))
     })
 
     it('does not let the allowlist bypass HAPI_DISABLE_PEER_TOOLS', async () => {
         process.env.HAPI_DISABLE_PEER_TOOLS = '1'
         await expect(startServer({
             enableChangeTitle: false,
-            enabledTools: ['list_peers', 'search_peers', 'ping_peer', 'inspect_peer', 'spawn_peer'],
+            enabledTools: ['list_peers', 'search_peers', 'search_content', 'ping_peer', 'inspect_peer', 'spawn_peer'],
         })).rejects.toThrow('startHappyServer requires at least one enabled tool')
     })
     it('registers peer tools by default', async () => {
         delete process.env.HAPI_DISABLE_PEER_TOOLS
         const { toolNames } = await startServer()
-        expect(toolNames).toEqual(expect.arrayContaining(['list_peers', 'search_peers', 'ping_peer', 'inspect_peer', 'spawn_peer']))
+        expect(toolNames).toEqual(expect.arrayContaining(['list_peers', 'search_peers', 'search_content', 'ping_peer', 'inspect_peer', 'spawn_peer']))
         const tools = await client!.listTools()
         const names = tools.tools.map((tool) => tool.name)
-        expect(names).toEqual(expect.arrayContaining(['list_peers', 'search_peers', 'ping_peer', 'inspect_peer', 'spawn_peer']))
+        expect(names).toEqual(expect.arrayContaining(['list_peers', 'search_peers', 'search_content', 'ping_peer', 'inspect_peer', 'spawn_peer']))
     })
 
     it('omits peer tools from registration and toolNames when HAPI_DISABLE_PEER_TOOLS is set', async () => {
@@ -1326,6 +1331,7 @@ describe('startHappyServer peer tools kill switch', () => {
         const names = tools.tools.map((tool) => tool.name)
         expect(names).not.toContain('list_peers')
         expect(names).not.toContain('search_peers')
+        expect(names).not.toContain('search_content')
         expect(names).not.toContain('ping_peer')
         expect(names).not.toContain('inspect_peer')
         expect(names).not.toContain('spawn_peer')
@@ -1752,6 +1758,7 @@ describe('startHappyServer default tool budget', () => {
             'inspect_peer',
             'list_peers',
             'ping_peer',
+            'search_content',
             'search_peers',
             'session_job',
             'session_waiting',
@@ -1762,10 +1769,12 @@ describe('startHappyServer default tool budget', () => {
             (sum, tool) => sum + (tool.description?.length ?? 0),
             0
         )
-        // Measured 7924 at time of writing. Budget, not a floor: a materially
-        // longer description or a genuine new default tool should raise this
-        // number deliberately — bump the constant in the same commit, with a
-        // comment saying why — rather than let it drift unnoticed.
-        expect(totalDescriptionChars).toBeLessThanOrEqual(8200)
+        // Measured 7924 at #3029 (11 tools). search_content adds this PR's
+        // 12th default tool — measured 8295 with its description trimmed to
+        // 371 chars. Budget, not a floor: a materially longer description or
+        // a genuine new default tool should raise this number deliberately —
+        // bump the constant in the same commit, with a comment saying why —
+        // rather than let it drift unnoticed.
+        expect(totalDescriptionChars).toBeLessThanOrEqual(8600)
     })
 })

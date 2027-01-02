@@ -28,6 +28,28 @@ function makeSummary(overrides: Partial<SessionSummary> & { id: string }): Sessi
 }
 
 describe('reconcileDelayedListSession', () => {
+    it('keeps newer metadata when a list response was captured before it changed', () => {
+        const metadata = { path: '/tmp/project', host: 'localhost' }
+        const prior = makeSummary({
+            id: 'session-1',
+            metadata: { ...metadata, groupLeaderId: 'leader-new' },
+            metadataVersion: 5
+        })
+        const delayed = makeSummary({
+            id: 'session-1',
+            metadata: { ...metadata, groupLeaderId: 'leader-old' },
+            metadataVersion: 4
+        })
+
+        const kept = reconcileDelayedListSession(prior, delayed)
+        expect(kept.metadata?.groupLeaderId).toBe('leader-new')
+        expect(kept.metadataVersion).toBe(5)
+
+        const taken = reconcileDelayedListSession(delayed, prior)
+        expect(taken.metadata?.groupLeaderId).toBe('leader-new')
+        expect(taken.metadataVersion).toBe(5)
+    })
+
     it('keeps an overflow request visible when a delayed list response predates the dismissal that surfaced it (cold-review round 25)', () => {
         // A list GET captured BEFORE a dismissal (plain oldest-first
         // truncation, so the 201st request is missing from its refs) lands

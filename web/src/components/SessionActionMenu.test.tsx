@@ -470,3 +470,41 @@ describe('SessionActionMenu - icon sizing', () => {
         expect(unsized).toEqual([])
     })
 })
+
+describe('SessionActionMenu - group actions', () => {
+    it('shows group actions only when given, in order before Dissolve group, and keeps them neutral', () => {
+        const onMoveToGroup = vi.fn()
+        const onLeaveGroup = vi.fn()
+        const onUngroup = vi.fn()
+        const onDissolveGroup = vi.fn()
+        const { props } = renderMenu({ onMoveToGroup, onLeaveGroup, onUngroup, onDissolveGroup })
+
+        const items = screen.getAllByRole('menuitem').map(item => item.textContent ?? '')
+        const move = items.indexOf('Move to group…')
+        const leave = items.indexOf('Leave group')
+        const ungroup = items.indexOf('Ungroup')
+        const dissolve = items.indexOf('Dissolve group')
+        expect(move).toBeGreaterThanOrEqual(0)
+        expect(leave).toBeGreaterThan(move)
+        expect(ungroup).toBeGreaterThan(leave)
+        expect(dissolve).toBeGreaterThan(ungroup)
+
+        for (const name of ['Move to group…', 'Leave group', 'Ungroup']) {
+            const item = screen.getByRole('menuitem', { name })
+            expect(item.className).not.toContain('text-red')
+            fireEvent.click(item)
+        }
+        expect(props.onMoveToGroup).toHaveBeenCalledOnce()
+        expect(props.onLeaveGroup).toHaveBeenCalledOnce()
+        expect(props.onUngroup).toHaveBeenCalledOnce()
+        expect(props.onClose).toHaveBeenCalledTimes(3)
+    })
+
+    it('hides each group action when its handler is omitted', () => {
+        renderMenu()
+
+        expect(screen.queryByRole('menuitem', { name: 'Move to group…' })).not.toBeInTheDocument()
+        expect(screen.queryByRole('menuitem', { name: 'Leave group' })).not.toBeInTheDocument()
+        expect(screen.queryByRole('menuitem', { name: 'Ungroup' })).not.toBeInTheDocument()
+    })
+})

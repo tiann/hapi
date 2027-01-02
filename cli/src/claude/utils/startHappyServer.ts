@@ -59,6 +59,14 @@ import { upsertSessionExternalRef } from "@/api/upsertSessionExternalRef";
 import { CREATABLE_AGENT_FLAVORS } from '@hapi/protocol/modes'
 import { PermissionModeSchema } from '@hapi/protocol/schemas'
 import { PingPeerError, formatInspectPeerReport, formatPeerSessionsList, formatSearchPeersEmptyMessage, forwardPeerReply, inspectPeer, listPeerSessions, peerListFetchLimit, pingPeer, searchPeerSessions, supportsPeerReply } from "@/modules/pingPeer/pingPeer";
+import {
+    MAX_QUERY_CHARS,
+    MIN_QUERY_CHARS,
+    SearchContentError,
+    formatSearchContentMatches,
+    isWithinSearchContentQueryBudget,
+    searchSessionContent,
+} from "@/modules/searchContent/searchContent";
 import { resolveReplyVia, settlePeerReply, type PeerReplyVia } from "@/modules/pingPeer/replyVia";
 import { registerSessionReceipt } from "@/modules/pingPeer/sessionReceipt";
 import { applySessionDisplayRename, normalizeSessionDisplayTitle } from "@/agent/sessionDisplayRename";
@@ -115,6 +123,7 @@ export type HapiMcpToolName =
     | 'display_links'
     | 'list_peers'
     | 'search_peers'
+    | 'search_content'
     | 'ping_peer'
     | 'inspect_peer'
     | 'spawn_peer'
@@ -123,6 +132,20 @@ export type HapiMcpToolName =
     | 'session_job'
     | 'session_waiting'
     | 'skill_lookup';
+
+// Every MCP tool description is resident in the model's context on every
+// request, for every user, so it is priced per-call rather than per-use. Keep
+// it to what a caller cannot work out from the name and schema: the fact that
+// this searches transcript CONTENT rather than titles (the distinction from
+// search_peers), what comes back, and the one query habit that changes hit
+// quality. The auth guarantee this used to carry lives in code instead —
+// searchContent.ts documents it and SearchContentError raises rather than
+// returning [] — which is where a behavioural guarantee belongs.
+const SEARCH_CONTENT_DESCRIPTION =
+    'Search transcript text across HAPI sessions on the same hub/namespace — what sessions actually said, ' +
+    'not their titles or paths (that is search_peers). Optional sessionId scopes to one session. ' +
+    'Returns session id, name, timestamp and a snippet, for inspect_peer / ping_peer follow-up. ' +
+    'Prefer distinctive nouns: short or common substrings match poorly under trigram search.';
 
 type StartHappyServerOptions = {
     /**
@@ -369,15 +392,23 @@ const CLAUDE_MANUAL_APPROVAL_HAPI_TOOLS = new Set([
     'inspect_peer',
     'spawn_peer',
     'answer_peer_permission',
-    'delete_peer'
+    'delete_peer',
+    // Returns peer transcript snippets — the same sensitive payload inspect_peer
+    // reads. A native --allowedTools entry would bypass the permission-mode
+    // check in BasePermissionHandler before it ever runs, same hazard as
+    // ping_peer/inspect_peer/spawn_peer, unlike search_peers' title/path-only
+    // results below.
+    'search_content'
 ]);
 
 /**
  * Map HAPI MCP tool names to Claude `--allowedTools` entries.
  * Keeps `display_media` / `display_video` (arbitrary local-path readers), `ping_peer`,
- * `inspect_peer`, `spawn_peer`, `answer_peer_permission` and `delete_peer` off the
- * auto-allow list so they still prompt.
- * `list_peers` / `search_peers` stay allowed (discovery shortlist / keyword inventory).
+ * `inspect_peer`, `spawn_peer`, `answer_peer_permission`, `delete_peer`, and `search_content`
+ * off the auto-allow list so they still prompt (subject to BasePermissionHandler's
+ * permission-mode policy).
+ * `list_peers` / `search_peers` stay allowed (discovery shortlist / keyword
+ * inventory — read-only hub REST over title/path/metadata, not message content).
  */
 export function toClaudeAllowedHapiMcpTools(toolNames: string[]): string[] {
     return toolNames
@@ -601,6 +632,24 @@ function createHapiMcpServer(
         ),
         limit: z.number().int().min(1).max(100).optional().describe(
             'Max matches to return (default 30, max 100). Ranked by match field then updatedAt.'
+        ),
+    });
+
+    const searchContentInputSchema: z.ZodTypeAny = z.object({
+        // .min()/.max() count UTF-16 code units, not code points — refine
+        // against the same code-point bounds the hub and searchSessionContent
+        // use. A single astral emoji is 2 units but 1 code point, so a plain
+        // .min(2) would wrongly accept it as "2 characters".
+        query: z.string().trim().refine(isWithinSearchContentQueryBudget, {
+            message: `query must be ${MIN_QUERY_CHARS}-${MAX_QUERY_CHARS} characters`
+        }).describe(
+            'Distinctive noun/phrase from transcript text. Avoid short/common substrings (trigram FTS noise).'
+        ),
+        sessionId: z.string().min(1).optional().describe(
+            'Optional full hub session id (not a prefix) to scope search to one conversation.'
+        ),
+        limit: z.number().int().min(1).max(100).optional().describe(
+            'Max matches to return (default 50, hub max 100).'
         ),
     });
 
@@ -1186,6 +1235,52 @@ function createHapiMcpServer(
                         {
                             type: 'text' as const,
                             text: `Failed to search peers: ${message}`,
+                        },
+                    ],
+                    isError: true,
+                };
+            }
+        });
+
+        registerTool('search_content', {
+            description: SEARCH_CONTENT_DESCRIPTION,
+            title: 'Search Session Transcripts',
+            inputSchema: searchContentInputSchema,
+        }, async (args: { query: string; sessionId?: string; limit?: number }) => {
+            // Do not log the raw query — it may contain private paths/titles and
+            // logger.debug always writes the session log even when DEBUG is unset.
+            logger.debug('[hapiMCP] search_content');
+            try {
+                const limit = args.limit ?? 50;
+                const result = await searchSessionContent({
+                    query: args.query,
+                    sessionId: args.sessionId,
+                    limit,
+                });
+                return {
+                    content: [
+                        {
+                            type: 'text' as const,
+                            text: formatSearchContentMatches(result, {
+                                query: args.query,
+                                maxRows: limit,
+                            }),
+                        },
+                    ],
+                    isError: false,
+                };
+            } catch (error) {
+                const message = error instanceof SearchContentError
+                    ? error.message
+                    : error instanceof Error
+                        ? error.message
+                        : String(error);
+                logger.debug('[hapiMCP] search_content failed');
+                return {
+                    content: [
+                        {
+                            type: 'text' as const,
+                            text: `Failed to search content: ${message}`,
                         },
                     ],
                     isError: true,

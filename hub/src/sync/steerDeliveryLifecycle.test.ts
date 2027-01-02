@@ -5,9 +5,10 @@ import { join } from 'node:path'
 import type { SyncEvent } from '@hapi/protocol/types'
 import { Store } from '../store'
 import { RpcRegistry } from '../socket/rpcRegistry'
+import { RpcGateway } from './rpcGateway'
 import { SyncEngine } from './syncEngine'
 
-function createEngine(store = new Store(':memory:'), flavor: 'opencode' | 'claude' | 'grok' | 'codex' | 'cursor' = 'opencode') {
+function createEngine(store = new Store(':memory:'), flavor: 'opencode' | 'claude' | 'grok' | 'codex' | 'cursor' | 'agy' | 'pi' = 'opencode') {
     const events: SyncEvent[] = []
     const io = { of: () => ({ to: () => ({ emit() {} }) }) }
     const engine = new SyncEngine(store, io as never, new RpcRegistry(), { broadcast(event: SyncEvent) { events.push(event) } } as never)
@@ -28,7 +29,7 @@ function expectUnknown(store: Store, engine: SyncEngine, sessionId: string) {
     expect(engine.getDeliverableMessagesAfter(sessionId, { afterSeq: 0, limit: 100, now: Date.now() }).map(message => message.localId)).not.toContain('pending')
 }
 
-describe.each(['opencode', 'claude', 'grok'] as const)('%s pending delivery ownership', (flavor) => {
+describe.each(['opencode', 'claude', 'grok', 'agy', 'cursor'] as const)('%s pending delivery ownership', (flavor) => {
     it('holds only unconfirmed dispatches as unknown when the session ends', () => {
         const { store, engine, session, events } = createEngine(new Store(':memory:'), flavor)
         const other = store.sessions.getOrCreateSession('other', { path: '/tmp/other', flavor: 'opencode' }, null, 'other-namespace')
@@ -114,7 +115,7 @@ it('does not confuse closing Steer admission with a live request finishing its d
 })
 
 
-it.each(['codex', 'cursor'] as const)('preserves the separate %s runtime delivery owner on metadata replacement', (flavor) => {
+it.each(['codex'] as const)('preserves the separate %s runtime delivery owner on metadata replacement', (flavor) => {
     const { store, engine, session } = createEngine(new Store(':memory:'), flavor)
     try {
         // createEngine's returned session object can lag the DB: handleSessionAlive
@@ -128,4 +129,40 @@ it.each(['codex', 'cursor'] as const)('preserves the separate %s runtime deliver
         expect(engine.getQueuedState(session.id, ['pending']).dispatchingLocalIds).toEqual(['pending'])
         expect(store.messages.lookupQueuedMessage(session.id, 'pending').status).toBe('dispatching')
     } finally { engine.stop(); store.close() }
+})
+
+// Pi sends its steer straight into the runtime and Codex defers to the shared
+// app-server turn; neither stamps `dispatching`, so the row the dead worker
+// left behind is still queued and the resume backfill replays it.
+it.each(['pi', 'codex'] as const)('%s keeps a steered row queued and replayable when its worker dies', async (flavor) => {
+    const store = new Store(':memory:')
+    const io = { of: () => ({ to: () => ({ emit() {} }) }) }
+    const engine = new SyncEngine(store, io as never, new RpcRegistry(), { broadcast() {} } as never)
+    const localId = `steer-${flavor}`
+    const steer = spyOn(RpcGateway.prototype, 'steerQueuedMessage').mockResolvedValue({ steered: true })
+    try {
+        const session = engine.getOrCreateSession(
+            `steer-replay-${flavor}`,
+            { path: '/tmp/project', host: 'localhost', flavor },
+            { requests: {}, completedRequests: {} },
+            'default'
+        )
+        engine.handleSessionAlive({ sid: session.id, time: Date.now(), thinking: true })
+        store.messages.addMessage(session.id, { text: 'correction' }, localId)
+
+        expect(await engine.steerQueuedMessage(session.id, localId)).toEqual({ status: 'steered', localId })
+
+        engine.handleSessionEnd({ sid: session.id, time: Date.now(), reason: 'error' })
+        expect(engine.getSession(session.id)?.active).toBe(false)
+
+        // The worker dies before the runtime confirms: the row is still queued,
+        // so a resumed worker re-admits it through the ordinary backfill.
+        expect(store.messages.lookupQueuedMessage(session.id, localId).status).toBe('queued')
+        expect(engine.getDeliverableMessagesAfter(session.id, { afterSeq: 0, limit: 100, now: Date.now() })
+            .map((message) => message.localId)).toContain(localId)
+    } finally {
+        steer.mockRestore()
+        engine.stop()
+        store.close()
+    }
 })

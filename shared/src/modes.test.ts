@@ -3,14 +3,19 @@ import {
     AGENT_FLAVORS,
     AgentFlavorSchema,
     CREATABLE_AGENT_FLAVORS,
+    confirmsSteerAtTurnEnd,
     getPermissionModeLabel,
     getPermissionModeTone,
     getPermissionModesForSession,
+    getUnsupportedSteeringSessionHint,
     hasActiveSteeringTurn,
     isPermissionModeAvailableForSession,
     isSteeringSupportedForFlavor,
     isSteeringSupportedForSession,
+    ownsSingleWorkerSteerDelivery,
+    requiresAutomaticSteerForFollowUp,
     STEERING_SUPPORTED_FLAVORS,
+    steersExplicitRequestToRuntime,
 } from './modes'
 
 describe('Gemini CLI sunset (read-only, not creatable)', () => {
@@ -27,6 +32,19 @@ describe('Gemini CLI sunset (read-only, not creatable)', () => {
         for (const flavor of AGENT_FLAVORS) {
             if (flavor === 'gemini') continue
             expect(CREATABLE_AGENT_FLAVORS).toContain(flavor)
+        }
+    })
+})
+
+describe('steering capability queries', () => {
+    it('answers no steering for unknown and missing flavors', () => {
+        const unknowns = ['gemini', 'unknown', '', '__proto__', 'constructor', null, undefined] as const
+        for (const flavor of unknowns) {
+            expect(ownsSingleWorkerSteerDelivery(flavor), String(flavor)).toBe(false)
+            expect(steersExplicitRequestToRuntime(flavor), String(flavor)).toBe(false)
+            expect(requiresAutomaticSteerForFollowUp(flavor), String(flavor)).toBe(false)
+            expect(confirmsSteerAtTurnEnd(flavor), String(flavor)).toBe(false)
+            expect(getUnsupportedSteeringSessionHint(flavor), String(flavor)).toBeNull()
         }
     })
 })

@@ -207,6 +207,15 @@ describe('unregistered flavors', () => {
     })
 })
 
+describe('fork child traits', () => {
+    test('agy is the only flavor whose fork RPC needs a stable transcript tail', () => {
+        expect(getForkChild('agy')).toMatchObject({ stableTranscriptTail: true })
+        for (const flavor of AGENT_FLAVORS.filter((candidate) => candidate !== 'agy')) {
+            expect(getForkChild(flavor)?.stableTranscriptTail ?? false).toBe(false)
+        }
+    })
+})
+
 describe('getPermissionReplyStyle with a tool name', () => {
     test.each(['CodexSearch', 'GeminiAsk', 'OpenCodeRead', 'CopilotChat', 'CursorList'])(
         'a %s tool is answered with decisions in any flavor',

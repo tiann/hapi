@@ -96,10 +96,10 @@ function isVerifiedHapiDisplayLinksTool(toolName: string, context?: AutoApproval
     }
     return context?.trustedHapiMcp === true
 }
-// session_job / search_peers are intentionally NOT in the name-only allowlist:
-// ACP titles are spoofable (tool-name derivation prefers backend title).
-// Auto-approve only via trusted HAPI bridge config (Codex tools map /
-// Claude --allowedTools / trustedHapiMcp elicitation).
+// session_job / search_peers / search_content are intentionally NOT in the
+// name-only allowlist: ACP titles are spoofable (tool-name derivation prefers
+// backend title). Auto-approve only via trusted HAPI bridge config (Codex
+// tools map / Claude --allowedTools / trustedHapiMcp elicitation).
 // ping_peer / inspect_peer / spawn_peer intentionally omitted from always-approve:
 // they can resume+inject into another session, read peer histories, or create a
 // new session with an injected remit, so permission modes must still gate them.
@@ -116,6 +116,11 @@ const SENSITIVE_TOOL_NAME_HINTS = [
     'spawn peer',
     'answer_peer_permission',
     'answer peer permission',
+    // Returns transcript snippets (message bodies) — the same sensitive
+    // payload inspect_peer reads. Unlike search_peers' title/path-only
+    // results, trusted provenance alone must not bypass confirmation.
+    'search_content',
+    'search session transcripts',
 ];
 const AUTO_APPROVE_WRITE_TOOL_HINTS = [
     'write',
@@ -160,6 +165,13 @@ export function resolveToolAutoApprovalDecision(
     if (isVerifiedHapiSearchPeersTool(lowerTool, context)) {
         return decisionForMode;
     }
+
+    // search_content deliberately has no isVerifiedHapi*Tool bypass here: it
+    // returns peer message bodies, the same sensitive payload inspect_peer
+    // reads, so it falls through to the generic mode-based rules below (via
+    // SENSITIVE_TOOL_NAME_HINTS) exactly like inspect_peer does — trusted
+    // provenance must not grant it a lighter policy than search_peers'
+    // title/path-only results get above.
 
     // Paint-only Cursor MCP tool — trusted HAPI MCP elicitation only.
     // ACP permission titles are not provenance; keep the operator prompt.
