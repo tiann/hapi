@@ -19,23 +19,23 @@ struct ToolCallBlockView: View {
         if isQuestionDetailsTool(block.tool.name) {
             QuestionToolCard(block: block)
         } else {
-            activityCard
+            ToolSummary(tool: block.tool, basePath: basePath, width: sizeClass == .regular ? .wide : .phone) {
+                activityCard($0, preview: $1)
+            }
         }
     }
 
-    @ViewBuilder
-    private var activityCard: some View {
-        let presentation = toolSummaryPresentation(block.tool, basePath: basePath, width: sizeClass == .regular ? .wide : .phone)
+    private func activityCard(_ presentation: ToolCardPresentation, preview: Bool) -> some View {
         VStack(alignment: .leading, spacing: 0) {
-            if block.tool.permission?.status == .pending, let line = presentation.line,
+            if block.tool.permission?.status == .pending,
                let command = chatTerminalCommand(block.tool.input) {
                 // Never rely on a clipped summary to approve a command.
                 let fullInput = VStack(alignment: .leading, spacing: 0) {
                     headerRow(presentation)
-                    ToolTextContent(language: "bash", code: command)
+                    ToolTextContent(language: "bash", code: command, wrap: true)
                         .padding(.horizontal, 12)
                 }
-                if line.text == command && (presentation.commandTitle || presentation.subtitle != nil) {
+                if !preview, presentation.line?.text == command, presentation.commandTitle || presentation.subtitle != nil {
                     ViewThatFits(in: .horizontal) {
                         headerRow(presentation).fixedSize(horizontal: true, vertical: true)
                         fullInput

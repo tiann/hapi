@@ -71,3 +71,30 @@ func toolSummaryPresentation(_ tool: ChatToolCall, basePath: String?, width: Ter
 private func summaryBasename(_ path: String) -> String {
     path.split(separator: "/").last.map(String.init) ?? path
 }
+
+/// Recycled rows may change input or width while the full script is scanning.
+struct ToolSummary<Content: View>: View {
+    let tool: ChatToolCall
+    let basePath: String?
+    let width: TerminalWidth
+    @ViewBuilder let content: (ToolCardPresentation, Bool) -> Content
+    @State private var resolved: (key: TerminalSummaryKey, card: ToolCardPresentation)?
+
+    var body: some View {
+        let key = TerminalSummaryKey(tool, basePath: basePath, width: width)
+        if !key.isLarge {
+            content(toolSummaryPresentation(tool, basePath: basePath, width: width), false)
+        } else {
+            let card = resolved?.key == key ? resolved?.card : key.cached
+            content(card ?? key.preview(tool), card == nil)
+                .task(id: key) {
+                    guard card == nil else { return }
+                    let card = await Task.detached(priority: .userInitiated) { [tool] in
+                        toolSummaryPresentation(tool, basePath: key.basePath, width: key.width)
+                    }.value
+                    guard !Task.isCancelled else { return }
+                    resolved = (key, card)
+                }
+        }
+    }
+}

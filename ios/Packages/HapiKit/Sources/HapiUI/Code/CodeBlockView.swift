@@ -14,6 +14,7 @@ public struct CodeBlockView: View {
     /// When true (an unclosed streaming fence), keep plain monospaced text and
     /// skip invoking the syntax highlighter until the fence closes.
     public let deferHighlighting: Bool
+    private let wrap: Bool
 
     @Environment(\.hapiTheme) private var theme
     @Environment(\.hapiTypography) private var typography
@@ -27,7 +28,8 @@ public struct CodeBlockView: View {
 
     private var showCopied: Bool { copiedHighlightID == highlightID }
 
-    public init(language: String?, code: String, deferHighlighting: Bool = false) {
+    public init(language: String?, code: String, deferHighlighting: Bool = false, wrap: Bool = false) {
+        self.wrap = wrap
         self.language = language
         self.code = code
         self.deferHighlighting = deferHighlighting
@@ -52,19 +54,22 @@ public struct CodeBlockView: View {
         let taskID = (deferHighlighting || cached != nil) ? "" : currentID
         VStack(alignment: .leading, spacing: 0) {
             header
-            ScrollView(.horizontal, showsIndicators: false) {
-                Group {
-                    if let resolved {
-                        Text(resolved)
-                    } else {
-                        Text(verbatim: code)
-                    }
+            let source = Group {
+                if let resolved {
+                    Text(resolved)
+                } else {
+                    Text(verbatim: code)
                 }
-                .font(typography.codeFont)
-                .lineSpacing(typography.codeLineSpacing)
-                .foregroundStyle(theme.textPrimary)
-                .textSelection(.enabled)
-                .padding(12)
+            }
+            .font(typography.codeFont)
+            .lineSpacing(typography.codeLineSpacing)
+            .foregroundStyle(theme.textPrimary)
+            .textSelection(.enabled)
+            .padding(12)
+            if wrap {
+                source.fixedSize(horizontal: false, vertical: true)
+            } else {
+                ScrollView(.horizontal, showsIndicators: false) { source }
             }
         }
         .background(theme.codeBackground)

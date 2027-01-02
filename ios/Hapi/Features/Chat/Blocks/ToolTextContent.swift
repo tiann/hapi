@@ -21,16 +21,18 @@ struct ToolTextContent: View {
     let code: String
     var terminal = false
     var isError = false
+    var wrap = false
 
     var body: some View {
         if code.count <= toolTextPageSize {
             if terminal {
                 TerminalTextView(text: code, isError: isError)
             } else {
-                CodeBlockView(language: language, code: code)
+                CodeBlockView(language: language, code: code, wrap: wrap)
             }
         } else {
-            PagedToolText(language: language, code: code, terminal: terminal, isError: isError)
+            PagedToolText(language: language, code: code, terminal: terminal, isError: isError, wrap: wrap)
+                .id(code)
         }
     }
 }
@@ -40,20 +42,23 @@ private struct PagedToolText: View {
     let code: String
     let terminal: Bool
     let isError: Bool
+    let wrap: Bool
     @State private var pages: [String] = []
     @State private var visiblePages = 1
     @Environment(\.hapiPasteboard) private var pasteboard
 
     var body: some View {
+        // Pending approvals must be readable before background pagination finishes.
+        let displayed = pages.isEmpty && wrap ? [String(code.prefix(toolTextPageSize))] : Array(pages.prefix(visiblePages))
         LazyVStack(alignment: .leading, spacing: 8) {
             Button("Copy full content", systemImage: "doc.on.doc") { pasteboard.copy(code) }
                 .frame(minHeight: 44)
-            if pages.isEmpty { ProgressView() }
-            ForEach(Array(pages.prefix(visiblePages).enumerated()), id: \.offset) { _, page in
+            if displayed.isEmpty { ProgressView() }
+            ForEach(Array(displayed.enumerated()), id: \.offset) { _, page in
                 if terminal {
                     TerminalTextView(text: page, isError: isError)
                 } else {
-                    CodeBlockView(language: language, code: page)
+                    CodeBlockView(language: language, code: page, wrap: wrap)
                 }
             }
             if visiblePages < pages.count {

@@ -87,6 +87,17 @@ final class ToolCallLayoutTests: XCTestCase {
         XCTAssertGreaterThan(height(of: pending, size: .large), collapsed + 1000)
     }
 
+    func testLargeApprovalShowsOriginalInputBeforeSummaryFinishes() {
+        let command = "echo " + String(repeating: "a", count: 4200) + String(repeating: "\ngit status", count: 1600)
+        var pending = block(name: "Bash", command: command)
+        pending.tool.state = .pending
+        pending.tool.permission = ToolPermission(id: "approval", status: .pending)
+        let key = TerminalSummaryKey(pending.tool, basePath: nil, width: .phone)
+        XCTAssertTrue(key.isLarge)
+        XCTAssertNotEqual(key.preview(pending.tool).line?.text, command)
+        XCTAssertGreaterThan(height(of: pending, size: .large), 1000)
+    }
+
     func testInspectorCommandKeepsTheCompleteScript() {
         for name in ["Bash", "CodexBash", "exec_command", "functions.exec_command"] {
             let longBlock = block(name: name, command: script)

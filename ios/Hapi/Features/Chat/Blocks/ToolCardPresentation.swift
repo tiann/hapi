@@ -82,8 +82,90 @@ func codexAction(_ input: JSONValue?) -> JSONValue? {
     return action
 }
 
+// Only the input affects a terminal label, not streamed output or tool state.
+struct TerminalSummaryKey: Hashable {
+    let name: String
+    let input: JSONValue?
+    let description: String?
+    let basePath: String?
+    let width: TerminalWidth
+
+    init(_ tool: ChatToolCall, basePath: String?, width: TerminalWidth) {
+        name = tool.name
+        input = tool.input
+        description = tool.description
+        self.basePath = basePath
+        self.width = width
+    }
+
+    var isLarge: Bool {
+        let limit = 4096
+        if let command = field(input, "command", "cmd"), command.utf16.count > limit { return true }
+        if let script = field(codexAction(input), "command"), script.utf16.count > limit { return true }
+        guard let args = input?[chatKey: "command"]?.chatArray else { return false }
+        return args.count > 128 || args.reduce(0) { $0 + ($1.chatString?.utf16.count ?? 0) } > limit
+    }
+
+    func preview(_ tool: ChatToolCall) -> ToolCardPresentation {
+        var bounded = tool
+        bounded.input = input?.terminalPreview
+        bounded.description = description.map { String($0.prefix(240)) }
+        return toolSummaryPresentation(bounded, basePath: basePath, width: width)
+    }
+
+    private final class Key: NSObject {
+        let value: TerminalSummaryKey
+        init(_ value: TerminalSummaryKey) { self.value = value }
+        override var hash: Int { value.hashValue }
+        override func isEqual(_ object: Any?) -> Bool { (object as? Key)?.value == value }
+    }
+
+    private final class Entry {
+        let card: ToolCardPresentation
+        init(_ card: ToolCardPresentation) { self.card = card }
+    }
+
+    private static let cache: NSCache<Key, Entry> = {
+        let cache = NSCache<Key, Entry>()
+        cache.countLimit = 64
+        cache.totalCostLimit = 1_048_576
+        return cache
+    }()
+
+    var cached: ToolCardPresentation? { Self.cache.object(forKey: Key(self))?.card }
+
+    func store(_ card: ToolCardPresentation) {
+        let cost = (input?.terminalCost ?? 0) + (description?.utf8.count ?? 0) + (basePath?.utf8.count ?? 0)
+        Self.cache.setObject(Entry(card), forKey: Key(self), cost: cost)
+    }
+}
+
+private extension JSONValue {
+    var terminalCost: Int {
+        switch self {
+        case .string(let text): return text.utf8.count
+        case .array(let items): return items.reduce(0) { $0 + 16 + $1.terminalCost }
+        case .object(let fields): return fields.reduce(0) { $0 + 32 + $1.key.utf8.count + $1.value.terminalCost }
+        default: return 16
+        }
+    }
+
+    var terminalPreview: JSONValue {
+        switch self {
+        case .string(let text): return .string(String(text.prefix(240)))
+        case .array(let items): return .array(items.prefix(8).map(\.terminalPreview))
+        case .object(let fields): return .object(fields.mapValues(\.terminalPreview))
+        default: return self
+        }
+    }
+}
+
+private let cd = #/cd[ \t]+(?:'([^']+)'|"([^"$`\\]+)"|([\w./~][\w./~-]*))[ \t]*(?:&&|;|\n)\s*(?=\S)/#
+
 private func terminalPresentation(_ tool: ChatToolCall, basePath: String?, width: TerminalWidth) -> ToolCardPresentation {
     let input = tool.input
+    let key = TerminalSummaryKey(tool, basePath: basePath, width: width)
+    if let card = key.cached { return card }
     let raw = chatTerminalCommand(input) ?? ""
     let action = toolPresentationName(tool.name) == "CodexBash" ? codexAction(input) : nil
     let type = field(action, "type")
@@ -98,7 +180,6 @@ private func terminalPresentation(_ tool: ChatToolCall, basePath: String?, width
     let script = type == "unknown" ? field(action, "command") : nil
     var command = unwrapShell(script ?? raw)
     var directory = field(input, "workdir", "working_directory", "cwd")
-    let cd = #/cd[ \t]+(?:'([^']+)'|"([^"$`\\]+)"|([\w./~][\w./~-]*))[ \t]*(?:&&|;|\n)\s*(?=\S)/#
     if let match = command.prefixMatch(of: cd), let target = match.1 ?? match.2 ?? match.3 {
         if let root = directory, root != basePath, !target.hasPrefix("/"), !target.hasPrefix("~") {
             directory = "\(root)/\(target)"
@@ -108,13 +189,15 @@ private func terminalPresentation(_ tool: ChatToolCall, basePath: String?, width
         command = String(command[match.range.upperBound...])
     }
     let line = terminalLine(command, limit: title == nil ? width.title : width.subtitle)
-    return ToolCardPresentation(
+    let card = ToolCardPresentation(
         icon: read == nil ? ToolIcon.terminal : ToolIcon.read,
         title: title ?? (line.text.isEmpty ? String(localized: "Terminal") : line.text),
         subtitle: title != nil && !line.text.isEmpty && line.text != title ? line.text : nil,
         directory: directory == basePath ? nil : directory, line: line,
         commandTitle: title == nil && !line.text.isEmpty
     )
+    key.store(card)
+    return card
 }
 
 // MARK: - Questions

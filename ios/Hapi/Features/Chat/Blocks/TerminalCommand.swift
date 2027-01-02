@@ -14,26 +14,51 @@ struct TerminalLine: Equatable {
     var text: String { head + tail }
 }
 
+private enum Pattern {
+    static let output = try! NSRegularExpression(pattern: #"(?<![\d&=>])>+\s*(?![&\s]|/dev/null)\S"#)
+    static let argument = #/[a-zA-Z0-9_./:=@%+,~-]+/#
+    static let spaces = #/\s+/#
+    static let shell = #/(?:/[\w./-]+/)?(?:bash|sh|zsh)\s+-l?c\s+/#
+    static let part = #/'([^']*)'|"((?:[^"\\]|\\[\s\S])*)"|\\([\s\S])|([^\s'"\\;&|<>()]+)/#
+    static let escaped = #/\\([$`"\\])/#
+    static let wrapper = #/(?:\w+=\S*|timeout(?: -[ks] \S+| -(?![ks] )\S+)* [^-\s]\S*|env|time|nohup)\s+(?=\S)/#
+    static let redirect = #/\d?>\S+/#
+    static let temporary = #/["']?(?:/tmp/|/var/tmp/|\$\{?\w*(?:TMP|tmp))/#
+    static let kill = #/kill(?: -\w+)* ["']?[$%]/#
+    static let critical = #/(?:rm|kill|pkill|sudo|git(?: -C \S+)? (?:push|reset|clean)|gh pr (?:merge|comment|create|close)|gh issue (?:create|close|comment))(?=\s|$)/#
+    static let mutation = #/(?:cp|mv|tee|git(?: -C \S+)? (?:commit|merge|rebase|cherry-pick|worktree)|sed -i|python3?|node|bash|sh|bunx?|npm|npx|pnpm|yarn|make|cargo|go|pytest|docker|\./\S+)(?=\s|$)/#
+    static let strings = #/'[^']*'|"[^"]*"/#
+    static let setup = #/(?:cd|set|export|sleep|true|pwd|echo|printf|mkdir -p|exit|wait)(?:\s|$)|\w+=\S+$/#
+    static let expansion = #/\$\(|[|<>]/#
+    static let preamble = #/(?:import|from|#|//|const .*require|set -)/#
+    static let token = #/\\[\s\S]|'[^']*'|`(?:\\[\s\S]|[^`\\])*`|\$?\(\((?:[^()]|\([^()]*\))*\)\)|\$\(|<<<|<<-?[ \t]*\\?(['"]?)([\w.-]+)\1|;;|&&|\|\||\|&|[^\s;&|()<>"'`\\$]+|[^\S\n]+|[\s\S]/#
+    static let quoted = #/\\[\s\S]|\$\(\((?:[^()]|\([^()]*\))*\)\)|\$\(|[^"\\$]+|[\s\S]/#
+    static let loop = #/(?:for|select)\s/#
+    static let definition = #/[\w-]+\s*\(\)/#
+    static let block = #/(?:for|while|until|select|if|case|\{|\()/#
+    static let loopList = #/^(for \w+ in )([^;]{25,}?)(; do)/#
+    static let trailingSpaces = #/\s+$/#
+}
+
 func quoteArgument(_ arg: String) -> String {
-    if arg.wholeMatch(of: #/[a-zA-Z0-9_./:=@%+,~-]+/#) != nil { return arg }
+    if arg.wholeMatch(of: Pattern.argument) != nil { return arg }
     return "'" + arg.replacingOccurrences(of: "'", with: "'\\''") + "'"
 }
 
 private extension String {
     var trimmed: String { trimmingCharacters(in: .whitespacesAndNewlines) }
-    var flat: String { trimmed.replacing(#/\s+/#, with: " ") }
+    var flat: String { trimmed.replacing(Pattern.spaces, with: " ") }
 }
 
 func unwrapShell(_ raw: String) -> String {
     let command = raw.trimmed
-    guard let shell = command.prefixMatch(of: #/(?:/[\w./-]+/)?(?:bash|sh|zsh)\s+-l?c\s+/#) else { return command }
+    guard let shell = command.prefixMatch(of: Pattern.shell) else { return command }
     var rest = command[shell.range.upperBound...]
     var script = ""
-    let part = #/'([^']*)'|"((?:[^"\\]|\\[\s\S])*)"|\\([\s\S])|([^\s'"\\;&|<>()]+)/#
     while !rest.isEmpty {
-        guard let match = rest.prefixMatch(of: part) else { return command }
+        guard let match = rest.prefixMatch(of: Pattern.part) else { return command }
         if let double = match.2 {
-            script += double.replacing(#/\\([$`"\\])/#) { String($0.1) }
+            script += double.replacing(Pattern.escaped) { String($0.1) }
         } else if let piece = match.1 ?? match.3 ?? match.4 {
             script += piece
         }
@@ -52,28 +77,26 @@ private struct Step {
 
 private func rank(_ command: String) -> Int {
     var x = command[...]
-    let wrapper = #/(?:\w+=\S*|timeout(?: -[ks] \S+| -(?![ks] )\S+)* [^-\s]\S*|env|time|nohup)\s+(?=\S)/#
-    while let match = x.prefixMatch(of: wrapper) { x = x[match.range.upperBound...] }
+    while let match = x.prefixMatch(of: Pattern.wrapper) { x = x[match.range.upperBound...] }
     if x.hasPrefix("rm ") {
-        let paths = x.replacing(#/\d?>\S+/#, with: "").split(whereSeparator: \.isWhitespace)
+        let paths = x.replacing(Pattern.redirect, with: "").split(whereSeparator: \.isWhitespace)
             .dropFirst().filter { !$0.hasPrefix("-") }
-        if paths.allSatisfy({ !$0.contains("..") && $0.prefixMatch(of: #/["']?(?:/tmp/|/var/tmp/|\$\{?\w*(?:TMP|tmp))/#) != nil }) {
+        if paths.allSatisfy({ !$0.contains("..") && $0.prefixMatch(of: Pattern.temporary) != nil }) {
             return 3
         }
     }
-    if x.prefixMatch(of: #/kill(?: -\w+)* ["']?[$%]/#) != nil { return 3 }
-    if x.prefixMatch(of: #/(?:rm|kill|pkill|sudo|git(?: -C \S+)? (?:push|reset|clean)|gh pr (?:merge|comment|create|close)|gh issue (?:create|close|comment))(?=\s|$)/#) != nil { return 0 }
-    if x.prefixMatch(of: #/(?:cp|mv|tee|git(?: -C \S+)? (?:commit|merge|rebase|cherry-pick|worktree)|sed -i|python3?|node|bash|sh|bunx?|npm|npx|pnpm|yarn|make|cargo|go|pytest|docker|\./\S+)(?=\s|$)/#) != nil { return 1 }
-    let unquoted = x.replacing(#/'[^']*'|"[^"]*"/#, with: "Q")
-    if unquoted.range(of: #"(?<![\d&=>])>+\s*(?![&\s]|/dev/null)\S"#, options: .regularExpression) != nil { return 1 }
-    let setup = #/(?:cd|set|export|sleep|true|pwd|echo|printf|mkdir -p|exit|wait)(?:\s|$)|\w+=\S+$/#
-    return x.prefixMatch(of: setup) != nil && !x.contains(#/\$\(|[|<>]/#) ? 3 : 2
+    if x.prefixMatch(of: Pattern.kill) != nil { return 3 }
+    if x.prefixMatch(of: Pattern.critical) != nil { return 0 }
+    if x.prefixMatch(of: Pattern.mutation) != nil { return 1 }
+    let unquoted = String(x.replacing(Pattern.strings, with: "Q"))
+    if Pattern.output.firstMatch(in: unquoted, range: NSRange(unquoted.startIndex..., in: unquoted)) != nil { return 1 }
+    return x.prefixMatch(of: Pattern.setup) != nil && !x.contains(Pattern.expansion) ? 3 : 2
 }
 
 private func tellingLine(_ body: Substring) -> String {
     let lines = body.split(separator: "\n").map { String($0).trimmed }.filter { !$0.isEmpty }
     if let first = lines.first, first.hasPrefix("#"), !first.hasPrefix("#!") { return first }
-    return lines.first { $0.prefixMatch(of: #/(?:import|from|#|//|const .*require|set -)/#) == nil } ?? ""
+    return lines.first { $0.prefixMatch(of: Pattern.preamble) == nil } ?? ""
 }
 
 // Keep one forward cursor. Quoted substitutions get their own nesting stack,
@@ -81,8 +104,6 @@ private func tellingLine(_ body: Substring) -> String {
 private func scan(_ source: String, emit: (Step) -> Void) -> Bool {
     let closes = ["for": "done", "while": "done", "until": "done", "select": "done",
                   "if": "fi", "case": "esac", "{": "}"]
-    let token = #/\\[\s\S]|'[^']*'|`(?:\\[\s\S]|[^`\\])*`|\$?\(\((?:[^()]|\([^()]*\))*\)\)|\$\(|<<<|<<-?[ \t]*\\?(['"]?)([\w.-]+)\1|;;|&&|\|\||\|&|[^\s;&|()<>"'`\\$]+|[^\S\n]+|[\s\S]/#
-    let quoted = #/\\[\s\S]|\$\(\((?:[^()]|\([^()]*\))*\)\)|\$\(|[^"\\$]+|[\s\S]/#
     var index = 0
     var stack: [String] = []
     var nesting: [String] = []
@@ -95,7 +116,7 @@ private func scan(_ source: String, emit: (Step) -> Void) -> Bool {
 
     func finishInner() {
         let value = inner.trimmed.drop(while: { $0 == "(" })
-        if !value.isEmpty, value.prefixMatch(of: #/(?:for|select)\s/#) == nil {
+        if !value.isEmpty, value.prefixMatch(of: Pattern.loop) == nil {
             best = min(best, rank(String(value)))
         }
         inner = ""
@@ -104,8 +125,8 @@ private func scan(_ source: String, emit: (Step) -> Void) -> Bool {
         defer { text = ""; hinted = ""; inner = "" }
         let flat = text.flat
         guard !flat.isEmpty else { return }
-        let definition = flat.prefixMatch(of: #/[\w-]+\s*\(\)/#) != nil
-        let block = flat.prefixMatch(of: #/(?:for|while|until|select|if|case|\{|\()/#) != nil
+        let definition = flat.prefixMatch(of: Pattern.definition) != nil
+        let block = flat.prefixMatch(of: Pattern.block) != nil
         if block { finishInner() }
         emit(Step(index: index, op: op, text: flat, hinted: hinted.flat, rank: definition ? 3 : block ? best : rank(flat)))
         index += 1
@@ -120,11 +141,11 @@ private func scan(_ source: String, emit: (Step) -> Void) -> Bool {
         let before: Character? = offset == source.startIndex ? nil : source[source.index(before: offset)]
         var word: String
         if inQuotes {
-            guard let match = rest.prefixMatch(of: quoted) else { return false }
+            guard let match = rest.prefixMatch(of: Pattern.quoted) else { return false }
             word = String(match.0)
             rest = rest[match.range.upperBound...]
         } else {
-            guard let match = rest.prefixMatch(of: token) else { return false }
+            guard let match = rest.prefixMatch(of: Pattern.token) else { return false }
             word = String(match.0)
             rest = rest[match.range.upperBound...]
             if word == "'" || word == "`" { return false }
@@ -276,9 +297,9 @@ func terminalLine(_ command: String, limit: Int) -> TerminalLine {
     let hidden = counts.reduce(0, +) - (real.isEmpty ? 0 : counts[3]) - visible.count
     let suffix = hidden > 0 ? " +\(hidden)" : ""
     var texts = visible.map { i in
-        labels[i].replacing(#/^(for \w+ in )([^;]{25,}?)(; do)/#) { match in
+        labels[i].replacing(Pattern.loopList) { match in
             let list = String(match.2.unicodeScalars.prefix(20))
-            return String(match.1) + list.replacing(#/\s+$/#, with: "") + "…" + String(match.3)
+            return String(match.1) + list.replacing(Pattern.trailingSpaces, with: "") + "…" + String(match.3)
         }
     }
     var left = limit - 4 * (visible.count - 1) - suffix.utf16.count

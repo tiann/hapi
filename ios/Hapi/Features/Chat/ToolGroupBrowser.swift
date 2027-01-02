@@ -19,9 +19,10 @@ struct ToolGroupBrowser: View {
         ScrollViewReader { proxy in
             List {
                 ForEach(group.tools, id: \.id) { block in
-                    ToolSummaryRow(presentation: toolSummaryPresentation(block.tool, basePath: basePath, width: sizeClass == .regular ? .wide : .row),
-                                   state: block.tool.state) {
-                        selectTool(block.id)
+                    ToolSummary(tool: block.tool, basePath: basePath, width: sizeClass == .regular ? .wide : .row) { card, _ in
+                        ToolSummaryRow(presentation: card, state: block.tool.state) {
+                            selectTool(block.id)
+                        }
                     }
                     .accessibilityHint(opensToolProcess(block)
                         ? String(localized: "View agent process") : String(localized: "View tool details"))
