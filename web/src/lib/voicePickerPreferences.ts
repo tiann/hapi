@@ -36,7 +36,10 @@ export function readStoredVoiceSelection(backend: VoiceBackendType): string | nu
     if (backend === 'elevenlabs') {
         migrateLegacyElevenLabsVoiceId()
     }
-    return localStorage.getItem(getVoiceStorageKey(backend))
+    const saved = localStorage.getItem(getVoiceStorageKey(backend))
+    // A voice that is no longer offered counts as no selection, so Settings shows the default.
+    const options = getStaticVoiceOptions(backend)
+    return options.length === 0 || options.some((voice) => voice.id === saved) ? saved : null
 }
 
 export function writeStoredVoiceSelection(backend: VoiceBackendType, id: string | null): void {

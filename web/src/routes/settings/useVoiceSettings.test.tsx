@@ -80,6 +80,15 @@ describe('useVoiceSettings', () => {
         window.removeEventListener('hapi-voice-backends-refresh', refreshSpy)
     })
 
+    it('treats a saved voice that is no longer offered as the default', async () => {
+        localStorage.setItem('hapi-voice-qwen', 'Cherry')
+        fetchVoiceBackend.mockResolvedValue({ backend: 'qwen-realtime', backends: ['qwen-realtime'] })
+        const { result } = renderHook(() => useVoiceSettings(), { wrapper: Wrapper })
+
+        await waitFor(() => expect(result.current.backend).toBe('qwen-realtime'))
+        expect(result.current.voiceId).toBeNull()
+    })
+
     it('stops a playing preview when the picker unmounts', async () => {
         fetchVoices.mockResolvedValue([
             { id: 'dynamic-1', name: 'Dynamic Voice', previewUrl: 'https://example.test/voice.mp3', category: 'premade' },
