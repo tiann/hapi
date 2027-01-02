@@ -109,15 +109,9 @@ export async function handleCallback(
  */
 function findRequestByPrefix(session: Session, prefix: string): string | undefined {
     const requests = session.agentState?.requests
-    if (!requests) return undefined
+    if (!requests || !prefix) return undefined
 
-    for (const reqId of Object.keys(requests)) {
-        if (reqId.startsWith(prefix)) {
-            return reqId
-        }
-    }
-
-    // If no prefix match, return the first request
-    const keys = Object.keys(requests)
-    return keys.length > 0 ? keys[0] : undefined
+    // No match means the button's request was already answered. Never fall
+    // back to another pending request: the user has not seen that one.
+    return Object.keys(requests).find((reqId) => reqId.startsWith(prefix))
 }
