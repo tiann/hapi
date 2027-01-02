@@ -577,8 +577,10 @@ describe('PermissionHandler — rules suggested by Claude', () => {
         const suggestions = [suggest('Bash', 'touch /x/a'), { type: 'addDirectories', directories: ['/x'], destination: 'session' }];
         const first = ask(handler, 'tc-1', 'Bash', suggestions, input);
         expect(optionIds('tc-1')).toEqual(['hapi:allow', 'hapi:allow_same_request', 'hapi:deny']);
+        const waiting = ask(handler, 'tc-2', 'Bash', suggestions, input);
         await deliverRpcResponse({ id: 'tc-1', approved: true, optionId: 'hapi:allow_same_request' });
         expect(await first).toEqual({ behavior: 'allow', updatedInput: input });
+        expect(await waiting).toEqual({ behavior: 'allow', updatedInput: input });
         handler.reset();
         expect((await ask(handler, 'tc-3', 'Bash', suggestions, input)).behavior).toBe('allow');
 

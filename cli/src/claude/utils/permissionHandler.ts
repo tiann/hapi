@@ -219,6 +219,10 @@ export class PermissionHandler extends BasePermissionHandler<PermissionResponse,
             });
         }
 
+        if (response.optionId === ALLOW_SAME_REQUEST_ID) {
+            this.allowedBashLiterals.add((pending.input as { command: string }).command);
+        }
+
         // Update permission mode
         if (response.mode) {
             this.session.setPermissionMode(response.mode);
@@ -281,9 +285,6 @@ export class PermissionHandler extends BasePermissionHandler<PermissionResponse,
         // Handle default case for all other tools
         const grantedRules = response.optionId === ALLOW_RULES_ID ? this.offeredRules.get(response.id) ?? [] : [];
         grantedRules.forEach((rule) => this.grantedRules.add(serializeRule(rule)));
-        if (response.optionId === ALLOW_SAME_REQUEST_ID) {
-            this.allowedBashLiterals.add((pending.input as { command: string }).command);
-        }
         const result: PermissionResult = response.approved
             ? {
                 behavior: 'allow',
