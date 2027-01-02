@@ -18,13 +18,15 @@ export type SessionGroupLayout = {
 /**
  * @param known every session the sidebar may show, before search and filters
  * @param visible the sessions that passed the current filters
+ * @param separateRowIds sessions shown independently in the Blocked section
  */
 export function layoutSessionGroups(
     known: readonly SessionSummary[],
-    visible: readonly SessionSummary[]
+    visible: readonly SessionSummary[],
+    separateRowIds?: ReadonlySet<string>
 ): SessionGroupLayout {
     const knownById = new Map(known.map(session => [session.id, session]))
-    const visibleIds = new Set(visible.map(session => session.id))
+    const includedIds = new Set(visible.map(session => session.id))
     const topLevel: SessionSummary[] = []
     const membersByLeader = new Map<string, SessionSummary[]>()
     const leaderIdByMember = new Map<string, string>()
@@ -37,14 +39,17 @@ export function layoutSessionGroups(
             continue
         }
         leaderIdByMember.set(session.id, leader.id)
+        // Only a member that will actually nest needs its filtered-out leader.
+        if (!includedIds.has(leader.id) && !separateRowIds?.has(session.id)) {
+            containers.push(leader)
+            includedIds.add(leader.id)
+        }
         const members = membersByLeader.get(leader.id)
         if (members) {
             members.push(session)
             continue
         }
         membersByLeader.set(leader.id, [session])
-        // A matching member keeps its filtered-out leader as the row it nests under.
-        if (!visibleIds.has(leader.id)) containers.push(leader)
     }
 
     return { topLevel: [...topLevel, ...containers], membersByLeader, leaderIdByMember }

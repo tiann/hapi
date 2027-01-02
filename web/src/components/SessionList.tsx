@@ -3789,11 +3789,33 @@ export function SessionList(props: {
             ),
         [sessionFilteredSessions, activeMachineFilter, revealBlockedSessionId]
     )
+    // Rows for the pinned Blocked section. Globally pinned rows keep their own
+    // section (the operator put them there on purpose) and still carry the
+    // rail + chip where they sit.
+    const blockedSectionSessions = useMemo(() => {
+        const now = Date.now()
+        const blocked = machineFilteredSessions
+            .filter(session => !session.globalPinned && sessionIsBlocked(session, { now }))
+        // Same ordering rule as the global-pinned section. A bare `updatedAt`
+        // sort discarded the search ranking the matches had already been
+        // given, so a recently touched path-only match outranked an older
+        // exact title match — and outside search it silently overrode the
+        // operator's configured list order too.
+        if (searchScoreIndex && hasTextQuery) {
+            return sortSessionsBySearchRelevance(blocked, searchScoreIndex)
+        }
+        return [...blocked].sort(attentionSectionComparator)
+    }, [machineFilteredSessions, searchScoreIndex, hasTextQuery, attentionSectionComparator])
+    const blockedSectionIds = useMemo(
+        () => new Set(blockedSectionSessions.map(session => session.id)),
+        [blockedSectionSessions]
+    )
+
     // Members of a session group render under their leader, so every section
     // below works with leaders and ungrouped sessions only.
     const sessionGroupLayout = useMemo(
-        () => layoutSessionGroups(allSessions, machineFilteredSessions),
-        [allSessions, machineFilteredSessions]
+        () => layoutSessionGroups(allSessions, machineFilteredSessions, blockedSectionIds),
+        [allSessions, machineFilteredSessions, blockedSectionIds]
     )
     const topLevelSessions = sessionGroupLayout.topLevel
     // Whole groups, for actions that reach members the list is not showing.
@@ -3853,23 +3875,6 @@ export function SessionList(props: {
         !searchDialogOpen && props.sessions.length > 0
     )
 
-    // Rows for the pinned Blocked section. Globally pinned rows keep their own
-    // section (the operator put them there on purpose) and still carry the
-    // rail + chip where they sit.
-    const blockedSectionSessions = useMemo(() => {
-        const now = Date.now()
-        const blocked = machineFilteredSessions
-            .filter(session => !session.globalPinned && sessionIsBlocked(session, { now }))
-        // Same ordering rule as the global-pinned section. A bare `updatedAt`
-        // sort discarded the search ranking the matches had already been
-        // given, so a recently touched path-only match outranked an older
-        // exact title match — and outside search it silently overrode the
-        // operator's configured list order too.
-        if (searchScoreIndex && hasTextQuery) {
-            return sortSessionsBySearchRelevance(blocked, searchScoreIndex)
-        }
-        return [...blocked].sort(attentionSectionComparator)
-    }, [machineFilteredSessions, searchScoreIndex, hasTextQuery, attentionSectionComparator])
     // Globally pinned blockers stay in Pinned rather than moving to Blocked,
     // so their collapsed rows are attributed to THAT header (#1717).
     const pinnedBlockedIds = useMemo(() => {
@@ -3878,10 +3883,6 @@ export function SessionList(props: {
             .filter((session) => sessionIsBlocked(session, { now }))
             .map((session) => session.id)
     }, [globalPinnedSessions])
-    const blockedSectionIds = useMemo(
-        () => new Set(blockedSectionSessions.map(session => session.id)),
-        [blockedSectionSessions]
-    )
 
     const runningSessions = useMemo(() => {
         const byRelevanceOrRecent = (a: SessionSummary, b: SessionSummary) => {
@@ -3939,16 +3940,15 @@ export function SessionList(props: {
     // render an action-only header so copy-path / new-session-in-directory
     // stay available (no rows to group, but the project itself is live).
 
-    // Based on the same machineFilteredSessions set as `groups` so the machine
-    // filter stays consistent.
-
-    const allDirectoryGroups = useMemo(
-        () => groupSessionsByDirectory(
-            topLevelSessions.filter((session) => !session.globalPinned),
-            listView
-        ),
-        [topLevelSessions, listView]
-    )
+    const allDirectoryGroups = useMemo(() => {
+        const rows = sessionGroupLayout.topLevel.filter(session => !session.globalPinned)
+        // A member shown independently in Blocked can be its project's only
+        // search match. Standalone blockers are already in topLevel.
+        for (const session of blockedSectionSessions) {
+            if (sessionGroupLayout.leaderIdByMember.has(session.id)) rows.push(session)
+        }
+        return groupSessionsByDirectory(rows, listView)
+    }, [sessionGroupLayout, blockedSectionSessions, listView])
     // Unfiltered project membership for group-wide actions (archive all).
     const projectSessionsByKey = useMemo(
         () => new Map(groupSessionsByDirectory(props.sessions).map((group) => [group.key, group.sessions])),
