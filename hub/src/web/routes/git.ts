@@ -19,8 +19,9 @@ const filePathSchema = z.object({
     path: z.string().min(1)
 })
 
+// 34 MiB raw is ~45.3 MiB base64, leaving framing headroom under the 48 MiB socket cap.
 const boundedFileReadSchema = filePathSchema.extend({
-    maxBytes: z.coerce.number().int().min(1).max(10 * 1024 * 1024).optional()
+    maxBytes: z.coerce.number().int().min(1).max(34 * 1024 * 1024).optional()
 })
 
 const generatedImageSchema = z.object({

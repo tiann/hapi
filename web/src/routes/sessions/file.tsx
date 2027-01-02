@@ -33,7 +33,8 @@ import { useSession } from '@/hooks/queries/useSession'
 const MAX_COPYABLE_FILE_BYTES = 1_000_000
 const MAX_VIDEO_PREVIEW_BYTES = 10 * 1024 * 1024
 const MAX_VIDEO_PREVIEW_MIB = Math.round(MAX_VIDEO_PREVIEW_BYTES / (1024 * 1024))
-const MAX_VIDEO_DOWNLOAD_BYTES = 25 * 1024 * 1024
+// 34 MiB raw is ~45.3 MiB base64, leaving framing headroom under the 48 MiB socket cap.
+const MAX_VIDEO_DOWNLOAD_BYTES = 34 * 1024 * 1024
 const FILE_SCROLL_KEY_PREFIX = 'hapi-file-scroll-'
 
 function getFileScrollStorageKey(sessionId: string, filePath: string, staged: boolean | undefined): string {
@@ -429,7 +430,7 @@ export default function FilePage() {
         setVideoDownloading(true)
         setVideoDownloadError(null)
         try {
-            const result = await api.readSessionFile(sessionId, filePath)
+            const result = await api.readSessionFile(sessionId, filePath, MAX_VIDEO_DOWNLOAD_BYTES)
             if (result.success && result.content) {
                 downloadBase64File(fileName, result.content, videoMimeType)
                 return
