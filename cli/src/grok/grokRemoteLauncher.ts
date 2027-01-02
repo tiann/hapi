@@ -25,7 +25,7 @@ import { RPC_METHODS } from '@hapi/protocol/rpcMethods'
 import { getGrokTitleInstruction } from './utils/systemPrompt'
 import { GrokConversationHistory } from './conversationHistory'
 import { isObject } from '@hapi/protocol'
-import { reserveQueuedSteer } from '@/modules/common/remote/reserveQueuedSteer'
+import { openQueuedSteer } from '@/modules/common/remote/steerDelivery'
 import { isAcpIndeterminateError } from '@/agent/backends/acp/AcpStdioTransport'
 
 const PLAN_MODE_INSTRUCTION =
@@ -782,71 +782,37 @@ export class GrokRemoteLauncher extends RemoteLauncherBase {
         if (this.permissionHandler?.hasPendingRequests()) {
             return { steered: false, error: 'Grok is waiting for your approval; respond to it, then steer' }
         }
-        const reserved = reserveQueuedSteer(
+        const reserved = openQueuedSteer(
             this.session.queue,
+            this.session.client,
             localId,
             (item) => this.queuedSettingsMatchTurn(item.mode, turn),
             (message) => message.trimStart().startsWith('/')
         )
-        if ('error' in reserved) return reserved
-        const { reservation: taken } = reserved
-        const session = this.session
-        // A local handoff resets the queue before any native request. The row
-        // was never sent, so the hub copy goes back to queued.
-        const unsentReset = async (): Promise<boolean> => {
-            if (taken.cancelReason !== 'queue-reset' || taken.originIndeterminate) return false
-            // False means the hub did not confirm queued. Callers reconcile or retry.
-            return await session.client.setSteerDeliveryState([localId], 'queued')
-        }
-        const reportAmbiguous = (): void => {
-            // Grok is outside the hub's dispatch-owner reconciliation. A handoff
-            // that already cancelled the local reservation still has to tell the
-            // hub, or the row stays dispatching after this backend is gone.
-            if (session.queue.markReservationIndeterminate(taken) || taken.cancelReason === 'queue-reset') {
-                session.client.emitSteerIndeterminate([localId])
+        if ('error' in reserved) return { steered: false, error: reserved.error }
+        const steer = reserved.steer
+        const dispatch = await steer.beginDispatch()
+        if (dispatch !== 'dispatching') {
+            return {
+                steered: false,
+                error: dispatch === 'dropped' ? 'Steer cancelled' : 'Steer state is indeterminate'
             }
-        }
-        if (!await session.client.setSteerDeliveryState([localId], 'dispatching')) {
-            if (await unsentReset()) return { steered: false, error: 'Steer cancelled' }
-            reportAmbiguous()
-            return { steered: false, error: 'Steer state is indeterminate' }
-        }
-        let resolved = false
-        const restoreQueued = async (): Promise<void> => {
-            if (resolved) return
-            resolved = true
-            if (await unsentReset()) return
-            if (!taken.originIndeterminate
-                && !await session.client.setSteerDeliveryState([localId], 'queued')) {
-                reportAmbiguous()
-                return
-            }
-            // The hub accepted the queued restore. A handoff during that ack
-            // must not overwrite it with indeterminate.
-            if (taken.cancelReason === 'queue-reset') return
-            if (taken.state !== 'dispatching' || !session.queue.restoreReservation(taken)) {
-                session.client.emitSteerIndeterminate([localId])
-            }
-        }
-        if (taken.state !== 'dispatching') {
-            if (!await unsentReset()) session.client.emitSteerIndeterminate([localId])
-            return { steered: false, error: 'Steer cancelled' }
         }
         if (this.steerTurn !== turn || this.backend !== backend || this.shouldExit || !backend.isPromptRequestInFlight()) {
-            await restoreQueued()
+            await steer.restoreToQueue()
             return { steered: false, error: 'No active steerable turn' }
         }
         if (this.permissionHandler?.hasPendingRequests()) {
-            await restoreQueued()
+            await steer.restoreToQueue()
             return { steered: false, error: 'Grok is waiting for your approval; respond to it, then steer' }
         }
-        const text = taken.item.message
+        const text = steer.reservation.item.message
         if (!text.trim()) {
-            await restoreQueued()
+            await steer.restoreToQueue()
             return { steered: false, error: 'Failed to steer into the active turn' }
         }
         if (this.steerTurn !== turn || this.backend !== backend || this.shouldExit || !backend.isPromptRequestInFlight()) {
-            await restoreQueued()
+            await steer.restoreToQueue()
             return { steered: false, error: 'No active steerable turn' }
         }
         try {
@@ -856,28 +822,23 @@ export class GrokRemoteLauncher extends RemoteLauncherBase {
                 { timeoutMs: GROK_INTERJECT_TIMEOUT_MS }
             )
             if (!isObject(result) || result.status !== 'queued') {
-                await restoreQueued()
+                await steer.restoreToQueue()
                 return { steered: false, error: 'Failed to steer into the active turn' }
             }
         } catch (error) {
             if (isAcpIndeterminateError(error)) {
-                if (!resolved) {
-                    resolved = true
-                    reportAmbiguous()
-                }
+                steer.holdIndeterminate()
                 return { steered: false, error: 'Steer outcome is being reconciled' }
             }
             this.noteInterjectMissing(error)
             logger.debug('[grok-remote] steer failed', error)
-            await restoreQueued()
+            await steer.restoreToQueue()
             return { steered: false, error: 'Failed to steer into the active turn' }
         }
-        if (resolved) return { steered: false, error: 'Steer cancelled' }
-        resolved = true
-        session.queue.commitReservation(taken)
-        this.messageBuffer.addMessage(text, 'user')
-        session.client.emitMessagesConsumed([localId], { steered: true })
-        return { steered: true }
+        const delivered = await steer.commitDelivered(() => {
+            this.messageBuffer.addMessage(text, 'user')
+        })
+        return delivered ? { steered: true } : { steered: false, error: 'Steer cancelled' }
     }
 
     private async handleAbort(leavingRemote = false): Promise<void> {
