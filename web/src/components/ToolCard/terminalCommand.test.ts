@@ -21,6 +21,14 @@ describe('terminal command titles', () => {
         expect(format(command, true)).toMatch(/^for x in .*…; do rm "\$x"; done · bun test \+1$/)
     })
 
+    it('treats a loop that only prints as setup', () => {
+        expect(format('for x in a b; do echo "$x"; done; ls; bun test; ' + setup, true)).toBe('ls; bun test')
+    })
+
+    it('ranks a hostile wrapper prefix in linear time', () => {
+        expect(format('timeout ' + '-k '.repeat(5000)).length).toBeLessThanOrEqual(144)
+    })
+
     it('keeps function declarations together', () => {
         expect(format('f(){\nls; pwd; }; f')).toBe('f(){ ls; pwd; }; f')
     })

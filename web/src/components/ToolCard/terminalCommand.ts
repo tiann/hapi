@@ -12,7 +12,7 @@ function tellingLine(body: string): string {
 
 // Prefer destructive/remote operations, then writes and builds, then inspection, then setup.
 function rank(command: string): number {
-    const x = command.replace(/^(?:(?:\w+=\S*|timeout(?: -[ks] \S+| -\S+)* \S+|env|time|nohup)\s+)+(?=\S)/, '')
+    const x = command.replace(/^(?:(?:\w+=\S*|timeout(?: -[ks] \S+| -(?![ks] )\S+)* [^-\s]\S*|env|time|nohup)\s+)+(?=\S)/, '')
     if (/^rm\s/.test(x)) {
         const paths = x.replace(/\d?>\S+/g, '').trim().split(/\s+/).slice(1).filter(arg => !arg.startsWith('-'))
         if (paths.every(path => !path.includes('..') && /^["']?(?:\/tmp\/|\/var\/tmp\/|\$\{?\w*(?:TMP|tmp))/.test(path))) return 3
@@ -156,6 +156,8 @@ function scan(source: string): Step[] | null {
             } else if (start && word === stack.at(-1)) {
                 stack.pop()
                 start = false
+                finishInner()
+                include = false
             } else if (start && ['do', 'then', 'else', 'elif', '!', 'time'].includes(word)) {
                 continued = true
                 finishInner()
