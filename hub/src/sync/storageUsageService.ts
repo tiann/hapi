@@ -61,13 +61,13 @@ export class StorageUsageService {
         return this.cleanup
     }
 
-    /** Both preview and deletion must use live job and schedule state, not the size scan. */
+    /** Both preview and deletion must use live job and message state, not the size scan. */
     private sessionsWithPendingWork(engine: SyncEngine, ids: string[]): Set<string> {
         const pending = new Set<string>()
         for (let i = 0; i < ids.length; i += SESSION_BATCH_SIZE) {
             const batch = ids.slice(i, i + SESSION_BATCH_SIZE)
             for (const id of engine.getPrimaryAttachedJobsBySessionIds(batch).keys()) pending.add(id)
-            for (const id of this.store.messages.getPendingScheduledSessionIds(batch)) pending.add(id)
+            for (const id of this.store.messages.getUndeliveredPromptSessionIds(batch)) pending.add(id)
         }
         return pending
     }

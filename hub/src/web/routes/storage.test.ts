@@ -150,16 +150,27 @@ describe('storage usage and clean-up', () => {
         schedule(delivered, old + DAY)
         hub.db.prepare('UPDATE messages SET invoked_at = ? WHERE session_id = ?').run(old + DAY, delivered)
 
+        // OpenCode's worker exit keeps an undelivered immediate prompt for Retry.
+        const retry = hub.addSession('undelivered immediate prompt', 100)
+        hub.db.prepare(`
+            UPDATE messages SET local_id = 'prompt', invoked_at = NULL, delivery_state = 'indeterminate'
+            WHERE session_id = ?
+        `).run(retry)
+        // An agent event can have a localId that nothing ever acknowledges.
+        const agentEvent = hub.addSession('agent event', 100)
+        hub.db.prepare("UPDATE messages SET local_id = 'event', invoked_at = NULL, content = ? WHERE session_id = ?")
+            .run('{"role":"agent","content":{"type":"event"}}', agentEvent)
+
         const { sessions } = await hub.poll((usage) => usage.scan === 'done')
         const eligible = sessions!.filter(s => s.deletable).map(s => s.id)
-        expect(new Set(eligible)).toEqual(new Set([changed, delivered]))
+        expect(new Set(eligible)).toEqual(new Set([changed, delivered, agentEvent]))
 
         schedule(changed, old + DAY)
-        await hub.cleanUp({ sessionIds: [overdue, future, unresolved, ...eligible], olderThanDays: 90 })
+        await hub.cleanUp({ sessionIds: [overdue, future, unresolved, retry, ...eligible], olderThanDays: 90 })
         const { cleanup } = await hub.poll((usage) => !usage.cleanup!.running && usage.scan === 'done')
-        expect(cleanup).toMatchObject({ deleted: 1, failed: [] })
+        expect(cleanup).toMatchObject({ deleted: 2, failed: [] })
         expect(hub.store.sessions.getSession(delivered)).toBeNull()
-        for (const id of [overdue, future, unresolved, changed]) expect(hub.store.sessions.getSession(id)).not.toBeNull()
+        for (const id of [overdue, future, unresolved, retry, changed]) expect(hub.store.sessions.getSession(id)).not.toBeNull()
     })
 
     it('keeps a session when a merge moves recent receipts behind the scan cursor', async () => {

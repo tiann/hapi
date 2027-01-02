@@ -1528,6 +1528,21 @@ export function getImmediateQueuedLocalMessages(
         .filter((message) => unwrapRoleWrappedRecordEnvelope(message.content)?.role === 'user')
 }
 
+/** Sessions with a user prompt that was never delivered, scheduled or not. Agent
+ *  events can carry a localId too, but nothing ever acknowledges them. */
+export function getUndeliveredPromptSessionIds(db: Database, sessionIds: string[]): string[] {
+    if (!sessionIds.length) return []
+    // Without the partial index SQLite can scan every message in the selected sessions.
+    const rows = prepareCached(db, `
+        SELECT * FROM messages INDEXED BY idx_messages_uninvoked_local
+        WHERE session_id IN (${sessionIds.map(() => '?').join(',')})
+          AND invoked_at IS NULL AND local_id IS NOT NULL
+    `).all(...sessionIds) as DbMessageRow[]
+    return [...new Set(rows
+        .filter((row) => unwrapRoleWrappedRecordEnvelope(decodeMessageContent(row.content))?.role === 'user')
+        .map((row) => row.session_id))]
+}
+
 /**
  * Total messages persisted for a session - any role, any state (including
  * future-scheduled and never-invoked queued rows). Used as the
