@@ -42,7 +42,27 @@ extension FocusedValues {
     }
 }
 
+extension View {
+    /// Keep both ends of the focused command bindings out of the iPhone
+    /// view graph. Publishing them there can stall layout on iOS 26.5.1.
+    @ViewBuilder
+    func hapiCommandActions<Actions>(
+        _ keyPath: WritableKeyPath<FocusedValues, Actions?>,
+        _ actions: @autoclosure () -> Actions
+    ) -> some View {
+        if HapiCommands.isEnabled {
+            focusedSceneValue(keyPath, actions())
+        } else {
+            self
+        }
+    }
+}
+
 struct HapiCommands: Commands {
+    static var isEnabled: Bool {
+        UIDevice.current.userInterfaceIdiom != .phone
+    }
+
     @FocusedValue(\.homeCommands) private var home
     @FocusedValue(\.chatCommands) private var chat
     @Environment(\.openURL) private var openURL

@@ -118,7 +118,7 @@ struct HomeView: View {
             SettingsView(session: session)
                 .macSheetSizing()
         }
-        .focusedSceneValue(\.homeCommands, HomeCommandActions(
+        .hapiCommandActions(\.homeCommands, HomeCommandActions(
             newSession: { showNewSession = true },
             openSettings: { showSettings = true },
             toggleSidebar: usesSplitNavigation ? toggleSidebar : nil,
