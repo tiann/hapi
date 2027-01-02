@@ -1535,6 +1535,20 @@ describe('buildOperatorUnblockEvent (#1717 posterity record)', () => {
         expect(WorkGraphEventCreateSchema.safeParse(event).success).toBe(true)
     })
 
+    it('is valid against the work-graph create schema without a reason', () => {
+        const event = buildOperatorUnblockEvent({
+            sessionId: 'sess-1',
+            ownerUserId: 'owner-abc',
+            reason: '',
+            acknowledgedAt: 1700,
+            observedAt: 1000,
+            observedKey: 'notify:1000',
+            priorNotify: { status: 'blocked', at: 1000, note: 'needs a key' }
+        })
+        expect(WorkGraphEventCreateSchema.safeParse(event).success).toBe(true)
+        expect(event.payload_json).toMatchObject({ acknowledged_at: 1700, blocker_key: 'notify:1000' })
+    })
+
     it('survives an oversized rationale without breaking ledger bounds', () => {
         const event = buildOperatorUnblockEvent({
             sessionId: 'sess-1',

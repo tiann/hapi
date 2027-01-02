@@ -125,7 +125,7 @@ test.describe('#1717 blocker alerting', () => {
 })
 
 test.describe('#1717 manual unblock', () => {
-    test('right-click a blocked row offers Mark unblocked and demands a reason', async ({ page }) => {
+    test('right-click a blocked row offers Mark unblocked with an optional reason', async ({ page }) => {
         await page.goto(FIXTURE)
         await page.waitForSelector('[data-testid="blocked-section"]')
 
@@ -139,11 +139,6 @@ test.describe('#1717 manual unblock', () => {
         const dialog = page.getByTestId('unblock-reason-dialog')
         await expect(dialog).toBeVisible()
         await page.screenshot({ path: 'test-results/blocked-6-unblock-dialog.png' })
-
-        // Empty reason is refused — the whole point of the prompt.
-        await page.getByTestId('unblock-confirm').click()
-        await expect(dialog.getByRole('alert')).toBeVisible()
-        await expect(dialog).toBeVisible()
 
         // A preset fills a real, comparable rationale in one tap.
         await dialog.getByText('Handled outside HAPI', { exact: true }).click()

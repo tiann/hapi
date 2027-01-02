@@ -81,13 +81,16 @@ describe('UnblockReasonDialog (#1717)', () => {
         expect(onConfirm).toHaveBeenCalledWith('not actually blocked')
     })
 
-    it('refuses an empty reason without calling the mutation', () => {
+    it.each(['', '   '])('confirms without a reason (%j)', (value) => {
         const onConfirm = vi.fn(() => Promise.resolve())
         renderDialog({ onConfirm })
 
-        fireEvent.keyDown(screen.getByRole('textbox'), { key: 'Enter', ctrlKey: true })
+        fireEvent.change(screen.getByRole('textbox'), { target: { value } })
+        fireEvent.click(screen.getByTestId('unblock-confirm'))
 
-        expect(onConfirm).not.toHaveBeenCalled()
+        expect(onConfirm).toHaveBeenCalledTimes(1)
+        expect(onConfirm).toHaveBeenCalledWith('')
+        expect(screen.queryByRole('alert')).toBeNull()
     })
 
     it('ignores the shortcut while a dismissal is already pending', () => {

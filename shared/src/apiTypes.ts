@@ -602,9 +602,9 @@ export const SetSessionPinnedRequestSchema = z.object({
 
 export type SetSessionPinnedRequest = z.infer<typeof SetSessionPinnedRequestSchema>
 
-/** Manual unblock (#1717). Reason is required — see `SessionBlockedAck`. */
+/** Manual unblock (#1717). Reason is optional — see `SessionBlockedAck`. */
 export const SetSessionBlockedAckRequestSchema = z.object({
-    reason: z.string().trim().min(1).max(BLOCKED_ACK_REASON_MAX_CHARS),
+    reason: z.string().trim().max(BLOCKED_ACK_REASON_MAX_CHARS).default(''),
     /** Timestamp of the blocker the operator was looking at when they opened
      *  the dialog. The watermark is set to this rather than to the hub's
      *  receive time, so a blocker that arrived while the dialog was open is

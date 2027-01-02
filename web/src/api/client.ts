@@ -1762,7 +1762,7 @@ export class ApiClient {
         })
     }
 
-    /** #1717: manually mark a blocked session as not blocked, with a rationale. */
+    /** #1717: manually mark a blocked session as not blocked, with an optional rationale. */
     async acknowledgeSessionBlocked(
         sessionId: string,
         reason: string,
