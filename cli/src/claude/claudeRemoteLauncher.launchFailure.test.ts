@@ -1,3 +1,4 @@
+import { idleLiveText } from '@/test/idleLiveText'
 import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest';
 import { RPC_METHODS } from '@hapi/protocol/rpcMethods';
 import { MessageQueue2 } from '@/utils/MessageQueue2';
@@ -41,6 +42,7 @@ function makeClient() {
             agentState = handler(agentState);
         }),
         sendSessionEvent: vi.fn(),
+        liveText: idleLiveText(),
         sendClaudeSessionMessage: vi.fn(),
         notePendingHubPromptEcho: vi.fn(),
         discardPendingHubPromptEcho: vi.fn(),

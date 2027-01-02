@@ -1,5 +1,8 @@
 import { describe, expect, it, mock } from 'bun:test'
+import { LiveTextRelay } from '../../../sse/liveTextRelay'
+import { SSEManager } from '../../../sse/sseManager'
 import { Store } from '../../../store'
+import { VisibilityTracker } from '../../../visibility/visibilityTracker'
 import type { CliSocketWithData } from '../../socketTypes'
 import { registerCliHandlers } from './index'
 
@@ -363,4 +366,34 @@ describe('the app-level ping', () => {
         // The call to the missing acknowledgement used to throw inside the socket handler.
         expect(() => socket.handlers.get('ping')?.(undefined)).not.toThrow()
     })
+})
+
+describe('live text when a CLI connects', () => {
+    it.each([['error', ['message-delta', 'message-delta-end']], [null, ['message-delta']]] as const)(
+        'after a session end of %p, viewers get %p', (reason, expected) => {
+            const store = new Store(':memory:')
+            const { id } = store.sessions.getOrCreateSession('live-text', null, null, 'default')
+            const sse = new SSEManager(0, new VisibilityTracker())
+            const liveText = new LiveTextRelay(sse, () => {})
+            const seen: string[] = []
+            sse.subscribe({
+                id: 'viewer', namespace: 'default', all: false, sessionId: id, visibility: 'visible',
+                send: ({ type }) => { seen.push(type) }, sendHeartbeat: () => {}
+            })
+            sse.startLive('viewer')
+            liveText.handleDelta(id, { streamId: 'a', kind: 'text', offset: 0, text: 'Hello' }, 'old')
+            if (reason) liveText.handleSessionEvent({ type: 'session-ended', sessionId: id, reason })
+
+            const socket = new FakeCliSocket()
+            socket.data = { namespace: 'default' }
+            socket.handshake.auth = { sessionId: id }
+            registerCliHandlers(socket as unknown as CliSocketWithData, {
+                io: fakeIo, store, liveText, rpcRegistry: anyRegistry, terminalRegistry: anyRegistry
+            })
+
+            expect(seen).toEqual([...expected])
+            expect(socket.emitted).toEqual([{ event: 'live-text:watch', data: { sessionId: id, active: true } }])
+            liveText.stop()
+            store.close()
+        })
 })

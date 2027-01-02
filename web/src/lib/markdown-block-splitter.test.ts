@@ -1,0 +1,25 @@
+import { describe, expect, it } from 'vitest'
+import { MarkdownBlockSplitter } from './markdown-block-splitter'
+
+const SOURCE = 'Intro line\ncontinued\n\n- one\n\n- two\n\nCode:\n```ts\nconst a = 1\n\nconst b = 2\n```\nAfter\n\n$$\nx\n\ny\n$$\n\n1. first\n\n   nested\n\nLast'
+
+describe('MarkdownBlockSplitter', () => {
+    it('gives the same finished blocks for any chunking and never cuts a fence, list or formula', () => {
+        for (const size of [1, 7, SOURCE.length]) {
+            const splitter = new MarkdownBlockSplitter()
+            for (let i = 0; i < SOURCE.length; i += size) splitter.append(SOURCE.slice(i, i + size))
+            expect([...splitter.blocks, splitter.open].join('')).toBe(SOURCE)
+            expect(splitter.blocks.map((block) => block.trim())).toEqual([
+                'Intro line\ncontinued', '- one\n\n- two', 'Code:',
+                '```ts\nconst a = 1\n\nconst b = 2\n```', 'After', '$$\nx\n\ny\n$$'
+            ])
+        }
+    })
+
+    it('reports an unfinished fence', () => {
+        const splitter = new MarkdownBlockSplitter()
+        splitter.append('Hi\n```js\nlet a')
+        expect(splitter.inFence).toBe(true)
+        expect(splitter.open).toBe('```js\nlet a')
+    })
+})
