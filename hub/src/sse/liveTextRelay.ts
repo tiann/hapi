@@ -5,6 +5,7 @@ import {
     type LiveTextDelta,
     type LiveTextKind
 } from '@hapi/protocol/liveText'
+import type { SyncEvent } from '../sync/syncEngine'
 import type { SSEManager } from './sseManager'
 
 const UNWATCH_DELAY_MS = 5_000
@@ -15,8 +16,8 @@ type Timer = ReturnType<typeof setTimeout>
  * Passes live text from a CLI to the clients looking at its session. Nothing
  * here touches the database. The CLI sends only while the session is watched.
  * Open streams stay in memory for viewers that join or return, until the stream
- * completes, another connection writes the session, or the session ends. After
- * a CLI died this is the only copy: best effort, never stored.
+ * completes, another connection writes the session, or the session ends without
+ * an error. After a CLI died this is the only copy: best effort, never stored.
  */
 export class LiveTextRelay {
     private readonly streams = new Map<string, Map<string, { kind: LiveTextKind; text: string }>>()
@@ -72,6 +73,11 @@ export class LiveTextRelay {
         for (const streamId of streamIds) {
             if (this.drop(sessionId, streamId)) this.sse.forgetLive(sessionId, streamId)
         }
+    }
+
+    handleSessionEvent(event: SyncEvent): void {
+        // A crashed CLI could not store its unfinished answer, so keep showing it.
+        if (event.type === 'session-removed' || (event.type === 'session-ended' && event.reason !== 'error')) this.clear(event.sessionId)
     }
 
     clear(sessionId: string): void {

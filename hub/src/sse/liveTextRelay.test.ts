@@ -84,6 +84,21 @@ describe('LiveTextRelay', () => {
         } finally { jest.useRealTimers() }
     })
 
+    it('keeps the only copy after a crash, until the session is removed or ends normally', () => {
+        const { relay, connect, delta } = setup()
+        const viewer = connect('viewer', { sessionId: 's' })
+        delta(0, 'Hello')
+        relay.handleSessionEvent({ type: 'session-ended', sessionId: 's', reason: 'error' })
+        expect(viewer.events.map(({ type }) => type)).toEqual(['message-delta'])
+        expect(connect('returning', { sessionId: 's' }).texts()).toEqual([[0, 'Hello']])
+        relay.handleSessionEvent({ type: 'session-removed', sessionId: 's' })
+        expect(viewer.events.at(-1)?.type).toBe('message-delta-end')
+        delta(0, 'Again')
+        relay.handleSessionEvent({ type: 'session-ended', sessionId: 's', reason: 'terminated' })
+        expect(connect('late', { sessionId: 's' }).events).toEqual([])
+        relay.stop()
+    })
+
     it('never queues much for a slow viewer, and continues where it stopped', async () => {
         const { tracker, sse, relay, connect, delta } = setup()
         const writes: Array<() => void> = []
