@@ -5,13 +5,14 @@ import { randomUUID } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
 import { z } from 'zod'
 
-import { hasUnreadMessageContent, getLiveReasoningStreamId, getReasoningStreamId, getTextLiveStreamId, getTextStreamId, getToolCallId, unwrapRoleWrappedRecordEnvelope } from '@hapi/protocol/messages'
+import { hasConversationMessageContent, hasUnreadMessageContent, getLiveReasoningStreamId, getReasoningStreamId, getTextLiveStreamId, getTextStreamId, getToolCallId, unwrapRoleWrappedRecordEnvelope } from '@hapi/protocol/messages'
 import { AGENT_MESSAGE_PAYLOAD_TYPE } from '@hapi/protocol'
 import type { SessionSchedule } from '@hapi/protocol/schemas'
 import { mergeBackgroundWorkRef } from '@hapi/protocol/backgroundWork'
 
 import type { StoredMessage } from './types'
-import { decodeMessageContent, encodeMessageContent, TRUNCATE_MARKER, truncateOversizedMessageContent } from './contentCodec'
+import { decodeMessageContent, decodeMessageContents, encodeMessageContent, TRUNCATE_MARKER, truncateOversizedMessageContent } from './contentCodec'
+import { isPackReference } from './messagePacks'
 import {
     indexMessageContent,
     invalidateMessageContentSearchInjectedTurnCache,
@@ -23,7 +24,7 @@ type DbMessageRow = {
     content_revision: number
     id: string
     session_id: string
-    // TEXT (plaintext JSON, legacy rows) or BLOB (zstd-compressed JSON) — see contentCodec.ts
+    // Plaintext JSON, zstd BLOB, or a reference into a pack — see contentCodec.ts
     content: string | Uint8Array
     created_at: number
     seq: number
@@ -69,7 +70,7 @@ export function addImportedMessage(
         'SELECT * FROM messages WHERE session_id = ? AND local_id = ? LIMIT 1'
     ).get(sessionId, localId) as DbMessageRow | undefined
     if (existing) {
-        const message = toStoredMessage(existing)
+        const message = toStoredMessage(db, existing)
         const canonicalContent = truncateOversizedMessageContent(content)
         if (!isDeepStrictEqual(message.content, canonicalContent)) throw new ImportedMessageConflictError(localId)
         return { message, inserted: false }
@@ -122,15 +123,24 @@ export function addImportedMessage(
         const row = prepareCached(db, 'SELECT * FROM messages WHERE id = ?').get(id) as DbMessageRow | undefined
         if (!row) throw new Error('Failed to create imported message')
         invalidateLiveTail(db, sessionId)
-        return { message: toStoredMessage(row), inserted: true }
+        return { message: toStoredMessage(db, row), inserted: true }
     })()
 }
-function toStoredMessage(row: DbMessageRow): StoredMessage {
+function toStoredMessages(db: Database, rows: DbMessageRow[]): StoredMessage[] {
+    const contents = decodeMessageContents(db, rows)
+    return rows.map((row, index) => toStoredMessage(db, row, contents[index]))
+}
+
+function toStoredMessage(
+    db: Database,
+    row: DbMessageRow,
+    content: unknown = decodeMessageContent(db, row.content)
+): StoredMessage {
     return {
         id: row.id,
         sessionId: row.session_id,
         ...(row.content_revision > 0 ? { contentRevision: row.content_revision } : {}),
-        content: decodeMessageContent(row.content),
+        content,
         createdAt: row.created_at,
         seq: row.seq,
         localId: row.local_id,
@@ -181,7 +191,7 @@ export function addMessage(
             'SELECT * FROM messages WHERE session_id = ? AND local_id = ? LIMIT 1'
         ).get(sessionId, localId) as DbMessageRow | undefined
         if (existing) {
-            return toStoredMessage(existing)
+            return toStoredMessage(db, existing)
         }
     }
 
@@ -249,7 +259,7 @@ export function addMessage(
         const row = prepareCached(db, 'SELECT * FROM messages WHERE id = ?').get(id) as DbMessageRow | undefined
         if (!row) throw new Error('Failed to create message')
         updateLiveTailAfterAppend(db, sessionId, row.id, row.seq, canonicalContent)
-        return toStoredMessage(row)
+        return toStoredMessage(db, row)
     })()
 }
 
@@ -272,7 +282,7 @@ function getReplacedSnapshotRevision(db: Database, sessionId: string, content: u
         LIMIT ?
     `).all(sessionId, beforeSeq, REASONING_SNAPSHOT_LOOKBACK - 1) as Array<Pick<DbMessageRow, 'content' | 'content_revision'>>
     return rows.find((row) => row.content_revision > 0
-        && getTextLiveStreamId(decodeMessageContent(row.content)) === streamId)?.content_revision ?? null
+        && getTextLiveStreamId(decodeMessageContent(db, row.content)) === streamId)?.content_revision ?? null
 }
 
 /**
@@ -438,7 +448,7 @@ function warmLiveTail(db: Database, sessionId: string, head: { id: string | null
     const tailRowsAsc: TailRowMeta[] = []
     for (let i = rows.length - 1; i >= 0; i -= 1) {
         const row = rows[i]!
-        tailRowsAsc.push(classifyTailRow(row.id, row.seq, decodeMessageContent(row.content)))
+        tailRowsAsc.push(classifyTailRow(row.id, row.seq, decodeMessageContent(db, row.content)))
     }
 
     const entry: SessionLiveTail = {
@@ -627,7 +637,7 @@ export function findStoredClaudeToolUseIds(
     try {
         for (const row of statement.iterate(sessionId, maxScanned) as Iterable<{ seq: number; content: string | Uint8Array }>) {
             if (row.seq > maxScanned) maxScanned = row.seq
-            const data = claudeOutputData(decodeMessageContent(row.content))
+            const data = claudeOutputData(decodeMessageContent(db, row.content))
             if (data?.type !== 'assistant') continue
             for (const block of claudeMessageBlocks(data) ?? []) {
                 if (!isRecord(block) || block.type !== 'tool_use') continue
@@ -687,19 +697,44 @@ function isTerminalToolCallRow(value: unknown): boolean {
  *    no tool_result is a human prompt and does.
  *
  *  Anything older than the window reads as no work — the same err-closed
- *  bias the upsert scan uses for ancient rows. */
+ *  bias the upsert scan uses for ancient rows.
+ *
+ *  The sweep asks every few seconds. An answer that needed packed rows is kept
+ *  while the window is unchanged, so that it does not unpack them each time. */
 export function getLiveToolWork(db: Database, sessionId: string): boolean {
     const rows = prepareCached(db, `
-        SELECT id, content FROM messages
+        SELECT content FROM messages
         WHERE session_id = ?
         ORDER BY seq DESC
         LIMIT ?
-    `).all(sessionId, TOOL_CALL_UPSERT_LOOKBACK) as Array<Pick<DbMessageRow, 'id' | 'content'>>
+    `).all(sessionId, TOOL_CALL_UPSERT_LOOKBACK) as Array<Pick<DbMessageRow, 'content'>>
 
+    const newestPacked = rows.findIndex(isPacked)
+    if (newestPacked === -1) return scanLiveToolWork(db, rows) ?? false
+    const newer = scanLiveToolWork(db, rows.slice(0, newestPacked))
+    if (newer !== null) return newer
+
+    let answers = packedToolWorkByDb.get(db)
+    if (!answers) {
+        answers = new Map()
+        packedToolWorkByDb.set(db, answers)
+    }
+    const window = rows.reduce((hash, row) => Bun.hash.wyhash(row.content, hash), 0n)
+    const known = answers.get(sessionId)
+    if (known?.window === window) return known.live
+    const live = scanLiveToolWork(db, rows) ?? false
+    answers.set(sessionId, { window, live })
+    return live
+}
+
+const packedToolWorkByDb = new WeakMap<Database, Map<string, { window: bigint; live: boolean }>>()
+
+/** Null when none of the rows (newest first) decides the answer. */
+function scanLiveToolWork(db: Database, rows: Array<Pick<DbMessageRow, 'content'>>): boolean | null {
     const settledAcpCallIds = new Set<string>()
     const settledClaudeToolUseIds = new Set<string>()
     for (const row of rows) {
-        const decoded = decodeMessageContent(row.content)
+        const decoded = decodeMessageContent(db, row.content)
         // A human turn (web prompt, native user row) starts a new round and
         // closes every tool call older than it — stop, nothing is open.
         if (isUserMessageRow(decoded)) return false
@@ -734,18 +769,18 @@ export function getLiveToolWork(db: Database, sessionId: string): boolean {
             return true
         }
     }
-    return false
+    return null
 }
 
 /** Merge an incoming tool-call snapshot into a known live row. Shared by the
  *  cache-hit path and the tail-scan path so both produce identical rows. */
 function mergeIntoToolCallRow(db: Database, existing: DbMessageRow, content: unknown): UpsertToolCallResult {
-    const storedContent = decodeMessageContent(existing.content)
+    const storedContent = decodeMessageContent(db, existing.content)
     const mergedContent = truncateOversizedMessageContent(mergeToolCallContent(storedContent, content))
     // A re-emitted tick that changes nothing must not rewrite the row:
     // only observable content changes touch the database.
     if (isDeepStrictEqual(mergedContent, storedContent)) {
-        return { message: toStoredMessage(existing), updated: true }
+        return { message: toStoredMessage(db, existing), updated: true }
     }
     const encoded = encodeMessageContent(mergedContent)
     // Same in-place content swap as the queued-message edit path
@@ -753,7 +788,7 @@ function mergeIntoToolCallRow(db: Database, existing: DbMessageRow, content: unk
     prepareCached(db, 'UPDATE messages SET content = ? WHERE id = ?').run(encoded, existing.id)
     const row = prepareCached(db, 'SELECT * FROM messages WHERE id = ?').get(existing.id) as DbMessageRow | undefined
     if (!row) throw new Error('Failed to update tool-call message')
-    return { message: toStoredMessage(row), updated: true }
+    return { message: toStoredMessage(db, row), updated: true }
 }
 
 /** Store one ACP `tool-call` agent message, updating the call's existing row
@@ -777,12 +812,12 @@ export function upsertToolCallMessage(
         if (!existing) {
             return { message: addMessage(db, sessionId, content, localId, undefined, createdAt), updated: false }
         }
-        const storedContent = decodeMessageContent(existing.content)
+        const storedContent = decodeMessageContent(db, existing.content)
         const mergedContent = truncateOversizedMessageContent(mergeToolCallContent(storedContent, content))
         // A re-emitted tick that changes nothing must not rewrite the row:
         // only observable content changes touch the database.
         if (isDeepStrictEqual(mergedContent, storedContent)) {
-            return { message: toStoredMessage(existing), updated: true }
+            return { message: toStoredMessage(db, existing), updated: true }
         }
         const encoded = encodeMessageContent(mergedContent)
         // Same in-place content swap as the queued-message edit path
@@ -790,7 +825,7 @@ export function upsertToolCallMessage(
         prepareCached(db, 'UPDATE messages SET content = ? WHERE id = ?').run(encoded, existing.id)
         const row = prepareCached(db, 'SELECT * FROM messages WHERE id = ?').get(existing.id) as DbMessageRow | undefined
         if (!row) throw new Error('Failed to update tool-call message')
-        return { message: toStoredMessage(row), updated: true }
+        return { message: toStoredMessage(db, row), updated: true }
     })()
 }
 
@@ -886,7 +921,7 @@ export function copyMessageToSession(
         // target history as structurally changed so incremental readers reset.
         recordUserMessage(db, sessionId, message.content, createdAt)
         bumpMessageEpoch(db, sessionId)
-        return toStoredMessage(row)
+        return toStoredMessage(db, row)
     })
 }
 
@@ -977,7 +1012,7 @@ export function getMessages(
         'SELECT * FROM messages WHERE session_id = ? ORDER BY seq DESC LIMIT ?'
     ).all(sessionId, safeLimit) as DbMessageRow[]
 
-    return rows.reverse().map(toStoredMessage)
+    return toStoredMessages(db, rows.reverse())
 }
 
 export function getAllMessages(
@@ -988,7 +1023,7 @@ export function getAllMessages(
         'SELECT * FROM messages WHERE session_id = ? ORDER BY seq ASC'
     ).all(sessionId) as DbMessageRow[]
 
-    return rows.map(toStoredMessage)
+    return toStoredMessages(db, rows)
 }
 
 /**
@@ -1010,7 +1045,7 @@ export function getInvokedMessages(
         'SELECT * FROM messages WHERE session_id = ? AND invoked_at IS NOT NULL ORDER BY seq ASC'
     ).all(sessionId) as DbMessageRow[]
 
-    return rows.map(toStoredMessage)
+    return toStoredMessages(db, rows)
 }
 
 export function getMessagesAfterSeq(
@@ -1022,7 +1057,7 @@ export function getMessagesAfterSeq(
         'SELECT * FROM messages WHERE session_id = ? AND seq > ? ORDER BY seq ASC'
     ).all(sessionId, afterSeq) as DbMessageRow[]
 
-    return rows.map(toStoredMessage)
+    return toStoredMessages(db, rows)
 }
 
 /**
@@ -1043,7 +1078,7 @@ export function getMessagesPage(
         'SELECT * FROM messages WHERE session_id = ? AND seq > ? ORDER BY seq ASC LIMIT ?'
     ).all(sessionId, afterSeq, limit) as DbMessageRow[]
 
-    return rows.map(toStoredMessage)
+    return toStoredMessages(db, rows)
 }
 
 /** Current seq for a message that still lives on this session (merge-stable id). */
@@ -1066,7 +1101,7 @@ export function getMessageById(
     const row = db.prepare(
         'SELECT * FROM messages WHERE id = ? AND session_id = ?'
     ).get(messageId, sessionId) as DbMessageRow | undefined
-    return row ? toStoredMessage(row) : null
+    return row ? toStoredMessage(db, row) : null
 }
 
 export function getFirstMessages(
@@ -1080,7 +1115,7 @@ export function getFirstMessages(
         'SELECT * FROM messages WHERE session_id = ? ORDER BY seq ASC LIMIT ?'
     ).all(sessionId, safeLimit) as DbMessageRow[]
 
-    return rows.map(toStoredMessage)
+    return toStoredMessages(db, rows)
 }
 
 /** CLI reconnect backfill: returns messages above the seq cursor that are
@@ -1111,7 +1146,7 @@ export function getDeliverableMessagesAfter(
         LIMIT ?
     `).all(sessionId, safeAfterSeq, now, safeLimit) as DbMessageRow[]
 
-    return rows.map(toStoredMessage)
+    return toStoredMessages(db, rows)
 }
 
 /** How far back to look for a stream's replaceable snapshots.
@@ -1148,7 +1183,7 @@ export function deleteLiveReasoningSnapshots(
 
         const staleIds = rows
             .filter((row) => row.id !== keepMessageId
-                && getLiveReasoningStreamId(decodeMessageContent(row.content)) === streamId)
+                && getLiveReasoningStreamId(decodeMessageContent(db, row.content)) === streamId)
             .map((row) => row.id)
         if (staleIds.length === 0) return 0
         invalidateClaudeToolUseScans(db, sessionId)
@@ -1189,7 +1224,7 @@ export function deleteLiveReasoningSnapshots(
                 const prefix: TailRowMeta[] = []
                 for (let i = olderRows.length - 1; i >= 0; i -= 1) {
                     const row = olderRows[i]!
-                    prefix.push(classifyTailRow(row.id, row.seq, decodeMessageContent(row.content)))
+                    prefix.push(classifyTailRow(row.id, row.seq, decodeMessageContent(db, row.content)))
                 }
                 tail.tailRows = [...prefix, ...tail.tailRows]
             }
@@ -1232,7 +1267,7 @@ export function deleteLiveTextSnapshots(
 
     const staleIds = rows
         .filter((row) => row.id !== keepMessageId
-            && getTextLiveStreamId(decodeMessageContent(row.content)) === streamId)
+            && getTextLiveStreamId(decodeMessageContent(db, row.content)) === streamId)
         .map((row) => row.id)
     if (staleIds.length === 0) return 0
     invalidateClaudeToolUseScans(db, sessionId)
@@ -1319,7 +1354,7 @@ export function getMessagesByPosition(
         limit: safeLimit
     }) as DbMessageRow[]
     // Reverse so results are in ascending display order (oldest first)
-    return rows.reverse().map(toStoredMessage)
+    return toStoredMessages(db, rows.reverse())
 }
 
 /** Return messages strictly after a display-position cursor in ascending order.
@@ -1358,7 +1393,7 @@ export function getMessagesAfterPosition(
         untilSeq: until?.seq ?? null,
         limit: safeLimit
     }) as DbMessageRow[]
-    return rows.map(toStoredMessage)
+    return toStoredMessages(db, rows)
 }
 
 export function getNewestMessagePosition(db: Database, sessionId: string): MessagePosition | null {
@@ -1426,7 +1461,7 @@ export function getUninvokedLocalMessages(
     const rows = prepareCached(db,
         `SELECT * FROM messages WHERE session_id = ? AND invoked_at IS NULL AND local_id IS NOT NULL${deliverableClause} ORDER BY seq ASC`
     ).all(sessionId) as DbMessageRow[]
-    return rows.map(toStoredMessage)
+    return toStoredMessages(db, rows)
 }
 
 export type LocalMessageState = {
@@ -1473,7 +1508,7 @@ export function getMatureScheduledMessages(
     const rows = prepareCached(db,
         "SELECT * FROM messages WHERE scheduled_at IS NOT NULL AND scheduled_at <= ? AND invoked_at IS NULL AND delivery_state = 'queued' ORDER BY scheduled_at ASC"
     ).all(beforeTime) as DbMessageRow[]
-    return rows.map(toStoredMessage)
+    return toStoredMessages(db, rows)
 }
 
 /** Returns immediate-queued local messages for a session — i.e. rows that have
@@ -1518,7 +1553,7 @@ export function getImmediateQueuedLocalMessages(
           AND delivery_state = 'queued'
         ORDER BY seq ASC
     `).all(sessionId) as DbMessageRow[]
-    return rows.map(toStoredMessage)
+    return toStoredMessages(db, rows)
         .filter((message) => unwrapRoleWrappedRecordEnvelope(message.content)?.role === 'user')
 }
 
@@ -1622,6 +1657,50 @@ export function getMaxSeq(db: Database, sessionId: string): number {
     return row?.maxSeq ?? 0
 }
 
+/** The message that makes a session count as a conversation, or null without one.
+ *  Every hub start asks this for every session, so the packer leaves the rows up
+ *  to this one unpacked. */
+// ponytail: scans through leading bookkeeping; index content if that prefix becomes costly.
+export function findFirstConversationSeq(db: Database, sessionId: string): number | null {
+    const statement = prepareCached(db,
+        'SELECT seq, content FROM messages WHERE session_id = ? AND seq > ? ORDER BY seq ASC LIMIT 16'
+    )
+    let afterSeq = -1
+    while (true) {
+        const rows = statement.all(sessionId, afterSeq) as Array<Pick<DbMessageRow, 'seq' | 'content'>>
+        for (const row of rows) {
+            if (hasConversationMessageContent(decodeMessageContent(db, row.content))) return row.seq
+        }
+        if (rows.length < 16) return null
+        afterSeq = rows[rows.length - 1]!.seq
+    }
+}
+
+/** Searches the last `limit` messages, newest first. Loads one at a time:
+ *  a single message can be many megabytes. */
+export function findNewestMessage<T>(
+    db: Database, sessionId: string, limit: number, find: (content: unknown, createdAt: number) => T | null
+): T | null {
+    const query = prepareCached(db, 'SELECT content, created_at FROM messages WHERE session_id = ? ORDER BY seq DESC LIMIT 1 OFFSET ?')
+    for (let offset = 0; offset < limit; offset += 1) {
+        const row = query.get(sessionId, offset) as Pick<DbMessageRow, 'content' | 'created_at'> | null
+        if (!row) return null
+        const found = find(decodeMessageContent(db, row.content), row.created_at)
+        if (found !== null) return found
+    }
+    return null
+}
+
+function isPacked(row: Pick<DbMessageRow, 'content'>): boolean {
+    return typeof row.content === 'string' && isPackReference(row.content)
+}
+
+export function endsInPack(db: Database, sessionId: string): boolean {
+    const row = prepareCached(db, 'SELECT content FROM messages WHERE session_id = ? ORDER BY seq DESC LIMIT 1')
+        .get(sessionId) as Pick<DbMessageRow, 'content'> | null
+    return row !== null && isPacked(row)
+}
+
 /** Lowest seq still stored for the session (null when the session is empty). */
 export function getMinSeq(db: Database, sessionId: string): number | null {
     const row = db.prepare(
@@ -1673,7 +1752,7 @@ export function cancelQueuedMessage(
             // CLI already consumed this message before the cancel arrived.
             // Return the full row so the web client can restore authoritative invoked state
             // rather than reverting to a stale queued snapshot (invokedAt: null).
-            return { status: 'invoked' as const, message: toStoredMessage(row) }
+            return { status: 'invoked' as const, message: toStoredMessage(db, row) }
         }
 
         const deleted = prepareCached(db, `
@@ -1722,7 +1801,7 @@ export function lookupQueuedMessage(
     }
 
     if (row.invoked_at !== null) {
-        return { status: 'invoked' as const, message: toStoredMessage(row) }
+        return { status: 'invoked' as const, message: toStoredMessage(db, row) }
     }
 
     if (row.delivery_state === 'dispatching') {
@@ -1763,7 +1842,7 @@ export function claimIndeterminateMessage(
               AND delivery_state = 'dispatching'
             LIMIT 1
         `).get(sessionId, messageId, messageId) as DbMessageRow | undefined
-        return updated ? toStoredMessage(updated) : null
+        return updated ? toStoredMessage(db, updated) : null
     })()
 }
 
@@ -1855,7 +1934,7 @@ export function markMessagesInvoked(
                 indexMessageContent(db, {
                     id: row.id,
                     sessionId: row.session_id,
-                    content: decodeMessageContent(row.content),
+                    content: decodeMessageContent(db, row.content),
                     seq: row.seq,
                     createdAt: row.created_at,
                     invokedAt: row.invoked_at
@@ -1946,7 +2025,7 @@ export function markUninvokedImmediateMessages(
             indexMessageContent(db, {
                 id: row.id,
                 sessionId: row.session_id,
-                content: decodeMessageContent(row.content),
+                content: decodeMessageContent(db, row.content),
                 seq: row.seq,
                 createdAt: row.created_at,
                 invokedAt: row.invoked_at
@@ -1983,7 +2062,7 @@ export function moveUninvokedScheduledMessages(
         for (const row of rows) {
             nextSeq += 1
             update.run(toSessionId, nextSeq, row.id)
-            recordUserMessage(db, toSessionId, decodeMessageContent(row.content), row.created_at)
+            recordUserMessage(db, toSessionId, decodeMessageContent(db, row.content), row.created_at)
         }
         bumpMessageEpoch(db, fromSessionId)
         bumpMessageEpoch(db, toSessionId)
@@ -2035,7 +2114,7 @@ export function moveUninvokedMessages(db: Database, fromSessionId: string, toSes
         const update = prepareCached(db, 'UPDATE messages SET session_id = ?, seq = ? WHERE id = ?')
         for (const row of rows) {
             update.run(toSessionId, ++nextSeq, row.id)
-            recordUserMessage(db, toSessionId, decodeMessageContent(row.content), row.created_at)
+            recordUserMessage(db, toSessionId, decodeMessageContent(db, row.content), row.created_at)
         }
         bumpMessageEpoch(db, fromSessionId)
         bumpMessageEpoch(db, toSessionId)

@@ -503,6 +503,23 @@ export class SessionCache {
         this.refreshSession(sessionId)
     }
 
+    /** Finds the newest todo list among the last messages of a session without one. */
+    private backfillTodos(stored: StoredSession): StoredSession {
+        const found = this.store.messages.findNewestMessage(stored.id, 200, (content, createdAt) => {
+            const todos = extractTodoWriteTodosFromMessageContent(content)
+            return todos && { todos, createdAt }
+        })
+        if (!found) return stored
+        const updated = this.store.sessions.setSessionTodos(stored.id, found.todos, found.createdAt, stored.namespace)
+        return updated ? this.store.sessions.getSession(stored.id) ?? stored : stored
+    }
+
+    /** Imported messages wait for the backfill at the next hub start, which skips packed ones. */
+    backfillTodosBeforePacking(sessionId: string): void {
+        const stored = this.sessions.has(sessionId) ? this.store.sessions.getSession(sessionId) : null
+        if (stored?.todos === null && this.backfillTodos(stored).todos !== null) this.refreshSession(sessionId)
+    }
+
     refreshSession(
         sessionId: string,
         metadataOverride?: { value: NonNullable<Session['metadata']>; version: number },
@@ -530,20 +547,12 @@ export class SessionCache {
 
         const existing = this.sessions.get(sessionId)
 
-        if (stored.todos === null && !this.todoBackfillAttemptedSessionIds.has(sessionId)) {
+        // Packed messages were searched before they were packed; unpacking every
+        // idle session again would stall each hub start.
+        if (stored.todos === null && !this.todoBackfillAttemptedSessionIds.has(sessionId)
+            && !this.store.messages.endsInPack(sessionId)) {
             this.todoBackfillAttemptedSessionIds.add(sessionId)
-            const messages = this.store.messages.getMessages(sessionId, 200)
-            for (let i = messages.length - 1; i >= 0; i -= 1) {
-                const message = messages[i]
-                const todos = extractTodoWriteTodosFromMessageContent(message.content)
-                if (todos) {
-                    const updated = this.store.sessions.setSessionTodos(sessionId, todos, message.createdAt, stored.namespace)
-                    if (updated) {
-                        stored = this.store.sessions.getSession(sessionId) ?? stored
-                    }
-                    break
-                }
-            }
+            stored = this.backfillTodos(stored)
         }
 
         const metadata = metadataOverride?.value ?? (() => {
@@ -3533,6 +3542,10 @@ export class SessionCache {
                 namespace
             )
         }
+        // An imported todo list may not have been looked up yet, and a packed
+        // newest message would keep the next hub start from doing it.
+        const merged = this.store.sessions.getSessionByNamespace(newSessionId, namespace)
+        if (merged?.todos === null) this.backfillTodos(merged)
 
         // Merge agentState: union requests/completedRequests from both sessions so pending
         // approvals on inactive duplicates are not lost. Active duplicates keep their

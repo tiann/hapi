@@ -1,7 +1,5 @@
 import type { Database } from 'bun:sqlite'
 
-import { hasConversationMessageContent } from '@hapi/protocol/messages'
-import { decodeMessageContent } from './contentCodec'
 import { prepareCached } from './statementCache'
 
 import type { StoredMessage } from './types'
@@ -57,6 +55,9 @@ import {
     getMessageById,
     truncateMessagesFromLocalId,
     truncateOpenCodeRewind,
+    endsInPack,
+    findFirstConversationSeq,
+    findNewestMessage,
     type CancelQueuedMessageResult,
     type LookupQueuedMessageResult,
     type LocalMessageState,
@@ -238,28 +239,17 @@ export class MessageStore {
         return minFutureScheduledAtBySessionIds(this.db, sessionIds, now)
     }
 
-    // ponytail: scans through leading bookkeeping; index content if that prefix becomes costly.
     hasConversationContent(sessionId: string): boolean {
-        const statement = prepareCached(
-            this.db,
-            'SELECT seq, content FROM messages WHERE session_id = ? AND seq > ? ORDER BY seq ASC LIMIT 16'
-        )
-        let afterSeq = -1
-        while (true) {
-            const rows = statement.all(sessionId, afterSeq) as Array<{ seq: number; content: string | Uint8Array }>
-            if (rows.length === 0) {
-                return false
-            }
-            for (const row of rows) {
-                if (hasConversationMessageContent(decodeMessageContent(row.content))) {
-                    return true
-                }
-            }
-            if (rows.length < 16) {
-                return false
-            }
-            afterSeq = rows[rows.length - 1]!.seq
-        }
+        return findFirstConversationSeq(this.db, sessionId) !== null
+    }
+
+    findNewestMessage<T>(sessionId: string, limit: number, find: (content: unknown, createdAt: number) => T | null): T | null {
+        return findNewestMessage(this.db, sessionId, limit, find)
+    }
+
+    /** Whether the newest message was packed, so nothing was added since the session was idle for a week. */
+    endsInPack(sessionId: string): boolean {
+        return endsInPack(this.db, sessionId)
     }
 
     countMessages(sessionId: string): number {

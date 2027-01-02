@@ -172,8 +172,8 @@ function querySessions(db: Database): SessionInfo[] {
             const rows = batchQuery.all(sessionId, SCAN_BATCH, offset)
             if (rows.length === 0) return null
             for (const row of rows) {
-                // decodeMessageContent handles both legacy plaintext and zstd BLOB rows
-                const userText = extractUserText(decodeMessageContent(row.content))
+                // decodeMessageContent handles plaintext, zstd BLOB and packed rows
+                const userText = extractUserText(decodeMessageContent(db, row.content))
                 if (userText) return userText
             }
         }

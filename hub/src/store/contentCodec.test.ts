@@ -1,3 +1,4 @@
+import { Database } from 'bun:sqlite'
 import { describe, expect, it } from 'bun:test'
 import {
     COMPRESS_MIN_CHARS,
@@ -9,13 +10,15 @@ import {
 
 const big = (n: number) => 'x'.repeat(n)
 
+const db = new Database(':memory:')
+
 describe('encodeMessageContent / decodeMessageContent', () => {
     it('keeps small payloads as plaintext JSON strings', () => {
         const content = { role: 'user', content: { type: 'text', text: 'hi' } }
         const encoded = encodeMessageContent(content)
         expect(typeof encoded).toBe('string')
         expect(encoded.length).toBeLessThan(COMPRESS_MIN_CHARS)
-        expect(decodeMessageContent(encoded as string)).toEqual(content)
+        expect(decodeMessageContent(db, encoded as string)).toEqual(content)
     })
 
     it('compresses large payloads to a BLOB and round-trips them', () => {
@@ -23,14 +26,14 @@ describe('encodeMessageContent / decodeMessageContent', () => {
         const encoded = encodeMessageContent(content)
         expect(typeof encoded).not.toBe('string')
         expect((encoded as Buffer).length).toBeLessThan(10_000)
-        expect(decodeMessageContent(encoded as Buffer)).toEqual(content)
+        expect(decodeMessageContent(db, encoded as Buffer)).toEqual(content)
     })
 
     it('decodes legacy plaintext rows and returns null for malformed input', () => {
-        expect(decodeMessageContent('{"a":1}')).toEqual({ a: 1 })
-        expect(decodeMessageContent('not json')).toBeNull()
-        expect(decodeMessageContent(new Uint8Array([1, 2, 3]))).toBeNull()
-        expect(decodeMessageContent(null)).toBeNull()
+        expect(decodeMessageContent(db, '{"a":1}')).toEqual({ a: 1 })
+        expect(decodeMessageContent(db, 'not json')).toBeNull()
+        expect(decodeMessageContent(db, new Uint8Array([1, 2, 3]))).toBeNull()
+        expect(decodeMessageContent(db, null)).toBeNull()
     })
 })
 

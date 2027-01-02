@@ -1,4 +1,6 @@
+import type { Database } from 'bun:sqlite'
 import { zstdCompressSync, zstdDecompressSync } from 'node:zlib'
+import { isPackReference, parsePackReference, readPackedJson } from './messagePacks'
 
 /** JSON payloads at or above this many chars are stored zstd-compressed (BLOB).
  *  Below it the plaintext JSON is kept: zstd gains little on tiny strings and
@@ -67,7 +69,9 @@ export function truncateOversizedMessageContent(content: unknown): unknown {
 }
 
 /** Compress a JSON string for the messages.content column.
- *  Storage contract: TEXT value = plaintext JSON, BLOB value = zstd(JSON). */
+ *  Storage contract: TEXT value = plaintext JSON, BLOB value = zstd(JSON).
+ *  Idle sessions are later packed: the TEXT value is then a `pack:` reference,
+ *  which can never be JSON (see messagePacks.ts). */
 export function compressContentJson(json: string): string | Buffer {
     if (json.length < COMPRESS_MIN_CHARS) return json
     const compressed = zstdCompressSync(Buffer.from(json, 'utf8'))
@@ -89,12 +93,55 @@ function safeParse(json: string): unknown | null {
 
 /** Inverse of encodeMessageContent; tolerant like safeJsonParse (null on any
  *  malformed row) because readers treat content as best-effort display data. */
-export function decodeMessageContent(raw: string | Uint8Array | null): unknown | null {
+export function decodeMessageContent(db: Database, raw: string | Uint8Array | null): unknown | null {
     if (raw === null) return null
-    if (typeof raw === 'string') return safeParse(raw)
+    if (typeof raw === 'string') {
+        if (!isPackReference(raw)) return safeParse(raw)
+        const json = readPackedJson(db, raw)
+        return json === null ? null : safeParse(json)
+    }
     try {
         return safeParse(zstdDecompressSync(raw).toString('utf8'))
     } catch {
         return null
+    }
+}
+
+type ContentRow = { content: string | Uint8Array }
+
+/** Decodes many rows and keeps their order. Rows of merged sessions can alternate
+ *  between more packs than are cached, so rows of the same pack are read together. */
+export function decodeMessageContents(db: Database, rows: ContentRow[]): Array<unknown | null> {
+    const contents = new Array<unknown | null>(rows.length).fill(null)
+    const byPack = rows
+        .map((row, index) => ({ index, packId: parsePackReference(row.content)?.packId ?? 0 }))
+        .sort((a, b) => a.packId - b.packId)
+    for (const { index } of byPack) contents[index] = decodeMessageContent(db, rows[index]!.content)
+    return contents
+}
+
+/** Packed JSON decoded ahead of its turn by decodeMessagesInTurn. */
+const READ_AHEAD_BYTES = 16 * 1024 * 1024
+
+/** Like decodeMessageContents, for scans that must not hold a whole batch in
+ *  memory: only a bounded amount of packed rows is decoded ahead of its turn. */
+export function* decodeMessagesInTurn<T extends ContentRow>(db: Database, rows: T[]): Generator<[T, unknown | null]> {
+    for (let start = 0; start < rows.length;) {
+        const packed: T[] = []
+        let bytes = 0
+        let end = start
+        for (; end < rows.length; end += 1) {
+            const reference = parsePackReference(rows[end]!.content)
+            if (!reference) continue
+            if (packed.length > 0 && bytes + reference.length > READ_AHEAD_BYTES) break
+            packed.push(rows[end]!)
+            bytes += reference.length
+        }
+        const contents = decodeMessageContents(db, packed)
+        let next = 0
+        for (; start < end; start += 1) {
+            const row = rows[start]!
+            yield [row, row === packed[next] ? contents[next++] : decodeMessageContent(db, row.content)]
+        }
     }
 }
