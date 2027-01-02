@@ -25,8 +25,7 @@ checked by the app tests and the fixture drift gate.
 
 Never edit the JSON by hand — edit the case definitions in
 `web/scripts/fixtures/` (`cases/`, `sse/cases.ts`, `pagination/cases.ts`,
-`receipts/cases.ts`) and
-regenerate.
+`receipts/cases.ts`, `terminal.ts`) and regenerate.
 
 ## Layout
 
@@ -37,6 +36,7 @@ shared/fixtures/
 ├── sse/<name>.json
 ├── pagination/<name>.json
 ├── receipts/<name>.json
+├── terminal.json            # app card labels (iOS test bundle, Android app JVM tests)
 ├── catalogs/modes.json      # reference tables (see Catalogs below)
 └── README.md
 ```
@@ -366,12 +366,13 @@ serialization and drift gate. Never edit them by hand.
 bun run gen:fixtures        # from the repo root (runs web/scripts/generate-fixtures.ts)
 ```
 
-Output is byte-deterministic (canonical serialization), so `git status` after
+Output is byte-deterministic, so `git status` after
 a regeneration is the drift signal: when `web/src/chat/**`,
-`web/src/lib/sessionPatch.ts`, `web/src/lib/message-window-store.ts` or
-`web/src/lib/messages.ts` change behavior, regenerated fixtures differ, the
+`web/src/lib/sessionPatch.ts`, `web/src/lib/message-window-store.ts`,
+`web/src/lib/messages.ts`, `web/src/components/ToolCard/knownTools.tsx` or
+`web/src/components/ToolCard/terminalCommand.ts` change behavior, regenerated fixtures differ, the
 diff gets committed, and the native conformance suites go red until the ports
-catch up. The web-side self-checks (all in `bun run test:web`) re-run every
+catch up. The protocol suite self-checks (all in `bun run test:web`) re-run every
 stored input against the live implementation and fail on any divergence from
 the stored expectations or from canonical serialization:
 
