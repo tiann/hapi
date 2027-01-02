@@ -753,7 +753,10 @@ describe('ApiClient auth proxy redirect', () => {
         await expect(run(api)).rejects.toBeInstanceOf(AuthProxyRedirectError)
     })
 
-    it.each(callSites)('$name is held back while requests are redirected', async ({ run }) => {
+    it.each([
+        ...callSites,
+        { name: 'setGithubCredential', run: (api: ApiClient) => api.setGithubCredential('github_pat_secret', 0) }
+    ])('$name is held back while requests are redirected', async ({ run }) => {
         fetchMock
             .mockResolvedValueOnce(opaqueRedirect())
             .mockRejectedValueOnce(new TypeError('Failed to fetch'))

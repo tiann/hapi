@@ -324,6 +324,32 @@ describe('useSSE connection liveness (mobile suspend/resume)', () => {
         unmount()
     })
 
+    it('keeps an open stream while paused although its token is renewed, and replaces it afterwards', () => {
+        const { rerender, initialProps, unmount } = renderUseSSE()
+        act(() => { FakeEventSource.instances[0]!.simulateOpen() })
+
+        rerender({ ...initialProps, paused: true })
+        rerender({ ...initialProps, paused: true, token: 'new-token' })
+        expect(FakeEventSource.instances[0]!.readyState).toBe(FakeEventSource.OPEN)
+
+        rerender({ ...initialProps, paused: false, token: 'new-token' })
+        expect(FakeEventSource.instances).toHaveLength(2)
+        expect(FakeEventSource.instances[0]!.readyState).toBe(FakeEventSource.CLOSED)
+        expect(FakeEventSource.instances[1]!.url).toContain('token=new-token')
+
+        // The stream fails only after its token was renewed
+        act(() => { FakeEventSource.instances[1]!.simulateOpen() })
+        rerender({ ...initialProps, paused: true, token: 'newer-token' })
+        act(() => { FakeEventSource.instances[1]!.onerror?.({}) })
+        act(() => { vi.advanceTimersByTime(120_000) })
+        expect(FakeEventSource.instances).toHaveLength(2)
+        rerender({ ...initialProps, paused: false, token: 'newer-token' })
+        expect(FakeEventSource.instances).toHaveLength(3)
+        expect(FakeEventSource.instances[2]!.url).toContain('token=newer-token')
+
+        unmount()
+    })
+
     it('opens the stream of another chat only once unpaused', () => {
         const { rerender, initialProps, unmount } = renderUseSSE({ subscription: { sessionId: 'a' }, paused: true })
         expect(FakeEventSource.instances).toHaveLength(0)

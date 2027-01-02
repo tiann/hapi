@@ -100,8 +100,12 @@ export class AuthProxyGate {
         return () => { this.listeners.delete(listener) }
     }
 
-    readonly fetch: typeof fetchThroughAuthProxy = async (input, init) => {
+    throwIfRedirected(): void {
         if (this.held) throw this.held
+    }
+
+    readonly fetch: typeof fetchThroughAuthProxy = async (input, init) => {
+        this.throwIfRedirected()
         const resumes = this.resumes
         try {
             return await fetchThroughAuthProxy(input, init)

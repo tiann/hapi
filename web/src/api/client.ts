@@ -456,6 +456,7 @@ export class ApiClient {
             headers.set('content-type', 'application/json')
         }
 
+        this.redirectGate?.throwIfRedirected()
         const res = await fetchCredentialThroughAuthProxy(this.buildUrl(path), {
             ...init,
             headers

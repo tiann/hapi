@@ -306,6 +306,10 @@ export function useSSE(options: {
     const paused = options.paused ?? false
     const pausedRef = useRef(paused)
     pausedRef.current = paused
+    // A renewed token replaces the stream. While paused, an open one would be closed without a successor.
+    const tokenRef = useRef(options.token)
+    if (!paused || !eventSourceRef.current) tokenRef.current = options.token
+    const token = tokenRef.current
     // Last SSE event id seen, keyed by the subscription it belongs to. Sent
     // as ?lastEventId on reconnects of the SAME subscription so the hub can
     // replay the gap instead of the client refetching everything. A cursor
@@ -356,7 +360,7 @@ export function useSSE(options: {
             pending.scratchlistSessionIds.clear()
             pending.scratchlistStatus = false
         }
-    }, [options.baseUrl, options.enabled, options.token, subscriptionKey, queryClient])
+    }, [options.baseUrl, options.enabled, token, subscriptionKey, queryClient])
 
     useEffect(() => {
         if (!options.enabled) {
@@ -378,7 +382,7 @@ export function useSSE(options: {
         const resumeCursor = lastEventCursorRef.current?.key === subscriptionKey
             ? lastEventCursorRef.current.id
             : null
-        const url = buildEventsUrl(options.baseUrl, options.token, {
+        const url = buildEventsUrl(options.baseUrl, token, {
             ...subscription,
             sessionId: subscription.sessionId ?? undefined
         }, getVisibilityState(), resumeCursor)
@@ -1179,7 +1183,7 @@ export function useSSE(options: {
             }
             setSubscriptionId(null)
         }
-    }, [options.baseUrl, options.enabled, options.scope, options.token, options.hubClock, scope, subscriptionKey, queryClient, reconnectNonce])
+    }, [options.baseUrl, options.enabled, options.scope, token, options.hubClock, scope, subscriptionKey, queryClient, reconnectNonce])
 
     useEffect(() => {
         if (paused) {
