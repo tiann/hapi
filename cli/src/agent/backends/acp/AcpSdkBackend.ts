@@ -64,6 +64,10 @@ export type AcpSessionModelsMetadata = {
     currentModelId: string | null;
 };
 
+export type AcpSessionModesMetadata = {
+    availableModes: string[];
+};
+
 export type AcpSessionInfoUpdate = {
     sessionId: string | null;
     title: string | null;
@@ -166,6 +170,7 @@ export class AcpSdkBackend implements AgentBackend {
     private formElicitationHandler: ((request: FormElicitationRequest) => Promise<FormElicitationResponse>) | null = null;
     private readonly pendingElicitations = new Set<PendingElicitation>();
     private readonly sessionModelsMetadata = new Map<string, AcpSessionModelsMetadata>();
+    private readonly sessionModesMetadata = new Map<string, AcpSessionModesMetadata>();
     private readonly sessionConfigOptions = new Map<string, AcpConfigOptionDescriptor[]>();
     private readonly sessionInfoRefreshTimers = new Map<string, ReturnType<typeof setTimeout>>();
     private readonly initialAvailableCommands = new Map<string, AcpAvailableCommand>();
@@ -458,6 +463,11 @@ export class AcpSdkBackend implements AgentBackend {
         return Boolean(capabilities && Object.prototype.hasOwnProperty.call(capabilities, 'resume'));
     }
 
+    supportsSessionFork(): boolean {
+        const capabilities = this.initializeResult?.agentCapabilities?.sessionCapabilities;
+        return Boolean(capabilities && Object.prototype.hasOwnProperty.call(capabilities, 'fork'));
+    }
+
     /**
      * Whether the initialize result advertises inline image prompt content
      * (`agentCapabilities.promptCapabilities.image`, e.g. DSH 0.2.2+).
@@ -500,12 +510,13 @@ export class AcpSdkBackend implements AgentBackend {
         else this.extensionHandlers.delete(method);
     }
 
-    async setMode(sessionId: string, modeId: string): Promise<void> {
+    /** `afterAnswer`: the agent has answered every prompt, so do not wait for its late output. */
+    async setMode(sessionId: string, modeId: string, options?: { afterAnswer?: boolean }): Promise<void> {
         if (!this.transport) {
             throw new Error('ACP transport not initialized');
         }
 
-        await this.waitForResponseComplete();
+        if (!options?.afterAnswer) await this.waitForResponseComplete();
 
         if (this.setModeSupported !== false) {
             try {
@@ -632,6 +643,43 @@ export class AcpSdkBackend implements AgentBackend {
         this.setActiveSessionId(sessionId);
         this.captureSessionMetadata(sessionId, response);
         return sessionId;
+    }
+
+    /**
+     * Copies a session into a new one and returns the new id; the active
+     * session stays the same. With `afterMessageId` the copy ends after the
+     * turn containing that message. Sent once: a retry after a lost reply
+     * would leave a second copy behind.
+     */
+    async forkSession(
+        config: AgentSessionConfig & { sessionId: string },
+        afterMessageId?: string
+    ): Promise<string> {
+        if (!this.transport) {
+            throw new Error('ACP transport not initialized');
+        }
+        const meta = {
+            ...config.meta,
+            ...(afterMessageId ? { jetbrains: { air: { fork: { messageId: afterMessageId } } } } : {})
+        };
+        const response = await this.transport.sendRequest('session/fork', {
+            sessionId: config.sessionId,
+            cwd: config.cwd,
+            mcpServers: config.mcpServers,
+            ...(Object.keys(meta).length > 0 ? { _meta: meta } : {})
+        });
+        const sessionId = isObject(response) ? asString(response.sessionId) : null;
+        if (!sessionId) {
+            throw new Error('Invalid session/fork response from ACP agent');
+        }
+        return sessionId;
+    }
+
+    async closeSession(sessionId: string): Promise<void> {
+        if (!this.transport) {
+            throw new Error('ACP transport not initialized');
+        }
+        await this.transport.sendRequest('session/close', { sessionId });
     }
 
     async setModel(
@@ -771,6 +819,14 @@ export class AcpSdkBackend implements AgentBackend {
      */
     getSessionModelsMetadata(sessionId: string): AcpSessionModelsMetadata | undefined {
         return this.sessionModelsMetadata.get(sessionId);
+    }
+
+    /**
+     * Returns the per-session ACP mode metadata captured from session/new,
+     * session/load, or session/resume (`modes.availableModes`).
+     */
+    getSessionModesMetadata(sessionId: string): AcpSessionModesMetadata | undefined {
+        return this.sessionModesMetadata.get(sessionId);
     }
 
     getThoughtLevelConfigOption(sessionId: string): AcpConfigOptionDescriptor | undefined {
@@ -1435,6 +1491,7 @@ export class AcpSdkBackend implements AgentBackend {
         this.foregroundPromptRequests = 0;
         this.isProcessingMessage = false;
         this.sessionModelsMetadata.clear();
+        this.sessionModesMetadata.clear();
         this.initialAvailableCommands.clear();
         this.sessionAvailableCommands.clear();
         this.autoPermissionModeEnabled = null;
@@ -2109,8 +2166,27 @@ export class AcpSdkBackend implements AgentBackend {
 
     private captureSessionMetadata(sessionId: string, response: unknown): void {
         this.captureSessionModelsMetadata(sessionId, response);
+        this.captureSessionModesMetadata(sessionId, response);
         this.captureSessionConfigOptions(sessionId, response);
         this.captureAvailableCommands(sessionId, response);
+    }
+
+    private captureSessionModesMetadata(sessionId: string, response: unknown): void {
+        if (!isObject(response)) return;
+
+        // Only the spec shape (`NewSessionResponse.modes.availableModes`) is
+        // captured; agy publishes the ids for the session-availability gate.
+        const nested = isObject(response.modes) ? response.modes : null;
+        const rawModes = nested && Array.isArray(nested.availableModes)
+            ? nested.availableModes
+            : null;
+        if (rawModes === null) return;
+
+        const availableModes = [...new Set(rawModes
+            .filter((entry): entry is Record<string, unknown> => isObject(entry))
+            .map((entry) => asString(entry.id)?.trim() ?? '')
+            .filter((id) => id.length > 0))];
+        this.sessionModesMetadata.set(sessionId, { availableModes });
     }
 
     private captureAvailableCommands(sessionId: string | null, source: unknown): void {

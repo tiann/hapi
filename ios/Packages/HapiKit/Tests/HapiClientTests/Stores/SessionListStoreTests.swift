@@ -52,6 +52,29 @@ struct SessionListStoreTests {
         #expect(store.sessions.first?.lastUserMessageAt == 300)
     }
 
+    @Test func staleSnapshotsCannotUndoAGroupMoveTheListShows() async throws {
+        let (performer, store) = try makeStore()
+        let snapshot = try sessionsResponseJSON(storeSummary("s1", metadataVersion: 1))
+        await performer.enqueue(json: snapshot)
+        try await store.refresh()
+        store.applySessionEvent(try sessionUpdatedEvent(
+            "s1", dataJSON: #"{"metadata":{"version":2,"value":{"path":"/p","host":"h","groupLeaderId":"new-leader"}}}"#
+        ))
+        #expect(store.sessions.first?.metadata?.groupLeaderId == "new-leader")
+
+        await performer.enqueue(json: snapshot)
+        try await store.refresh()
+        #expect(store.sessions.first?.metadata?.groupLeaderId == "new-leader")
+
+        store.applySessionEvent(try sessionUpdatedEvent("s1", dataJSON: try encodeJSON(storeSession("s1", metadataVersion: 1))))
+        #expect(store.sessions.first?.metadata?.groupLeaderId == "new-leader")
+        #expect(store.sessions.first?.metadataVersion == 2)
+
+        await performer.enqueue(json: try sessionsResponseJSON(storeSummary("s1", metadataVersion: 3)))
+        try await store.refresh()
+        #expect(store.sessions.first?.metadata == nil)
+    }
+
     @Test func refreshFailureThrowsAndKeepsPreviousState() async throws {
         let (performer, store) = try makeStore()
         await performer.enqueue(json: try sessionsResponseJSON(storeSummary("s1")))

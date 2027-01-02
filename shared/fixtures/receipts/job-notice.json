@@ -1,0 +1,7 @@
+{
+    "description": "Another notice from the hub is not a receipt: null.",
+    "expected": null,
+    "fixtureVersion": 2,
+    "name": "job-notice",
+    "text": "[hapi job] The job \"import\" finished."
+}

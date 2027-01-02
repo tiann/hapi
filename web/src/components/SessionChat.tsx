@@ -749,7 +749,7 @@ type SessionChatProps = {
     initialPendingRequestId?: string
     focusInitialQuestion?: boolean
     onInitialPendingRequestConsumed?: () => void
-    onLoadMessageContext?: (messageId: string) => Promise<boolean>
+    onLoadMessageContext?: (messageId: string, options?: { isCurrent?: () => boolean }) => Promise<boolean>
     onInitialTargetConsumed?: () => void
     onSearchTargetDismissed?: () => void
     // Called when an `abort-restore` event arrives and the composer is not empty,
@@ -1597,6 +1597,8 @@ function SessionChatInner(props: SessionChatProps) {
             ? resolveSessionCursorVariantSelectValue(props.session.model, cursorModelEffortOptions)
             : null
     ), [agentFlavor, cursorModelEffortOptions, props.session.model])
+    // Advertised by the running agy process; the next one starts without Auto.
+    const agyAvailableModes = props.session.active ? props.session.metadata?.agyAvailableModes : undefined
     const {
         abortSession,
         isAborting,
@@ -1612,7 +1614,8 @@ function SessionChatInner(props: SessionChatProps) {
         props.api,
         props.session.id,
         agentFlavor,
-        codexCollaborationModeSupported
+        codexCollaborationModeSupported,
+        agyAvailableModes
     )
 
     const handleAcknowledgeModelError = useCallback(async () => {
@@ -1997,7 +2000,7 @@ function SessionChatInner(props: SessionChatProps) {
     }, [])
     const canBranchConversation = Boolean(props.session.metadata?.machineId)
         && (!props.session.active || !controlledByUser)
-        && ['claude', 'codex', 'pi'].includes(props.session.metadata?.flavor ?? 'claude')
+        && ['claude', 'codex', 'cursor', 'pi'].includes(props.session.metadata?.flavor ?? 'claude')
     const isLatestCompletedBoundary = useCallback((messageId: string) => {
         return latestCompletedBoundaryId === messageId
     }, [latestCompletedBoundaryId])
@@ -2549,6 +2552,7 @@ function SessionChatInner(props: SessionChatProps) {
                         api={props.api}
                         machineId={props.session.metadata.machineId}
                         sourceAgent={props.session.metadata.flavor ?? 'claude'}
+                        sourceMetadata={props.session.metadata}
                         messageLocalId={branchPoint.messageLocalId}
                         messageId={branchPoint.messageId}
                         onClose={() => setBranchPoint(null)}
@@ -2711,6 +2715,7 @@ function SessionChatInner(props: SessionChatProps) {
                         onSchedule={updatePendingSchedule}
                         onClearSchedule={() => updatePendingSchedule(null)}
                         permissionMode={props.session.permissionMode}
+                        agyAvailableModes={agyAvailableModes}
                         collaborationMode={codexCollaborationModeSupported ? props.session.collaborationMode : undefined}
                         copilotAgentMode={agentFlavor === 'copilot' ? props.session.copilotAgentMode : undefined}
                         model={agentFlavor === 'agy' ? agyCurrentModel : props.session.model}

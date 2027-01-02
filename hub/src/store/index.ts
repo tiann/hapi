@@ -2,6 +2,7 @@ import { Database } from 'bun:sqlite'
 import { randomUUID } from 'node:crypto'
 import { chmodSync, closeSync, existsSync, mkdirSync, openSync } from 'node:fs'
 import { dirname } from 'node:path'
+import type { Metadata } from '@hapi/protocol/types'
 
 import { MachineStore } from './machineStore'
 import { MessageStore } from './messageStore'
@@ -66,7 +67,7 @@ export {
     WorkGraphValidationError
 } from './workGraph'
 
-export const SCHEMA_VERSION: number = 42
+export const SCHEMA_VERSION: number = 43
 const REQUIRED_TABLES = [
     'sessions',
     'machines',
@@ -196,7 +197,7 @@ export class Store {
         localIds: string[],
         invokedAt: number,
         namespace: string,
-        options?: { agentDelivered?: boolean; activityAt?: number }
+        options?: { agentDelivered?: boolean; joinedTurn?: boolean; activityAt?: number }
     ): { updatedAt: number; consumed: number } {
         const activityAt = options?.activityAt ?? invokedAt
         return this.db.transaction(() => {
@@ -341,7 +342,7 @@ export class Store {
     abortOpenCodeClearOperation(
         sessionId: string,
         replacementSessionId: string,
-        metadata: unknown,
+        metadata: Metadata,
         expectedVersion: number,
         namespace: string,
         expected?: { replacementSessionId: string; state: string; requireInactive?: boolean }
@@ -357,9 +358,39 @@ export class Store {
                 || operation.state !== expected.state)) {
                 return { result: 'version-mismatch' as const }
             }
-            const result = this.sessions.updateSessionMetadata(sessionId, metadata, expectedVersion, namespace, { touchUpdatedAt: false })
-            if (result.result === 'success') this.messages.moveUninvokedMessages(replacementSessionId, sessionId)
+            if (!current || !metadata.opencodeClearOperation) return { result: 'error' as const }
+            if (current.metadataVersion !== expectedVersion) {
+                return { result: 'version-mismatch' as const, version: current.metadataVersion, value: current.metadata }
+            }
+
+            const movedMessages = this.messages.moveUninvokedMessages(replacementSessionId, sessionId)
+            const result = this.sessions.updateSessionMetadata(sessionId, {
+                ...metadata,
+                opencodeClearOperation: {
+                    ...metadata.opencodeClearOperation,
+                    abortInvalidationPending: movedMessages > 0 ? true : undefined
+                }
+            }, expectedVersion, namespace, { touchUpdatedAt: false })
+            if (result.result !== 'success') throw new Error('Could not persist the OpenCode clear abort')
             return result
+        })()
+    }
+
+    takeOpenCodeClearAbortInvalidation(sessionId: string, replacementSessionId: string, namespace: string): boolean {
+        return this.db.transaction(() => {
+            const current = this.sessions.getSessionByNamespace(sessionId, namespace)
+            const metadata = current?.metadata as Metadata | null | undefined
+            const operation = metadata?.opencodeClearOperation
+            if (!current || operation?.state !== 'aborted'
+                || operation.replacementSessionId !== replacementSessionId
+                || !operation.abortInvalidationPending) return false
+
+            const result = this.sessions.updateSessionMetadata(sessionId, {
+                ...metadata,
+                opencodeClearOperation: { ...operation, abortInvalidationPending: undefined }
+            }, current.metadataVersion, namespace, { touchUpdatedAt: false })
+            if (result.result !== 'success') throw new Error('Could not claim the OpenCode clear abort invalidation')
+            return true
         })()
     }
 
@@ -488,6 +519,7 @@ export class Store {
             39: () => this.migrateFromV39ToV40(),
             40: () => this.migrateFromV40ToV41(),
             41: () => this.migrateFromV41ToV42(),
+            42: () => this.migrateFromV42ToV43(),
         }
 
         if (currentVersion !== 0 && (currentVersion > SCHEMA_VERSION || !stepMigrations[currentVersion])) {
@@ -620,6 +652,7 @@ export class Store {
                 invoked_at INTEGER,
                 received_at INTEGER,
                 agent_delivered INTEGER,
+                joined_turn INTEGER,
                 swept_at INTEGER,
                 scheduled_at INTEGER,
                 delivery_state TEXT NOT NULL DEFAULT 'queued',
@@ -1475,6 +1508,14 @@ export class Store {
         // permissive reading, so an upgrade does not un-answer historical work.
         if (messageColumns.size > 0 && !messageColumns.has('agent_delivered')) {
             this.db.exec('ALTER TABLE messages ADD COLUMN agent_delivered INTEGER')
+        }
+    }
+
+    /** Whether a prompt joined a running turn, for receipts to tell whose turn a reply belongs to. NULL: consumed before this. */
+    private migrateFromV42ToV43(): void {
+        const columns = this.getMessageColumnNames()
+        if (columns.size > 0 && !columns.has('joined_turn')) {
+            this.db.exec('ALTER TABLE messages ADD COLUMN joined_turn INTEGER')
         }
     }
 

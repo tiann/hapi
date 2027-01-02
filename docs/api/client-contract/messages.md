@@ -54,7 +54,7 @@ Opaque record; carry it through. Known keys:
 
 | Key | Values | Meaning |
 |---|---|---|
-| `sentFrom` | `'webapp'`, `'telegram-bot'`, `'cli'`, … | Origin of a user message. **`'cli'` marks CLI-echo traffic**: user/assistant text containing `<command-name>`, `<command-args>`, `<command-message>`, or `<local-command-stdout>` tags renders as a monospace *cli-output* block instead of a chat bubble, and a `<command-name>` block merges with its `<local-command-stdout>` follow-up (`web/src/chat/reducerCliOutput.ts`). |
+| `sentFrom` | `'webapp'`, `'telegram-bot'`, `'cli'`, `'hapi-system'`, … | Origin of a user message. **`'cli'` marks CLI-echo traffic**: user/assistant text containing `<command-name>`, `<command-args>`, `<command-message>`, or `<local-command-stdout>` tags renders as a monospace *cli-output* block instead of a chat bubble, and a `<command-name>` block merges with its `<local-command-stdout>` follow-up (`web/src/chat/reducerCliOutput.ts`). **`'hapi-system'` marks messages the hub wrote itself**; one starting with `[hapi receipt]` is a peer session's reply and renders as a card (parser: `shared/src/sessionReceipts.ts`, pinned by `shared/fixtures/receipts/`). Text that does not parse, or has another origin, is shown as it is. |
 | `deliveryMode` | `'queue'` \| `'steer'` | Durable delivery intent of a user send (see [pagination](./pagination.md#send-constraints)). Absent = `queue`. |
 
 ---

@@ -847,7 +847,7 @@ describe('search target loading', () => {
             await Promise.resolve()
         })
 
-        expect(onLoadMessageContext).toHaveBeenCalledWith('target-message')
+        expect(onLoadMessageContext).toHaveBeenCalledWith('target-message', expect.objectContaining({ isCurrent: expect.any(Function) }))
         expect(onInitialTargetConsumed).not.toHaveBeenCalled()
 
         await act(async () => {
@@ -1042,6 +1042,30 @@ describe('search target loading', () => {
         expect(result.container.querySelector('strong [data-hapi-source-search-match="true"]'))
             .toBeInTheDocument()
         expect(onInitialTargetConsumed).toHaveBeenCalledTimes(1)
+    })
+
+    it('opens the closed disclosure a match sits in', async () => {
+        searchTargetTestState.extras = { messagesVersion: 1, historyVersion: 0 }
+        searchTargetTestState.renderMessages = () => (
+            <div data-hapi-source-message-id="target-message">
+                <details data-testid="other"><summary>Other</summary>nothing here</details>
+                <details data-testid="earlier"><summary>Earlier replies</summary><p>needle</p></details>
+            </div>
+        )
+        const { renderHappyThread } = renderSearchThread({
+            initialTargetMessageId: 'target-message',
+            initialTargetMessageQuery: 'needle',
+            onLoadMessageContext: vi.fn().mockResolvedValue(true),
+            onInitialTargetConsumed: vi.fn(),
+            messagesVersion: 1,
+            historyVersion: 0,
+            rawMessagesCount: 1
+        })
+        const result = render(renderHappyThread())
+        await act(async () => { await Promise.resolve() })
+
+        expect(result.getByTestId('earlier')).toHaveAttribute('open')
+        expect(result.getByTestId('other')).not.toHaveAttribute('open')
     })
 
     it('loads context after the runtime catches up when the target is not in the latest window', () => {

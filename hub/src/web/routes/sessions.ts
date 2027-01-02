@@ -15,9 +15,9 @@ import {
     BranchConversationRequestSchema,
     ImplementCodexPlanRequestSchema,
     InitChunkedUploadRequestSchema,
-    getPermissionModesForFlavor,
-    isLiveLifecycleState,
-    isPermissionModeAllowedForFlavor,
+    getPermissionModesForSession,
+    canArchiveSession,
+    isPermissionModeAvailableForSession,
     RenameSessionRequestSchema,
     resolveMaxUploadBytes,
     SetSessionPinnedRequestSchema,
@@ -40,6 +40,8 @@ import {
     supportsModelChange,
     supportsEffort,
     SetSessionBlockedAckRequestSchema,
+    ArchiveSessionRequestSchema,
+    SessionGroupRequestSchema,
     usesEffortWithModelChange,
     usesModelReasoningEffort,
     toSessionSummary,
@@ -47,7 +49,7 @@ import {
     UploadFileRequestSchema
 } from '@hapi/protocol'
 import { RPC_TARGET_MISSING_ERROR_CODE } from '@hapi/protocol/rpcMethods'
-import type { SlashCommand } from '@hapi/protocol/apiTypes'
+import type { ArchiveGroupErrorCode, SessionGroupErrorCode, SlashCommand } from '@hapi/protocol/apiTypes'
 import { Hono, type Context } from 'hono'
 import { getConfiguration } from '../../configuration'
 import { bodyLimit } from 'hono/body-limit'
@@ -73,9 +75,21 @@ const UPLOAD_ID_RE = /^[A-Za-z0-9_-]{1,128}$/
 // scope itself remains bounded by MAX_CONTENT_SEARCH_SESSION_SCOPE_BYTES.
 const MAX_CONTENT_SEARCH_REQUEST_BYTES = MAX_CONTENT_SEARCH_SESSION_SCOPE_BYTES + 4 * 1024
 const MAX_CONTENT_SEARCH_QUERY_CHARACTERS = 200
+const ARCHIVE_GROUP_ERRORS: Record<ArchiveGroupErrorCode, string> = {
+    group_changed: 'Session group changed',
+    group_members_running: 'A member of this group is still running'
+}
+
+const GROUP_ERRORS: Record<SessionGroupErrorCode, { status: 404 | 409 | 500; error: string }> = {
+    group_leader_not_found: { status: 404, error: 'The target session does not exist' },
+    group_leader_invalid: { status: 409, error: 'Choose another session that is not a member of a group' },
+    group_has_members: { status: 409, error: 'Ungroup this session before moving it' },
+    group_update_failed: { status: 500, error: 'The group could not be saved' }
+}
 
 export type SessionsRouteOptions = {
     isGithubPrAwarenessEnabled?: () => boolean
+    getSessionScheduleCursor?: (namespace: string) => string | undefined
 }
 
 function defaultGithubPrAwarenessEnabled(): boolean {
@@ -253,13 +267,17 @@ export function createSessionsRoutes(
         if (limit !== null) {
             sessionRecords = sessionRecords.slice(0, limit)
         }
-        const scheduledCounts = engine.getFutureScheduledMessageCounts(sessionRecords.map((session) => session.id))
-        const nextScheduledAt = engine.getNextScheduledAtBySessionIds(sessionRecords.map((session) => session.id))
+        const sessionIds = sessionRecords.map((session) => session.id)
+        // Read the cursor before the schedule aggregates in the same synchronous turn.
+        // An await between them would allow a broadcast to split the snapshot.
+        const sessionScheduleCursor = options.getSessionScheduleCursor?.(namespace)
+        const now = Date.now()
+        const scheduledCounts = engine.getFutureScheduledMessageCounts(sessionIds, now)
+        const nextScheduledAt = engine.getNextScheduledAtBySessionIds(sessionIds, now)
         // Watermark BEFORE reading jobs. If a mutation lands between read and
         // allocate, SSE gets version V with the new value while this response
         // would return the older value labeled V+1 — useSSE then rejects the
         // real patch as stale. Allocate first so concurrent emits always win.
-        const sessionIds = sessionRecords.map((session) => session.id)
         const attachedJobVersions = new Map(
             sessionIds.map((id) => [id, engine.allocateAttachedJobVersion(id)])
         )
@@ -277,7 +295,7 @@ export function createSessionsRoutes(
             }
         })
 
-        return c.json({ sessions, serverTime: Date.now(), hubGeneration: engine.hubGeneration })
+        return c.json({ sessions, sessionScheduleCursor, serverTime: Date.now(), hubGeneration: engine.hubGeneration })
     })
 
     // Keyword inventory search — not recency-bounded like list_peers / GET ?limit=.
@@ -785,8 +803,19 @@ export function createSessionsRoutes(
 
         const { permissionMode } = parsed.data
         if (permissionMode !== undefined) {
+            // The body carries the session's current mode (the web resumes an
+            // inactive session with it); the engine resolves it onto a
+            // launchable mode before spawn. An echo of that stored mode stays
+            // acceptable after the CLI stopped advertising it (agy `auto`) —
+            // the engine downgrades the launch onto a launchable mode.
             const flavor = sessionResult.session.metadata?.flavor ?? 'claude'
-            if (!isPermissionModeAllowedForFlavor(permissionMode, flavor)) {
+            const storedMode = sessionResult.session.permissionMode
+                ?? sessionResult.session.metadata?.preferredPermissionMode
+            const isStoredEcho = permissionMode === storedMode
+            if (!isStoredEcho && !isPermissionModeAvailableForSession(permissionMode, {
+                flavor,
+                agyAvailableModes: sessionResult.session.metadata?.agyAvailableModes
+            })) {
                 return c.json({ error: 'Invalid permission mode for session flavor' }, 400)
             }
         }
@@ -1245,22 +1274,40 @@ export function createSessionsRoutes(
             return engine
         }
 
+        const rawBody = await readOptionalJsonBody(c)
+        if (rawBody instanceof Response) {
+            return rawBody
+        }
+        const parsed = ArchiveSessionRequestSchema.safeParse(rawBody.value)
+        if (!parsed.success) {
+            return c.json({ error: 'Invalid body' }, 400)
+        }
+
         const sessionResult = requireSessionFromParam(c, engine)
         if (sessionResult instanceof Response) {
             return sessionResult
         }
 
+        const { groupLeaderId } = parsed.data
+        if (groupLeaderId !== undefined) {
+            const code = engine.checkArchiveGroup(sessionResult.sessionId, groupLeaderId, c.get('namespace'))
+            if (code) {
+                return c.json({ error: ARCHIVE_GROUP_ERRORS[code], code }, 409)
+            }
+        }
+
         const lifecycleState = sessionResult.session.metadata?.lifecycleState
         const runnerOwned = sessionResult.session.metadata?.startedBy === 'runner'
             || sessionResult.session.metadata?.startedFromRunner === true
-        if (!runnerOwned && !sessionResult.session.active && lifecycleState === 'archived') {
+        if (!runnerOwned && !sessionResult.session.active && lifecycleState === 'archived'
+            && !sessionResult.session.metadata?.codexResumePending) {
             return c.json({ ok: true, alreadyArchived: true })
         }
 
         // tiann/hapi#1820: `idle` is a live lifecycle too — a session the hub
         // reconciled as keepalive-only must stay archivable once its socket
         // finally drops, exactly like a stale `running` row.
-        if (!sessionResult.session.active && !isLiveLifecycleState(lifecycleState)
+        if (!canArchiveSession(sessionResult.session)
             && !(runnerOwned && lifecycleState === 'archived')) {
             return c.json({ error: 'Session is inactive' }, 409)
         }
@@ -1274,6 +1321,32 @@ export function createSessionsRoutes(
             throw error
         }
         return c.json({ ok: true })
+    })
+
+    app.post('/sessions/:id/group', async (c) => {
+        const engine = requireSyncEngine(c, getSyncEngine)
+        if (engine instanceof Response) {
+            return engine
+        }
+
+        const body = await c.req.json().catch(() => null)
+        const parsed = SessionGroupRequestSchema.safeParse(body)
+        if (!parsed.success) {
+            return c.json({ error: 'Invalid body' }, 400)
+        }
+
+        // After the body: the session can be merged into another row while it arrives.
+        const sessionResult = requireSessionFromParam(c, engine)
+        if (sessionResult instanceof Response) {
+            return sessionResult
+        }
+
+        const result = engine.changeSessionGroup(sessionResult.sessionId, parsed.data, c.get('namespace'))
+        if (result.ok) {
+            return c.json(result)
+        }
+        const { status, error } = GROUP_ERRORS[result.code]
+        return c.json({ error, code: result.code }, status)
     })
 
     app.post('/sessions/:id/model-error/acknowledge', async (c) => {
@@ -1507,12 +1580,18 @@ export function createSessionsRoutes(
         const flavor = sessionResult.session.metadata?.flavor ?? 'claude'
         const mode = parsed.data.mode
 
-        const allowedModes = getPermissionModesForFlavor(flavor)
+        const availability = {
+            flavor,
+            // The list belongs to the running agy process: the next one starts
+            // without Auto and advertises its own modes.
+            agyAvailableModes: sessionResult.session.active ? sessionResult.session.metadata?.agyAvailableModes : undefined
+        }
+        const allowedModes = getPermissionModesForSession(availability)
         if (allowedModes.length === 0) {
             return c.json({ error: 'Permission mode not supported for session flavor' }, 400)
         }
 
-        if (!isPermissionModeAllowedForFlavor(mode, flavor)) {
+        if (!isPermissionModeAvailableForSession(mode, availability)) {
             return c.json({ error: 'Invalid permission mode for session flavor' }, 400)
         }
         if (flavor === 'opencode' && mode === 'plan' && sessionResult.session.agentState?.controlledByUser === true && !sessionResult.session.metadata?.capabilities?.concurrentClients) {

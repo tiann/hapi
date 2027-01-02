@@ -24,9 +24,11 @@ agent's integration; their supported syntax varies by agent.
 | Kimi | `hapi kimi` | ACP (`kimi acp`) | ✓ | ✓ | `default` `read-only` `safe-yolo` `yolo` | ✓ |
 | OpenCode | `hapi opencode` | ACP (`opencode acp`) | ✓ | ✓ | `default` `plan` `yolo` | ✓ |
 | DeepSeek Harness | `hapi dsh` | ACP (`dsh --profile acp` or configured server) | — | ✓ | Managed by DSH ACP composition | ✓* |
-| Antigravity (agy) | `hapi agy` | ACP (`agy acp`, agy 1.5.0+); persistent stream-json for older agy | — | ✓ | `request-review` `acceptEdits` `plan` `always-proceed` | ✓ |
+| Antigravity (agy) | `hapi agy` | ACP (`agy acp`, agy 1.5.0+); persistent stream-json for older agy | — | ✓ | `request-review` `acceptEdits` `auto`* `plan` `always-proceed` | ✓ |
 | Pi | `hapi pi` | `pi --mode rpc` (JSON-line RPC over stdio) | — | ✓ | none (always auto-approve) | ✓ |
 | Gemini CLI | — | **Removed** — Google sunset the consumer Gemini CLI (2026-06-18) | — | — | — | — |
+
+\* agy advertises `auto` per session over ACP (agy 1.5.4+, some platforms), so HAPI offers it only for sessions whose advertised modes include it; it is never a launch mode — create forms don't offer it and `--permission-mode auto` / spawn bodies reject it.
 
 Gemini is no longer launchable: `hapi gemini` is kept as a tombstone command that prints a clear error, and existing Gemini sessions remain viewable in the web UI but cannot be resumed.
 
@@ -38,17 +40,17 @@ Steer, effort and history controls apply to sessions under remote control. The w
 |-------|:-----:|:-------------:|:-------------:|:------:|:--------------------:|
 | Claude Code | ✓ | ✓ | Fork current point | ✓ | ✓ |
 | Codex | ✓ | ✓ (reasoning effort) | Fork (no rewind) | ✓ | ✓ |
-| Cursor Agent | ✓ (ACP sessions) | — | — | — | — |
+| Cursor Agent | ✓ (ACP sessions) | — | — | ✓ | — |
 | Grok Build | ✓ | ✓ | Probed | — | — |
 | GitHub Copilot | — | ✓ | — | — | — |
 | Kimi | — | ✓ | — | — | — |
 | OpenCode | ✓ | ✓ (reasoning effort) | Probed (OpenCode v2) | — | ✓ |
 | DeepSeek Harness | — | — | — | — | — |
-| Antigravity | ✓ (ACP sessions) | ✓ | — | — | — |
+| Antigravity | ✓ (ACP sessions) | ✓ | Fork, probed (no rewind) | — | — |
 | Pi | ✓ | ✓ | Probed | ✓ | ✓ |
 
 - **Steer** delivers a queued message into the running turn instead of waiting for it to end. See [Composer](./composer.md).
-- **Fork / rewind** use the agent's native history; **Branch** starts a new Claude Code or Codex session from a Claude Code, Codex or Pi conversation's visible history, optionally switching agents. See [Conversation history](./conversation-history.md).
+- **Fork / rewind** use the agent's native history; **Branch** starts a new Claude Code, Codex or Cursor session from a Claude Code, Codex, Cursor or Pi conversation's visible history, optionally switching agents. See [Conversation history](./conversation-history.md).
 - **Import local history** brings sessions started outside HAPI into the session list. See [Import local sessions](./import-local-sessions.md).
 
 Source: `STEERING_SUPPORTED_FLAVORS` in `shared/src/modes.ts`, `shared/src/flavors.ts`, and the per-agent history capabilities in `shared/src/conversationHistory.ts`.
@@ -196,7 +198,7 @@ hapi cursor --mode ask         # Start in Ask mode
 hapi cursor --auto-review      # Start with Auto (Smart Auto)
 hapi cursor --yolo             # Bypass approval prompts (--force)
 hapi cursor --model <model>    # Specify model
-hapi cursor --cursor-worktree              # Cursor-native worktree (auto-named)
+hapi cursor --cursor-worktree              # Cursor-native worktree (named hapi-<random>)
 hapi cursor --cursor-worktree feature-x    # Cursor-native worktree (named)
 hapi cursor --cursor-add-dir ../shared     # Extra workspace root (repeatable)
 ```
@@ -221,9 +223,9 @@ Cursor ACP questions accept the options offered by the agent. Skip leaves the qu
 ### Cursor-native worktree & multi-root
 
 - New Session **Worktree** for Cursor uses Cursor's `--worktree` (`~/.cursor/worktrees/<repo>/<name>`), not HAPI's sibling-directory worktree.
-- Exception: if the spawn `directory` is **already** a linked git worktree (HAPI feature worktree, `driver/`, etc.), the runner does **not** pass `--cursor-worktree` — nesting hangs ACP initialize ([#1085](https://github.com/tiann/hapi/issues/1085)). Use the directory as cwd instead.
+- Exception: if the spawn `directory` is **already** a linked git worktree (HAPI feature worktree, `driver/`, etc.), the runner does **not** pass `--cursor-worktree` — nesting hangs ACP initialize ([#1085](https://github.com/tiann/hapi/issues/1085)). It creates a HAPI sibling worktree instead, the same as other agents. The runner does the same when `~/.cursor/worktrees` is outside its workspace roots, or when the worktree name is not a safe one (letters, digits, `.`, `_`, `-`). From a terminal, `--cursor-worktree` with such a name is rejected. Branching a conversation from a Cursor worktree session HAPI has no record of (started before branching existed) starts in the main checkout shown in the dialog.
 - Mid-session: send `/worktree`, `/apply-worktree`, `/delete-worktree`, or `/add-dir <path>` (isolated pass-through).
-- CLI: `hapi cursor --cursor-worktree feature-x --cursor-add-dir ../shared`
+- CLI: `hapi cursor --cursor-worktree feature-x --cursor-add-dir ../shared` (Cursor's own `--worktree` is treated as `--cursor-worktree`)
 - ACP ignores Cursor's plain-text `Using worktree: …` stdout banner so remote `sessionType: worktree` can initialize (fixed in [#1085](https://github.com/tiann/hapi/issues/1085)). Other non-JSON ACP stdout remains a fatal protocol error.
 
 ### Slash pass-through (remote)
@@ -423,7 +425,7 @@ the prompt is loaded by DSH through its own `skill` tool and catalog.
 
 ## Other agents
 
-- **Claude Code** (`hapi claude`) — local sessions wrap the native TUI; remote sessions run the `claude` CLI with stream-json input/output. In remote sessions you can **Steer** a queued message into the running turn (Claude folds it in at the next tool boundary) and change the effort level without restarting Claude. [Claude Code docs](https://docs.anthropic.com/en/docs/claude-code)
+- **Claude Code** (`hapi claude`) — local sessions wrap the native TUI; remote sessions run the `claude` CLI with stream-json input/output. In remote sessions you can **Steer** a queued message into the running turn (Claude folds it in at the next tool boundary) and change the effort level without restarting Claude. A status line set by a Claude Code plugin is shown above the message box, where web addresses and `[label](https://…)` in it open as links. [Claude Code docs](https://docs.anthropic.com/en/docs/claude-code)
 - **Codex** (`hapi codex`) — OpenAI's Codex CLI, with terminal/Web control and a dedicated `plan` mode. See [Codex shared sessions](./codex-shared-sessions.md) for resume, terminal-exit behavior, and launch options. [openai/codex](https://github.com/openai/codex)
 
   The composer remembers and toggles **fast mode** (Codex's fast service tier) for remote sessions. Remote sessions also load the MCP servers configured in your Codex config alongside HAPI's own tools. To use a custom model catalog, set `HAPI_CODEX_MODEL_CATALOG_JSON` to an absolute path (or `~/…`); HAPI passes it to Codex as `model_catalog_json` unless you already pass that setting with `-c`.
@@ -466,7 +468,14 @@ the prompt is loaded by DSH through its own `skill` tool and catalog.
   agy's `plan` mode, which writes a plan instead of running commands or
   edits. `always-proceed` approves every request automatically, including
   one a PreToolUse hook marks `force_ask` (agy does not tell HAPI a request
-  came from a hook). On ACP, mode changes apply to the next message without
+  came from a hook). `auto` is agy's `auto` mode; agy 1.5.4+ advertises it
+  over ACP only on some platforms, so HAPI offers it for a session only when
+  that session's ACP `availableModes` include `auto` (the CLI publishes them
+  in the session metadata), and the legacy stream-json driver rejects it
+  instead of downgrading it to `--dangerously-skip-permissions`. HAPI turns
+  Auto on for each prompt and off as soon as agy has answered it, so work agy
+  starts by itself after that runs in Request Review. On ACP, mode
+  changes apply to the next message without
   restarting agy. Conversation titles come from agy when available; otherwise
   HAPI uses a cleaned first-prompt preview. On ACP each response's
   details show the turn's token usage.

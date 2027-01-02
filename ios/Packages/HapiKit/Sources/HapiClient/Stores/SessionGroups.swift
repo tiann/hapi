@@ -230,10 +230,15 @@ public enum SessionGroups {
     public static func dissolveTargets(
         leader: SessionSummary,
         allMembers: [SessionSummary],
-        unconfirmed: Set<String>
+        unconfirmed: Set<String>,
+        confirmedIds: Set<String>? = nil
     ) -> (members: [SessionSummary], includeLeader: Bool, live: [SessionSummary]) {
-        let members = allMembers.filter { $0.isArchivable || unconfirmed.contains($0.id) }
-        let includeLeader = leader.isArchivable || unconfirmed.contains(leader.id)
+        func isTarget(_ session: SessionSummary) -> Bool {
+            (session.isArchivable || unconfirmed.contains(session.id))
+                && confirmedIds?.contains(session.id) != false
+        }
+        let members = allMembers.filter(isTarget)
+        let includeLeader = isTarget(leader)
         let live = includeLeader ? members + [leader] : members
         return (members, includeLeader, live)
     }
@@ -394,8 +399,9 @@ public enum GroupDissolver {
     public static func dissolve(
         leader: SessionSummary,
         allMembers: [SessionSummary],
+        confirmedIds: Set<String>? = nil,
         store: SessionGroupDissolveStore,
-        archiveSession: @escaping @Sendable (String) async throws -> Void,
+        archiveSession: @escaping @Sendable (_ id: String, _ groupLeaderId: String?) async throws -> Void,
         fetchSessions: @escaping @Sendable () async throws -> [SessionSummary],
         refreshSessions: @escaping @MainActor () async -> Void,
         nowMs: @escaping @MainActor () -> Int = { Int(Date().timeIntervalSince1970 * 1000) }
@@ -404,7 +410,8 @@ public enum GroupDissolver {
         let targets = SessionGroups.dissolveTargets(
             leader: leader,
             allMembers: allMembers,
-            unconfirmed: unconfirmed
+            unconfirmed: unconfirmed,
+            confirmedIds: confirmedIds
         )
         guard !targets.live.isEmpty else {
             return .nothingToDissolve
@@ -421,11 +428,15 @@ public enum GroupDissolver {
         var failed = 0
         if !targets.members.isEmpty {
             let memberIds = targets.members.map(\.id)
+            let leaderId = leader.id
             await withTaskGroup(of: (String, Bool).self) { group in
                 for id in memberIds {
                     group.addTask {
                         do {
-                            try await archiveSession(id)
+                            try await archiveSession(id, leaderId)
+                            return (id, true)
+                        } catch let error as APIError where error.code == "group_changed" {
+                            // It left the group, so there is nothing to archive here.
                             return (id, true)
                         } catch {
                             return (id, false)
@@ -473,11 +484,20 @@ public enum GroupDissolver {
 
         store.markUnconfirmed(sessionId: leader.id, leaderId: leader.id)
         do {
-            try await archiveSession(leader.id)
+            try await archiveSession(leader.id, nil)
+            store.clearUnconfirmed(sessionId: leader.id, leaderId: leader.id)
+            await refreshSessions()
+            return .succeeded
+        } catch let error as APIError where error.code == "group_changed" {
+            // It was moved into another group, which this dissolve does not cover.
             store.clearUnconfirmed(sessionId: leader.id, leaderId: leader.id)
             await refreshSessions()
             return .succeeded
         } catch {
+            // Refused before it started, so this request leaves nothing to retry.
+            if (error as? APIError)?.code == "group_members_running", !unconfirmed.contains(leader.id) {
+                store.clearUnconfirmed(sessionId: leader.id, leaderId: leader.id)
+            }
             await refreshSessions()
             return .leaderFailed(total: targets.live.count)
         }

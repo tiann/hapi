@@ -661,6 +661,20 @@ describe('SessionList fork session action', () => {
         expect(screen.queryByRole('menuitem', { name: 'Fork session' })).toBeNull()
     })
 
+    it('offers Archive in the list for a session whose Codex start was never confirmed', () => {
+        const session = makeSession({
+            id: 'unconfirmed-start',
+            active: false,
+            metadata: { path: '/work/stuck', machineId: 'machine-1', name: 'Stuck start', flavor: 'codex', codexResumePending: true },
+        })
+        renderWithProviders(<SessionList sessions={[session]} selectedSessionId={null} onSelect={vi.fn()}
+            onNewSession={vi.fn()} onRefresh={vi.fn()} isLoading={false} renderHeader={false} api={null} />)
+
+        fireEvent.click(screen.getByTitle('/work/stuck'))
+        fireEvent.contextMenu(screen.getByRole('button', { name: /Stuck start/ }))
+        expect(screen.getByRole('menuitem', { name: 'Archive' })).toBeInTheDocument()
+    })
+
     it('previews an archived Codex session directly from the list menu', async () => {
         const forkConversation = vi.fn(async () => ({ sessionId: 'archived-child' }))
         const forkPreview = vi.fn(async () => previewResponse())
