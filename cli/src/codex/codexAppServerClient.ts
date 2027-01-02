@@ -345,8 +345,11 @@ export class CodexAppServerClient extends JsonLineParser {
         this.writePayload({ id, result });
     }
 
-    async request<T = unknown>(method: string, params?: unknown, timeoutMs = 20_000): Promise<T> {
-        return await this.sendRequest(method, params, { timeoutMs }) as T;
+    async request<T = unknown>(method: string, params?: unknown, timeoutMs?: number): Promise<T> {
+        // Opening a thread loads plugins, the shell snapshot and MCP servers, which
+        // can take longer than 20 s when the home directory is on a slow disk.
+        const opensThread = ['thread/start', 'thread/resume', 'thread/fork'].includes(method);
+        return await this.sendRequest(method, params, { timeoutMs: timeoutMs ?? (opensThread ? 120_000 : 20_000) }) as T;
     }
 
     async initialize(params: InitializeParams): Promise<InitializeResponse> {
