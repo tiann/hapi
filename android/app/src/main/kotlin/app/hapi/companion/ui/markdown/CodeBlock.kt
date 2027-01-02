@@ -83,7 +83,8 @@ val LocalCodeWrap = staticCompositionLocalOf { CodeWrapState(wrap = false, onTog
  * body with `highlights`-based syntax coloring computed off the main thread
  * ([produceState] + LRU cache). Long blocks ([MAX_HIGHLIGHT_LINES] lines+)
  * and unknown languages stay plain. The body wraps at container width when
- * [LocalCodeWrap] is on, else scrolls horizontally (web `Pre` twin).
+ * [LocalCodeWrap] is on, else scrolls horizontally. [forceWrap] hides the
+ * toggle and always wraps without changing the saved preference.
  */
 @Composable
 fun CodeBlock(code: String, language: String?, modifier: Modifier = Modifier, forceWrap: Boolean = false) {

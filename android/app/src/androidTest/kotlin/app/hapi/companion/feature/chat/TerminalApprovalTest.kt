@@ -10,6 +10,8 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.unit.dp
+import androidx.test.platform.app.InstrumentationRegistry
+import app.hapi.companion.R
 import app.hapi.companion.feature.chat.blocks.ToolCallBlockView
 import app.hapi.companion.feature.chat.blocks.previewToolCall
 import app.hapi.companion.ui.theme.HapiTheme
@@ -35,7 +37,8 @@ class TerminalApprovalTest {
             }
         }
         compose.onNodeWithText(command).assertHeightIsAtLeast(100.dp)
-        compose.onNodeWithContentDescription("Enable word wrap").assertDoesNotExist()
-        compose.onNodeWithContentDescription("Disable word wrap").assertDoesNotExist()
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        compose.onNodeWithContentDescription(context.getString(R.string.code_wrap_enable)).assertDoesNotExist()
+        compose.onNodeWithContentDescription(context.getString(R.string.code_wrap_disable)).assertDoesNotExist()
     }
 }
