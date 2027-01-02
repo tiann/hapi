@@ -650,6 +650,10 @@ describe('discoverGitCommonDir', () => {
         const key = discoverGitCommonDir(linkedSub);
 
         expect(key).toBe(realpathSync(join(realRepo, '.git')));
+
+        setEnv('HAPI_WORKTREE_BASE_PATH', '');
+        setEnv('HAPI_INVOKED_CWD', linkedSub);
+        expect(readWorktreeEnv()).toBeNull();
     });
 
     it.skipIf(process.platform === 'win32')('returns undefined — a .git entry was found but git itself failed — logging the raw message without branching on it', () => {

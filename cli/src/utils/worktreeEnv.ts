@@ -986,12 +986,16 @@ function readWorktreeFromEnv(): WorktreeInfo | null {
 }
 
 function readWorktreeFromGit(): WorktreeInfo | null {
-    const cwd = getInvokedCwd();
     const env = process.env;
     const start = Date.now();
     let result: WorktreeInfo | null = null;
 
     try {
+        const cwd = physicalDir(getInvokedCwd());
+        if (cwd === undefined) {
+            return null;
+        }
+
         const isInside = runGit(['rev-parse', '--is-inside-work-tree'], cwd, env);
         if (isInside !== 'true') {
             return null;
