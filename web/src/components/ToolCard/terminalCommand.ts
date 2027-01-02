@@ -184,8 +184,7 @@ function join(steps: Step[]): string {
     return steps.map(({ op, text }, i) => (i ? (op === ';' ? '; ' : ' ' + op + ' ') : '') + text).join('')
 }
 
-export function formatTerminalCommandTitle(command: string, described = false): { text: string; suffix: string } {
-    const limit = described ? 72 : 144
+export function formatTerminalCommandTitle(command: string, limit = 144): { text: string; suffix: string } {
     const source = command.trim()
     const steps = scan(source)
     if (!steps?.length) {
@@ -199,12 +198,13 @@ export function formatTerminalCommandTitle(command: string, described = false): 
 
     // Within a rank prefer the first and last steps, then fill in source order.
     const candidates = real.length ? real : steps
+    const maxSteps = Math.max(2, Math.floor(limit / 36))
     const selected = new Set<Step>()
     const bookends = [candidates[0], candidates[candidates.length - 1]]
     for (let priority = 0; priority <= 3; priority++) {
         for (const group of [bookends, candidates]) {
             for (const step of group) {
-                if (selected.size === limit / 36) break
+                if (selected.size === maxSteps) break
                 if (step.rank === priority) selected.add(step)
             }
         }

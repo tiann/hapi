@@ -23,6 +23,7 @@ import { formatDuration, formatMessageTimestampTitle } from '@/chat/presentation
 import { getToolGroupActionKind, isTerminalToolBlock } from '@/chat/toolGroups'
 import { backgroundExitCode } from '@/chat/backgroundWork'
 import type { TerminalToolDisplayMode } from '@/hooks/useToolCardDisplayMode'
+import { useNarrowViewport } from '@/hooks/useNarrowViewport'
 import { usePointerFocusRing } from '@/hooks/usePointerFocusRing'
 import { getInputStringAny, truncate } from '@/lib/toolInputUtils'
 import { resolveToolNameAlias } from '@/components/ToolCard/toolNameAliases'
@@ -465,7 +466,12 @@ export function ToolDetailDialogContent(props: {
 function ToolCardInner(props: ToolCardProps & { closedByReceipt: boolean }) {
     const { t } = useTranslation()
     const [detailsOpen, setDetailsOpen] = useState(false)
+    const toolName = props.block.tool.name
+    const isTerminalTool = isTerminalToolBlock(props.block)
+    const useCompactTerminalCard = shouldUseCompactTerminalToolCard(toolName, props.terminalToolDisplayMode, isTerminalTool)
+    const narrow = useNarrowViewport()
     const presentation = useMemo(() => getToolPresentation({
+        narrowTerminal: narrow ? (useCompactTerminalCard ? 'compact' : 'detailed') : undefined,
         toolName: props.block.tool.name,
         input: props.block.tool.input,
         result: props.block.tool.result,
@@ -474,6 +480,8 @@ function ToolCardInner(props: ToolCardProps & { closedByReceipt: boolean }) {
         metadata: props.metadata,
         pending: props.block.tool.permission?.status === 'pending'
     }, t), [
+        narrow,
+        useCompactTerminalCard,
         props.block.tool.name,
         props.block.tool.input,
         props.block.tool.result,
@@ -485,7 +493,6 @@ function ToolCardInner(props: ToolCardProps & { closedByReceipt: boolean }) {
         t
     ])
 
-    const toolName = props.block.tool.name
     const toolTitle = presentation.title
     const subtitle = presentation.subtitle ?? (presentation.terminal ? null : props.block.tool.description)
     const taskSummary = renderTaskSummary(props.block, props.metadata, t)
@@ -493,8 +500,6 @@ function ToolCardInner(props: ToolCardProps & { closedByReceipt: boolean }) {
         ? getSubagentModel(props.block.children, getInputStringAny(props.block.tool.input, ['model']))
         : null
     const isCodexAgentCard = toolName === 'CodexAgent'
-    const isTerminalTool = isTerminalToolBlock(props.block)
-    const useCompactTerminalCard = shouldUseCompactTerminalToolCard(toolName, props.terminalToolDisplayMode, isTerminalTool)
     const suffix = useCompactTerminalCard ? presentation.terminal?.suffix : null
     const permission = props.block.tool.permission
     const isRequestUserInput = isRequestUserInputToolName(toolName)
@@ -555,6 +560,7 @@ function ToolCardInner(props: ToolCardProps & { closedByReceipt: boolean }) {
                 {subtitle ? (
                     <CardDescription className={cn(
                         'font-mono text-xs text-[var(--app-tool-card-subtitle)]',
+                        narrow && useCompactTerminalCard ? 'tracking-tighter' : null,
                         suffix ? 'flex whitespace-nowrap' : isCodexAgentCard || useCompactTerminalCard ? 'truncate whitespace-nowrap' : 'break-all'
                     )}>
                         {suffix ? (

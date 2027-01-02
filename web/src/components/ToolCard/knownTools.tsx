@@ -61,7 +61,10 @@ function terminalPresentation(opts: ToolOpts): ToolPresentation {
         directory = cd[1] ?? cd[2] ?? cd[3]
         command = command.slice(cd[0].length)
     }
-    const { text: summary, suffix } = formatTerminalCommandTitle(command, !!title)
+    // On phones the title gets two lines, but a compact subtitle gets just one.
+    const titleLimit = opts.narrowTerminal ? 76 : 144
+    const subtitleLimit = opts.narrowTerminal === 'compact' ? 42 : 72
+    const { text: summary, suffix } = formatTerminalCommandTitle(command, title ? subtitleLimit : titleLimit)
     const result = codex && isObject(opts.result) ? opts.result : null
     return {
         icon: read ? <EyeIcon className={DEFAULT_ICON_CLASS} /> : <TerminalIcon className={DEFAULT_ICON_CLASS} />,
@@ -109,6 +112,7 @@ function formatMCPTitle(toolName: string): string {
 }
 
 type ToolOpts = {
+    narrowTerminal?: 'compact' | 'detailed'
     toolName: string
     input: unknown
     result: unknown

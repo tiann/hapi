@@ -6,6 +6,15 @@ import { getToolPresentation } from '@/components/ToolCard/knownTools'
 describe('terminal commands', () => {
     const base = { toolName: 'CodexBash', result: null, childrenCount: 0, description: null, metadata: null }
 
+    it('keeps two steps and the omission count on narrow terminal cards', () => {
+        const command = 'git status --short && bun run test --filter orchard --coverage && git add fruit.ts && git push'
+        const opts = { ...base, toolName: 'Bash', input: { command }, narrowTerminal: 'compact' as const }
+        expect(getToolPresentation(opts).title).toBe('bun run test --filter orchard --coverage · git push +2')
+        const described = { ...opts, description: 'Publish fruit counter' }
+        expect(getToolPresentation(described).subtitle).toBe('bun run test --filter orcha… · git push +2')
+        expect(getToolPresentation({ ...opts, narrowTerminal: undefined }).title).toBe(command)
+    })
+
     it('uses the Codex script or strips a literal shell wrapper', () => {
         const input = { command: 'bash -lc "ls && pwd"' }
         expect(getToolPresentation({ ...base, input }).title).toBe('ls && pwd')

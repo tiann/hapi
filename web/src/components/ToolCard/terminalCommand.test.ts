@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { formatTerminalCommandTitle } from './terminalCommand'
 
 function format(command: string, described = false) {
-    return formatTerminalCommandTitle(command, described).text
+    return formatTerminalCommandTitle(command, described ? 72 : 144).text
 }
 
 describe('terminal command titles', () => {
