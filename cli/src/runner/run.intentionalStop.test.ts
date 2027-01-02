@@ -44,6 +44,7 @@ vi.mock('@/ui/logger', () => ({
 }))
 vi.mock('@/ui/doctor', () => ({ getEnvironmentInfo: () => ({}) }))
 vi.mock('@/agent/agentAvailability', () => ({ getAgentAvailability: () => ({ available: true }), agentUnavailableMessage: () => '' }))
+vi.mock('@/agent/grokCommand', () => ({ identifyGrokAliases: async () => {} }))
 vi.mock('@/modules/common/cursorModelsPrewarm', () => ({ scheduleCursorModelsPrewarm: () => {} }))
 vi.mock('@/codex/shared/registry', () => ({
     readRuntimes: mocks.readRuntimes,
