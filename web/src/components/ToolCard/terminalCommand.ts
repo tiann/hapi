@@ -218,12 +218,12 @@ export function unwrapShell(source: string): string {
     const command = source.trim()
     const shell = /^(?:\/[\w./-]+\/)?(?:bash|sh|zsh)\s+-l?c\s+/.exec(command)
     if (!shell) return command
-    const part = /'([^']*)'|"((?:[^"\\]|\\[\s\S])*)"|\\([\s\S])|([^\s'"\\]+)/y
+    const part = /'([^']*)'|"((?:[^"\\]|\\[\s\S])*)"|\\([\s\S])|([^\s'"\\;&|<>()]+)/y
     part.lastIndex = shell[0].length
     let script = ''
     while (part.lastIndex < command.length) {
         const match = part.exec(command)
-        // Anything after the script word is an argument we cannot place, so keep the original.
+        // Arguments or operators after the script word belong to the outer command, so keep the original.
         if (!match) return command
         script += match[1] ?? match[2]?.replace(/\\([$`"\\])/g, '$1') ?? match[3] ?? match[4]
     }
