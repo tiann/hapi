@@ -24,6 +24,7 @@ import type { AgentFlavor, BackgroundTask, CodexCollaborationMode, CopilotAgentM
 import { hasConversationMessageContent, unwrapRoleWrappedRecordEnvelope } from '@hapi/protocol/messages'
 import type { Server } from 'socket.io'
 import { createHash, randomUUID } from 'node:crypto'
+import { setTimeout as delay } from 'node:timers/promises'
 import type { BranchConversationRequest, BranchConversationResponse } from '@hapi/protocol/apiTypes'
 import { branchSessionId, buildBranchPrompt } from './branchTranscript'
 import type { Store, CancelQueuedMessageResult } from '../store'
@@ -106,6 +107,12 @@ import {
 } from '../config/autoBridgeTransientModelErrors'
 import { getConfiguration } from '../configuration'
 import { getSettingsFile, readSettingsOrThrowCached } from '../config/settings'
+
+const FREE_PAGES_CHECK_INTERVAL_MS = 60_000
+/** Fewer free pages (about 10 MB) are left for new messages to reuse. */
+const FREE_PAGES_MIN = 2_500
+const FREE_PAGES_STEP_MS = 20
+const FREE_PAGES_PER_CHECKPOINT = 500
 
 /** Startup notify backfill bounds (#1717) — see `backfillRecentNotifySignals`. */
 const NOTIFY_BACKFILL_MAX_SESSIONS = 200
@@ -383,6 +390,9 @@ export class SyncEngine {
     private readonly titleTurnCompletedIds = new Set<string>()
     private readonly rpcGateway: RpcGateway
     private inactivityTimer: NodeJS.Timeout | null = null
+    private freePagesTimer: NodeJS.Timeout | null = null
+    private releasingFreePages = false
+    private checkpointPending = false
     /** Sessions that emitted `session-ready` (Cursor ACP or validated Pi get_state). */
     private readonly sessionReadyIds = new Set<string>()
     /** Same-ID PTY rows with a resume currently in flight. */
@@ -549,6 +559,7 @@ export class SyncEngine {
         this.sessionCache.closeTurnsLeftOpen()
         this.reloadAll()
         this.inactivityTimer = setInterval(() => this.expireInactive(), 5_000)
+        this.freePagesTimer = setInterval(() => void this.releaseFreePages(), FREE_PAGES_CHECK_INTERVAL_MS)
         // Only startup can prove a pending wake belonged to a dead Hub.
         // A runner reconnect must not steal a live delivery's claim.
         this.store.sessionJobs.clearAbandonedProvisionalWakeClaims()
@@ -570,6 +581,10 @@ export class SyncEngine {
             clearInterval(this.inactivityTimer)
             this.inactivityTimer = null
         }
+        if (this.freePagesTimer) {
+            clearInterval(this.freePagesTimer)
+            this.freePagesTimer = null
+        }
         if (this.jobWakeRequeueTimer) {
             clearTimeout(this.jobWakeRequeueTimer)
             this.jobWakeRequeueTimer = null
@@ -579,6 +594,47 @@ export class SyncEngine {
         }
         this.jobTerminalWakeRetryTimers.clear()
         this.jobTerminalWakeRetryAttempts.clear()
+    }
+
+    /** Gives the space of deleted rows back to the disk, in steps that do not block other work. */
+    async releaseFreePages(): Promise<void> {
+        if (this.releasingFreePages) return
+        this.releasingFreePages = true
+        try {
+            // Never start a second group while a reader still pins the first.
+            if (this.checkpointPending) {
+                if (!this.store.checkpoint()) return
+                this.checkpointPending = false
+            } else if (this.store.freePageCount() < FREE_PAGES_MIN) {
+                return
+            }
+            let pages = 100
+            while (this.freePagesTimer) {
+                let remaining = FREE_PAGES_PER_CHECKPOINT
+                try {
+                    while (remaining > 0 && this.freePagesTimer) {
+                        const step = Math.min(pages, remaining)
+                        const startedAt = performance.now()
+                        if (!this.store.releaseFreePages(step)) return
+                        this.checkpointPending = true
+                        remaining -= step
+                        const elapsed = performance.now() - startedAt
+                        pages = elapsed > FREE_PAGES_STEP_MS
+                            ? Math.max(1, pages >> 1)
+                            : Math.min(FREE_PAGES_PER_CHECKPOINT, pages * 2)
+                        await delay(elapsed)
+                    }
+                } finally {
+                    // Also flush partial groups on exhaustion or SQLITE_FULL.
+                    if (this.freePagesTimer && this.checkpointPending) this.checkpointPending = !this.store.checkpoint()
+                }
+                if (this.checkpointPending) return
+            }
+        } catch (error) {
+            console.warn('[Hub] Failed to release free database pages', error)
+        } finally {
+            this.releasingFreePages = false
+        }
     }
 
     // ---- Receipts ------------------------------------------------------------

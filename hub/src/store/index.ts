@@ -140,6 +140,9 @@ export class Store {
         }
 
         this.db = new Database(dbPath, { create: true, readwrite: true, strict: true })
+        const { page_count: pageCount } = this.db.query('PRAGMA page_count').get() as { page_count: number }
+        // Has to be set before the first write.
+        if (pageCount === 0) this.db.exec('PRAGMA auto_vacuum = INCREMENTAL')
         this.db.exec('PRAGMA journal_mode = WAL')
         this.db.exec('PRAGMA synchronous = NORMAL')
         this.db.exec('PRAGMA foreign_keys = ON')
@@ -421,6 +424,30 @@ export class Store {
      */
     runInTransaction<T>(fn: () => T): T {
         return this.db.transaction(fn)()
+    }
+
+    freePageCount(): number {
+        return (this.db.query('PRAGMA freelist_count').get() as { freelist_count: number }).freelist_count
+    }
+
+    /** Moves up to `pages` free pages off the end of the file; false when there was nothing to do. */
+    releaseFreePages(pages: number): boolean {
+        const before = this.freePageCount()
+        this.db.exec(`PRAGMA incremental_vacuum(${pages})`)
+        return this.freePageCount() < before
+    }
+
+    /** The file only gets smaller when the WAL is written back to it. */
+    checkpoint(): boolean {
+        // Do not wait for readers on the hub thread. A busy checkpoint is
+        // retried on the next maintenance tick, even with an empty freelist.
+        this.db.exec('PRAGMA busy_timeout = 0')
+        try {
+            const result = this.db.query('PRAGMA wal_checkpoint(TRUNCATE)').get() as { busy: number }
+            return result.busy === 0
+        } finally {
+            this.db.exec('PRAGMA busy_timeout = 5000')
+        }
     }
 
     close(): void {
