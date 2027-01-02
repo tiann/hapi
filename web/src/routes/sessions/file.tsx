@@ -31,6 +31,7 @@ import { useCodeWrap } from '@/hooks/useCodeWrap'
 import { useSession } from '@/hooks/queries/useSession'
 
 const MAX_COPYABLE_FILE_BYTES = 1_000_000
+const MAX_VIDEO_PREVIEW_BYTES = 10 * 1024 * 1024
 const FILE_SCROLL_KEY_PREFIX = 'hapi-file-scroll-'
 
 function getFileScrollStorageKey(sessionId: string, filePath: string, staged: boolean | undefined): string {
@@ -252,12 +253,16 @@ export default function FilePage() {
     })
 
     const fileQuery = useQuery({
-        queryKey: queryKeys.sessionFile(sessionId, filePath),
+        queryKey: videoMimeType
+            ? [...queryKeys.sessionFile(sessionId, filePath), 'video-preview', MAX_VIDEO_PREVIEW_BYTES]
+            : queryKeys.sessionFile(sessionId, filePath),
         queryFn: async () => {
             if (!api || !sessionId || !filePath) {
                 throw new Error('Missing session or path')
             }
-            return await api.readSessionFile(sessionId, filePath)
+            return videoMimeType
+                ? await api.readSessionFile(sessionId, filePath, MAX_VIDEO_PREVIEW_BYTES)
+                : await api.readSessionFile(sessionId, filePath)
         },
         enabled: Boolean(api && sessionId && filePath)
     })
@@ -281,6 +286,11 @@ export default function FilePage() {
     const videoPreviewUrl = fileContentResult?.success && fileContentResult.content && videoMimeType
         ? `data:${videoMimeType};base64,${fileContentResult.content}`
         : null
+    const [videoPlaybackError, setVideoPlaybackError] = useState(false)
+
+    useEffect(() => {
+        setVideoPlaybackError(false)
+    }, [videoPreviewUrl])
 
     const language = useMemo(() => imageMimeType || videoMimeType ? undefined : resolveLanguage(filePath), [filePath, imageMimeType, videoMimeType])
     const [markdownMode, setMarkdownMode] = useState<MarkdownPreviewMode>(getInitialMarkdownPreviewMode)
@@ -401,7 +411,11 @@ export default function FilePage() {
         : null
     const missingPath = !filePath
     const diffErrorMessage = diffError ? formatDiffError(diffError, t) : null
-    const fileErrorMessage = fileError ? formatReadFileError(fileError, t) : null
+    const fileErrorMessage = fileError
+        ? (videoMimeType && fileContentResult?.reason === 'too-large'
+            ? `Video is too large to preview inline (limit ${Math.round(MAX_VIDEO_PREVIEW_BYTES / (1024 * 1024))} MiB).`
+            : formatReadFileError(fileError, t))
+        : null
     const fileMetadata = formatFileMetadata(fileContentResult?.size, fileContentResult?.modified, locale)
 
     return (
@@ -524,16 +538,37 @@ export default function FilePage() {
                                 fileSize={fileContentResult?.size}
                             />
                         ) : videoPreviewUrl ? (
-                            <div className="overflow-hidden rounded-md border border-[var(--app-border)] bg-black">
-                                <video
-                                    data-testid="video-preview"
-                                    src={videoPreviewUrl}
-                                    controls
-                                    preload="metadata"
-                                    aria-label={fileName}
-                                    className="max-h-[75vh] w-full"
-                                />
-                            </div>
+                            videoPlaybackError ? (
+                                <div
+                                    data-testid="video-preview-error"
+                                    className="flex flex-col items-start gap-2 rounded-md border border-[var(--app-border)] bg-[var(--app-subtle-bg)] p-4 text-sm text-[var(--app-hint)]"
+                                >
+                                    <span>This video format cannot be played in this browser.</span>
+                                    {canDownload ? (
+                                        <button
+                                            type="button"
+                                            onClick={() => downloadBase64File(fileName, fileContentResult!.content!, videoMimeType)}
+                                            className="inline-flex items-center gap-1.5 rounded-md bg-[var(--app-button)] px-3 py-1.5 text-xs font-semibold text-[var(--app-button-text)]"
+                                        >
+                                            <DownloadIcon className="h-3.5 w-3.5" />
+                                            <span>{t('file.page.download')}</span>
+                                        </button>
+                                    ) : null}
+                                </div>
+                            ) : (
+                                <div className="overflow-hidden rounded-md border border-[var(--app-border)] bg-black">
+                                    <video
+                                        data-testid="video-preview"
+                                        src={videoPreviewUrl}
+                                        controls
+                                        playsInline
+                                        preload="metadata"
+                                        aria-label={fileName}
+                                        onError={() => setVideoPlaybackError(true)}
+                                        className="max-h-[75vh] w-full"
+                                    />
+                                </div>
+                            )
                         ) : binaryFile ? (
                             <div className="text-sm text-[var(--app-hint)]">
                                 {t('file.page.binary')}
