@@ -253,7 +253,7 @@ export function buildVoiceAgentConfig(options: { maxDurationSeconds?: number } =
                 ? { conversation: { max_duration_seconds: options.maxDurationSeconds } }
                 : {}),
             tts: {
-                voice_id: 'cgSgspJ2msm6clMCkdW9', // Jessica
+                voice_id: 'g7LVvkPWALzPxOQbF6OE', // Jade, replaces Jessica, which expires December 31, 2026
                 model_id: 'eleven_flash_v2',
                 speed: 1.1
             }

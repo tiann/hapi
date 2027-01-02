@@ -1533,6 +1533,8 @@ export default {
   'settings.voice.autoDetect': '自动检测',
   'settings.voice.voice': '声音',
   'settings.voice.voiceDefault': '默认',
+  'settings.voice.voiceMissing': '已保存的声音不在列表中',
+  'settings.voice.voiceMissing.hint': '已保存的声音不在此列表中，可能已无法使用。在您选择其他声音或“默认”之前，语音会话仍会请求该声音。',
   'settings.voice.advanced.title': '高级语音设置',
   'settings.voice.advanced.hint': '身份、性格、平台规则、滑块。默认即可，需调音时再展开。',
   'settings.voice.advanced.customizedBadge': '已自定义',

@@ -1575,6 +1575,8 @@ export default {
   'settings.voice.autoDetect': 'Auto-detect',
   'settings.voice.voice': 'Voice',
   'settings.voice.voiceDefault': 'Default',
+  'settings.voice.voiceMissing': 'Saved voice not listed',
+  'settings.voice.voiceMissing.hint': 'Your saved voice is not in this list and may no longer be available. Voice sessions still request it until you choose another voice or Default.',
   'settings.voice.advanced.title': 'Advanced voice settings',
   'settings.voice.advanced.hint': 'Identity, character, fixtures, sliders. Defaults are fine — open only if you want to retune.',
   'settings.voice.advanced.customizedBadge': 'customized',

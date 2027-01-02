@@ -577,6 +577,131 @@ describe('POST /api/voice/token', () => {
     })
 })
 
+describe('POST /api/voice/token default voice choice', () => {
+    const JADE = 'g7LVvkPWALzPxOQbF6OE'
+    const accountVoices = [
+        { voice_id: 'library_pro', category: 'professional', is_owner: false },
+        { voice_id: 'library_generated', category: 'generated', is_owner: false },
+        { voice_id: 'premade_voice', category: 'premade', is_owner: false },
+        { voice_id: 'unconfirmed_generated', category: 'generated' },
+        { voice_id: 'own_generated', category: 'generated', is_owner: true }
+    ]
+
+    // ElevenLabs accepts every voice at creation here, so only the choice made before it matters.
+    async function runToken(opts: { tier?: string; voices?: readonly unknown[] | number | 'offline'; voiceId?: string }) {
+        const prevKey = process.env.ELEVENLABS_API_KEY
+        const prevAgent = process.env.ELEVENLABS_AGENT_ID
+        // The agent cache is keyed by the first and last four characters of the key.
+        process.env.ELEVENLABS_API_KEY = `${Math.random().toString(36).slice(2, 6)}-default-${Math.random().toString(36).slice(2, 6)}`
+        delete process.env.ELEVENLABS_AGENT_ID
+
+        const createdWith: string[] = []
+        const calls: string[] = []
+        const fail = (status: number) => Response.json({ detail: { status: 'error' } }, { status })
+        const originalFetch = global.fetch
+        // @ts-expect-error test override
+        global.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+            const url = String(input)
+            calls.push(url)
+            if (url.endsWith('/convai/agents')) return Response.json({ agents: [] })
+            if (url.endsWith('/user/subscription')) return opts.tier ? Response.json({ tier: opts.tier }) : fail(401)
+            if (url.endsWith('/voices')) {
+                if (opts.voices === 'offline') throw new TypeError('fetch failed')
+                if (typeof opts.voices === 'number') return fail(opts.voices)
+                return Response.json({ voices: opts.voices ?? accountVoices })
+            }
+            if (url.endsWith('/convai/agents/create')) {
+                const id = JSON.parse(String(init?.body)).conversation_config.tts.voice_id as string
+                createdWith.push(id)
+                return Response.json({ agent_id: `agent_${id}` })
+            }
+            if (url.includes('/convai/conversation/token?agent_id=')) return Response.json({ token: 'tok' })
+            return new Response('not found', { status: 404 })
+        }) as typeof fetch
+
+        try {
+            const res = await createApp().request('/api/voice/token', {
+                method: 'POST',
+                headers: { ...(await authHeaders()), 'content-type': 'application/json' },
+                body: JSON.stringify(opts.voiceId ? { voiceId: opts.voiceId } : {})
+            })
+            const body = await res.json() as { allowed: boolean; agentId?: string; error?: string }
+            const checkedAccount = calls.some(url => url.endsWith('/user/subscription') || url.endsWith('/voices'))
+            return { status: res.status, body, createdWith, checkedAccount }
+        } finally {
+            global.fetch = originalFetch
+            if (prevKey === undefined) delete process.env.ELEVENLABS_API_KEY
+            else process.env.ELEVENLABS_API_KEY = prevKey
+            if (prevAgent === undefined) delete process.env.ELEVENLABS_AGENT_ID
+            else process.env.ELEVENLABS_AGENT_ID = prevAgent
+        }
+    }
+
+    for (const tier of ['free', undefined]) {
+        it(`uses a voice the account owns when the plan is ${tier ?? 'unknown'}`, async () => {
+            const { status, body, createdWith } = await runToken({ tier })
+            expect(status).toBe(200)
+            expect(body).toMatchObject({ allowed: true, agentId: 'agent_own_generated' })
+            expect(createdWith).toEqual(['own_generated'])
+        })
+    }
+
+    it('uses a voice the account cloned', async () => {
+        const { createdWith } = await runToken({
+            tier: 'free',
+            voices: [...accountVoices.slice(0, 4), { voice_id: 'own_cloned', category: 'cloned', is_owner: true }]
+        })
+        expect(createdWith).toEqual(['own_cloned'])
+    })
+
+    // The agent outlives the request, so an expiring premade voice would be kept past its end date.
+    it('creates nothing on a free plan with only premade voices and voices it may not own, and says why', async () => {
+        const { status, body, createdWith } = await runToken({ tier: 'free', voices: accountVoices.slice(0, 4) })
+        expect(status).toBe(500)
+        expect(body.error).toContain('Create a voice in ElevenLabs')
+        expect(createdWith).toEqual([])
+    })
+
+    for (const [voices, advice] of [
+        [401, 'Check that your API key can read voices'],
+        [403, 'Check that your API key can read voices'],
+        [429, 'Try again in a few minutes'],
+        [503, 'Try again in a few minutes'],
+        ['offline', 'Try again in a few minutes']
+    ] as const) {
+        it(`creates nothing on a free plan when the voice list fails (${voices}), and gives matching advice`, async () => {
+            const { status, body, createdWith } = await runToken({ tier: 'free', voices })
+            expect(status).toBe(500)
+            expect(body.error).toContain('Could not list your ElevenLabs voices')
+            expect(body.error).toContain(advice)
+            expect(createdWith).toEqual([])
+        })
+    }
+
+    it('keeps the default voice on a paid plan', async () => {
+        const { createdWith } = await runToken({ tier: 'starter' })
+        expect(createdWith).toEqual([JADE])
+    })
+
+    for (const [label, voices] of [
+        ['is empty', []],
+        ['is unreadable', 401],
+        ['is unavailable', 503],
+        ['has no lasting voice', accountVoices.slice(0, 4)]
+    ] as const) {
+        it(`keeps the default voice when the plan is unknown and the voice list ${label}`, async () => {
+            const { createdWith } = await runToken({ voices })
+            expect(createdWith).toEqual([JADE])
+        })
+    }
+
+    it('keeps a voice the user chose, without checking the account', async () => {
+        const { createdWith, checkedAccount } = await runToken({ tier: 'free', voiceId: 'chosen_voice' })
+        expect(createdWith).toEqual(['chosen_voice'])
+        expect(checkedAccount).toBe(false)
+    })
+})
+
 describe('POST /api/voice/token max conversation duration', () => {
     type Call = { url: string; method?: string; body: any }
 
@@ -665,6 +790,50 @@ describe('POST /api/voice/token max conversation duration', () => {
         expect(calls.some(c => c.url.endsWith('/convai/agents/create'))).toBe(false)
         const patch = calls.find(c => c.method === 'PATCH')
         expect(patch?.body.conversation_config.conversation.max_duration_seconds).toBe(3600)
+    })
+
+    it('records the cap it sent when the setting changes during the account lookup', async () => {
+        const headers = { ...(await authHeaders()), 'content-type': 'application/json' }
+        const names = ['ELEVENLABS_API_KEY', 'ELEVENLABS_AGENT_ID', 'ELEVENLABS_MAX_DURATION_SECONDS'] as const
+        const prev = names.map(name => process.env[name])
+        const suffix = Math.random().toString(36).slice(2, 10)
+        process.env.ELEVENLABS_API_KEY = `${suffix}-cap-${suffix}`
+        delete process.env.ELEVENLABS_AGENT_ID
+        process.env.ELEVENLABS_MAX_DURATION_SECONDS = '1800'
+
+        const sent: Array<[string | undefined, number | undefined]> = []
+        const originalFetch = global.fetch
+        // @ts-expect-error test override
+        global.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+            const url = String(input)
+            if (url.endsWith('/convai/agents')) return Response.json({ agents: [] })
+            if (url.endsWith('/user/subscription')) {
+                process.env.ELEVENLABS_MAX_DURATION_SECONDS = '3600'
+                return Response.json({ tier: 'starter' })
+            }
+            if (url.endsWith('/convai/agents/create') || init?.method === 'PATCH') {
+                const body = JSON.parse(String(init?.body))
+                sent.push([init?.method, body.conversation_config?.conversation?.max_duration_seconds])
+                return Response.json({ agent_id: `agent_${suffix}` })
+            }
+            if (url.includes('/convai/conversation/token?agent_id=')) return Response.json({ token: 'tok' })
+            return new Response('not found', { status: 404 })
+        }) as typeof fetch
+
+        try {
+            const app = createApp()
+            const request = () => app.request('/api/voice/token', { method: 'POST', headers, body: '{}' })
+            expect((await request()).status).toBe(200)
+            process.env.ELEVENLABS_MAX_DURATION_SECONDS = '1800'
+            expect((await request()).status).toBe(200)
+            expect(sent).toEqual([['POST', 3600], ['PATCH', 1800]])
+        } finally {
+            global.fetch = originalFetch
+            names.forEach((name, i) => {
+                if (prev[i] === undefined) delete process.env[name]
+                else process.env[name] = prev[i]
+            })
+        }
     })
 
     it('does not touch the cap on operator-supplied agents', async () => {

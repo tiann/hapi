@@ -1574,6 +1574,8 @@ export default {
   'settings.voice.autoDetect': 'Автоматичне визначення',
   'settings.voice.voice': 'Голос',
   'settings.voice.voiceDefault': 'За замовчуванням',
+  'settings.voice.voiceMissing': 'Збереженого голосу немає у списку',
+  'settings.voice.voiceMissing.hint': 'Збереженого голосу немає в цьому списку, і він може бути вже недоступним. Голосові сеанси й надалі запитуватимуть його, доки ви не виберете інший голос або варіант «За замовчуванням».',
   'settings.voice.advanced.title': 'Розширені налаштування голосу',
   'settings.voice.advanced.hint': 'Айдентика, характер, світильники, слайдери. Стандартні параметри в порядку — відкривайте, лише якщо ви хочете переналаштуватися.',
   'settings.voice.advanced.customizedBadge': 'індивідуальний',

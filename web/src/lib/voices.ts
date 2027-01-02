@@ -8,27 +8,15 @@ export interface Voice {
     aliases?: Partial<Record<Locale, string>>
 }
 
+// Offered only when the hub returns no voices for the account, so its plan is not
+// known either. Leave out Voice Library voices: free plans cannot use them over the API.
 export const VOICES: Voice[] = [
-    {
-        id: 'cgSgspJ2msm6clMCkdW9',
-        name: 'Jessica',
-        aliases: { 'zh-CN': '杰西卡' },
-        gender: 'female',
-        description: 'Default — warm, conversational',
-    },
     {
         id: '21m00Tcm4TlvDq8ikWAM',
         name: 'Rachel',
         aliases: { 'zh-CN': '瑞秋' },
         gender: 'female',
         description: 'Calm, professional',
-    },
-    {
-        id: 'EXAVITQu4vr4xnSDxMaL',
-        name: 'Bella',
-        aliases: { 'zh-CN': '贝拉' },
-        gender: 'female',
-        description: 'Soft, warm',
     },
     {
         id: 'TxGEqnHWrfWFTfGW9XjX',
@@ -50,8 +38,6 @@ export const VOICES: Voice[] = [
     { id: 'ErXwobaYiN019PkySvjV', name: 'Antoni', gender: 'male', description: 'Well-rounded' },
     { id: 'yoZ06aMxZJJ28mfd3POQ', name: 'Sam', gender: 'male', description: 'Raspy, dynamic' },
 ]
-
-export const DEFAULT_VOICE_ID = 'cgSgspJ2msm6clMCkdW9'
 
 export function getVoiceById(id: string | null): Voice | undefined {
     return VOICES.find(v => v.id === id)
