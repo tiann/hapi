@@ -1,5 +1,7 @@
 # HAPI
 
+> 简体中文简介：支持 Codex / Claude Code / Pi / OpenCode / Kimi Code / Grok Build 的 App，随时随地 vibe coding
+
 Run official Claude Code / Codex / Cursor Agent / Grok Build / OpenCode / Kimi / Copilot / Antigravity / Pi / DeepSeek Harness sessions and control them remotely through native iOS / Android apps, Web / PWA, or Telegram Mini App.
 
 > **Why HAPI?** HAPI is a local-first alternative to Happy. See [Why Not Happy?](docs/guide/why-hapi.md) for the key differences.
