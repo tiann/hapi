@@ -9,7 +9,11 @@ import { stripIncomingArchivedLifecycle } from '@hapi/protocol'
 import type { StoredSession, VersionedUpdateResult } from './types'
 import { safeJsonParse } from './json'
 import { updateVersionedField } from './versionedUpdates'
-import { removeMessageContentSearchForSession } from './messageContentSearch'
+import {
+    invalidateMessageContentSearchInjectedTurnCache,
+    removeMessageContentSearchForSession,
+    removeMessageContentSearchIndex
+} from './messageContentSearch'
 import { findStoredClaudeToolUseIds, invalidateClaudeToolUseScans } from './messages'
 import { SUPPORTED_LIVE_DISMISSAL_CAP } from '@hapi/protocol'
 
@@ -362,10 +366,11 @@ export function getOrCreateSession(
     const id = requestedId ?? randomUUID()
 
     if (requestedId) {
-        const existingById = getSession(db, requestedId)
+        // Unlike getSession, this also finds a deleted session that still occupies the id.
+        const existingById = prepareCached(db, 'SELECT * FROM sessions WHERE id = ?').get(requestedId) as DbSessionRow | undefined
         if (existingById) {
             if (existingById.namespace === namespace && existingById.tag === tag) {
-                return existingById
+                return toStoredSession(existingById)
             }
             throw new SessionIdentityConflictError('Session id is already bound to a different session')
         }
@@ -1279,7 +1284,7 @@ export function touchSessionUpdatedAt(
 }
 
 export function getSession(db: Database, id: string): StoredSession | null {
-    const row = prepareCached(db, 'SELECT * FROM sessions WHERE id = ?').get(id) as DbSessionRow | undefined
+    const row = prepareCached(db, 'SELECT * FROM sessions WHERE id = ? AND namespace != ?').get(id, DELETED_NAMESPACE) as DbSessionRow | undefined
     return row ? toStoredSession(row) : null
 }
 
@@ -1291,7 +1296,7 @@ export function getSessionByNamespace(db: Database, id: string, namespace: strin
 }
 
 export function getSessions(db: Database): StoredSession[] {
-    const rows = prepareCached(db, 'SELECT * FROM sessions ORDER BY updated_at DESC').all() as DbSessionRow[]
+    const rows = prepareCached(db, 'SELECT * FROM sessions WHERE namespace != ? ORDER BY updated_at DESC').all(DELETED_NAMESPACE) as DbSessionRow[]
     return rows.map(toStoredSession)
 }
 
@@ -1302,21 +1307,29 @@ export function getSessionsByNamespace(db: Database, namespace: string): StoredS
     return rows.map(toStoredSession)
 }
 
+// Refuse while a running attached job exists — CASCADE would erase the live
+// meter for idle (active=false) outliving work. Callers must transfer/clear first.
+function canDeleteSession(db: Database, id: string, namespace: string): boolean {
+    const existing = prepareCached(db,
+        'SELECT 1 FROM sessions WHERE id = ? AND namespace = ?'
+    ).get(id, namespace)
+    if (!existing) return false
+    const blocked = prepareCached(db, `
+        SELECT 1 FROM session_jobs
+        WHERE session_id = ? AND status = 'running'
+        LIMIT 1
+    `).get(id)
+    return !blocked
+}
+
+/**
+ * Deletes the session and all its rows in one transaction. This blocks for as
+ * long as the session is large; user deletes go through `markSessionDeleted`.
+ */
 export function deleteSession(db: Database, id: string, namespace: string): boolean {
-    // Refuse while a running attached job exists — CASCADE would erase the live
-    // meter for idle (active=false) outliving work. Callers must transfer/clear first.
     // Also drop FTS rows before the session DELETE (#1598).
     return runInTransaction(db, () => {
-        const existing = prepareCached(db,
-            'SELECT 1 FROM sessions WHERE id = ? AND namespace = ?'
-        ).get(id, namespace)
-        if (!existing) return false
-        const blocked = prepareCached(db, `
-            SELECT 1 FROM session_jobs
-            WHERE session_id = ? AND status = 'running'
-            LIMIT 1
-        `).get(id)
-        if (blocked) return false
+        if (!canDeleteSession(db, id, namespace)) return false
         removeMessageContentSearchForSession(db, id)
         const result = prepareCached(db,
             'DELETE FROM sessions WHERE id = ? AND namespace = ?'
@@ -1329,6 +1342,63 @@ export function deleteSession(db: Database, id: string, namespace: string): bool
             bumpSessionDeletionEpoch()
         }
         return result.changes > 0
+    })
+}
+
+/**
+ * Namespace of sessions that are deleted but still being emptied. Access is
+ * always checked by namespace and `parseAccessToken` can never produce one
+ * containing ':', so moving a session here removes it for every client at once.
+ */
+export const DELETED_NAMESPACE = ':deleted'
+// By time, because rows differ in cost by more than 100x (long texts have many search rows).
+const DELETE_BATCH_MS = 20
+
+/**
+ * Deletes the session as far as anyone can tell, in one small write. Its rows
+ * are removed afterwards by `purgeDeletedSessionBatch`, also after a restart.
+ * Its jobs and scratchlist, a few rows that are used without looking up the
+ * session, go right away.
+ */
+export function markSessionDeleted(db: Database, id: string, namespace: string): boolean {
+    return runInTransaction(db, () => {
+        if (!canDeleteSession(db, id, namespace)) return false
+        prepareCached(db, 'UPDATE sessions SET namespace = ? WHERE id = ?').run(DELETED_NAMESPACE, id)
+        prepareCached(db, 'DELETE FROM session_jobs WHERE session_id = ?').run(id)
+        prepareCached(db, 'DELETE FROM session_scratchlist WHERE session_id = ?').run(id)
+        invalidateClaudeToolUseScans(db, id)
+        invalidateMessageContentSearchInjectedTurnCache(db, [id])
+        bumpSessionDeletionEpoch()
+        return true
+    })
+}
+
+export function getDeletedSessionId(db: Database): string | null {
+    const row = prepareCached(db, 'SELECT id FROM sessions WHERE namespace = ? LIMIT 1')
+        .get(DELETED_NAMESPACE) as { id: string } | undefined
+    return row?.id ?? null
+}
+
+/** Removes one batch of a deleted session's rows; true once the session itself is gone. */
+export function purgeDeletedSessionBatch(db: Database, id: string): boolean {
+    const deadline = performance.now() + DELETE_BATCH_MS
+    return runInTransaction(db, () => {
+        do {
+            const message = prepareCached(db, 'SELECT id FROM messages WHERE session_id = ? LIMIT 1')
+                .get(id) as { id: string } | undefined
+            if (message) {
+                removeMessageContentSearchIndex(db, message.id)
+                prepareCached(db, 'DELETE FROM messages WHERE id = ?').run(message.id)
+            }
+            const [usageEvents, turns] = ['usage_events', 'session_turns'].map((table) => prepareCached(db, `
+                DELETE FROM ${table} WHERE rowid IN (SELECT rowid FROM ${table} WHERE session_id = ? LIMIT 10)
+            `).run(id).changes)
+            if (!message && !usageEvents && !turns) {
+                prepareCached(db, 'DELETE FROM sessions WHERE id = ? AND namespace = ?').run(id, DELETED_NAMESPACE)
+                return true
+            }
+        } while (performance.now() < deadline)
+        return false
     })
 }
 

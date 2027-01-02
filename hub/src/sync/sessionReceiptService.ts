@@ -89,7 +89,7 @@ export class SessionReceiptLimitError extends Error {
 }
 
 export type SessionReceiptDeps = {
-    store: Pick<Store, 'sessionReceipts' | 'messages'>
+    store: Pick<Store, 'sessionReceipts' | 'messages' | 'sessions'>
     /** The hub's cached idea of a session. For deciding anything, use what came through `observe`. */
     getSession: (sessionId: string) => ReceiptSessionView | null
     /** Resume the session if it is not active; false when that could not be done now. */
@@ -459,7 +459,10 @@ export class SessionReceiptService {
             this.track(receipt.childSessionId, receipt.id)
             if (receipt.outcome) {
                 // A reply a `ready` marker closed after the one stored here goes out once this one has.
-                const closed = this.replyNow(receipt).closedReply
+                // Not for a deleted child whose transcript is still being removed.
+                const closed = this.store.sessions.getSession(receipt.childSessionId)
+                    ? this.replyNow(receipt).closedReply
+                    : null
                 if (closed && !alreadyReported(receipt, closed.text)) {
                     this.heldTurnEnds.set(receipt.id, { outcome: { type: 'replied', text: closed.text }, replyId: closed.replyId })
                 }
@@ -484,6 +487,8 @@ export class SessionReceiptService {
             // Delivered by a hub that quoted what came before a steered prompt as the reply. Its recorded reply
             // differs from the turn's real one without anything having been lost, so there is nothing to recover.
             if (receipt.carrierId === null) continue
+            // Deleted, but its transcript is still being removed.
+            if (!this.store.sessions.getSession(receipt.childSessionId)) continue
             // What a `ready` marker closed counts, whatever the transcript says after it (a newer prompt, more output).
             const closed = this.replyNow(receipt).closedReply
             if (!closed) continue

@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import { setTimeout as delay } from 'node:timers/promises'
 import { getFlavorForNativeIdField, getNativeIdDedupPolicy, getNativeIdentityBinding, getNativeSessionId, getNativeSessionIdField, isMachineScopedNativeIdField, isSameNativeIdDedupIdentity, mergeClaudeSessionIdHistory, mergeReadState, notifyBlockerKey, requestBlockerKey, resolveNativeIdDedupIdentity, resolveNativeIdForDedup, computePendingRequests, getNotifyBlockReason, type NativeIdDedupIdentity, type NativeSessionIdField } from '@hapi/protocol'
 import { SESSION_LIFECYCLE_IDLE, SESSION_LIFECYCLE_RUNNING, canArchiveSession, isStartingSession } from '@hapi/protocol'
 import type { ScratchlistAttachmentMetadata } from '@hapi/protocol'
@@ -1865,6 +1866,7 @@ export class SessionCache {
     /** Monotonic watermark per session — shared by REST list snapshots and SSE
      *  emits so equal-ms terminal patches are not rejected after a refetch. */
     private attachedJobEmitVersion = new Map<string, number>()
+    private purgingDeletedSessions = false
 
     allocateAttachedJobVersion(sessionId: string): number {
         const prev = this.attachedJobEmitVersion.get(sessionId) ?? 0
@@ -2817,7 +2819,7 @@ export class SessionCache {
             .list(sessionId)
             .flatMap((entry) => entry.attachments)
 
-        const deleted = this.store.sessions.deleteSession(sessionId, session.namespace)
+        const deleted = this.store.sessions.markSessionDeleted(sessionId, session.namespace)
         if (!deleted) {
             throw new Error('Failed to delete session')
         }
@@ -2846,6 +2848,38 @@ export class SessionCache {
         })
 
         this.publisher.emit({ type: 'session-removed', sessionId, namespace: session.namespace })
+        try {
+            // A session that fits in one batch is gone when this returns.
+            this.store.sessions.purgeDeletedSessionBatch(sessionId)
+        } catch (error) {
+            console.error('[Hub] Failed to purge a deleted session; retrying', error)
+        }
+        // This one, or an earlier one whose purge failed.
+        if (this.store.sessions.getDeletedSessionId()) setTimeout(() => void this.purgeDeletedSessions(), 0)
+    }
+
+    /**
+     * Empties deleted sessions in small batches, so that a large one does not
+     * block the event loop.
+     */
+    async purgeDeletedSessions(): Promise<void> {
+        if (this.purgingDeletedSessions) return
+        this.purgingDeletedSessions = true
+        try {
+            let id = this.store.sessions.getDeletedSessionId()
+            while (id) {
+                const startedAt = performance.now()
+                if (this.store.sessions.purgeDeletedSessionBatch(id)) {
+                    id = this.store.sessions.getDeletedSessionId()
+                }
+                // Pause for as long as the batch took, so other work gets half the time.
+                if (id) await delay(performance.now() - startedAt)
+            }
+        } catch (error) {
+            console.error('[Hub] Failed to purge deleted sessions; retrying at the next delete or start', error)
+        } finally {
+            this.purgingDeletedSessions = false
+        }
     }
 
     /**

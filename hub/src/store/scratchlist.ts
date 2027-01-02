@@ -7,6 +7,7 @@ import {
     type ScratchlistAttachmentMetadata,
 } from '@hapi/protocol'
 
+import { DELETED_NAMESPACE } from './sessions'
 import type { StoredScratchlistEntry } from './types'
 
 /**
@@ -146,8 +147,8 @@ export function createScratchlistEntry(
     // before the INSERT keeps the error-handling path narrower (no
     // SQLite-error string parsing).
     const sessionExists = db.prepare(
-        'SELECT 1 FROM sessions WHERE id = ? LIMIT 1'
-    ).get(sessionId) as { 1: number } | undefined
+        'SELECT 1 FROM sessions WHERE id = ? AND namespace != ? LIMIT 1'
+    ).get(sessionId, DELETED_NAMESPACE) as { 1: number } | undefined
     if (!sessionExists) {
         return { outcome: 'session-not-found' }
     }

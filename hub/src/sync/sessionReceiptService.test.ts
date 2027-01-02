@@ -995,6 +995,30 @@ describe('SessionReceiptService across a hub restart', () => {
         second.store.close()
     })
 
+    it('a deleted worker sends no follow-up while its transcript is still being removed', async () => {
+        const dbPath = restartableDir()
+        const first = makeHarness({ dbPath })
+        session(first, 'home')
+        session(first, 'worker')
+        first.service.register('worker', request())
+        childTakes(first, 'worker', 'task-1', ['Interim.'])
+        first.service.onTurnEndMarker('worker')
+        await settle()
+        expect(first.sent).toHaveLength(1)
+        first.store.messages.addMessage('worker', { role: 'agent', content: { type: 'text', text: 'Final.' } }, undefined, null, 900)
+        first.store.messages.addMessage('worker', { role: 'agent', content: { type: 'event', data: { type: 'ready' } } }, undefined, null, 901)
+        first.service.dispose()
+        first.store.sessions.markSessionDeleted('worker', 'default')
+        first.store.close()
+
+        const second = makeHarness({ dbPath, load: true })
+        second.sessions.set('home', { id: 'home', name: 'home', active: true, thinking: false })
+        second.service.sweep()
+        await settle()
+        expect(second.sent).toEqual([])
+        second.store.close()
+    })
+
     it('a follow-up held behind an initial receipt still waiting when the hub went down goes out after it', async () => {
         const dbPath = restartableDir()
         const first = makeHarness({ dbPath, wake: () => false })
