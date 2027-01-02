@@ -608,6 +608,73 @@ describe('cli lazy session creation', () => {
         expect(received).toEqual([{ path: '/tmp/project', host: 'h' }])
     })
 
+    it.each([
+        ['create', false],
+        ['adopt', true],
+    ] as const)('drops hub-owned metadata on session %s', async (_name, adopt) => {
+        const received: unknown[] = []
+        const capture = mock((...args: unknown[]) => {
+            received.push(args.find(arg => arg && typeof arg === 'object' && 'path' in arg))
+            return { id: sessionId }
+        })
+        const app = createApp({
+            getOrCreateSession: capture,
+            adoptPreallocatedSession: capture,
+            resolveSessionAccess: () => ({ ok: false })
+        } as never)
+
+        const response = await app.request('/cli/sessions', {
+            method: 'POST',
+            headers: { ...authHeaders(), 'content-type': 'application/json' },
+            body: JSON.stringify({
+                id: sessionId,
+                ...(adopt ? { adopt: true } : {}),
+                tag: 'hub-owned-tag',
+                metadata: {
+                    path: '/tmp/project',
+                    host: 'h',
+                    codexArchivedFork: 'forged-fork',
+                    supersededBySessionId: 'forged-source',
+                    forkedFrom: 'forged-parent',
+                    jobKeyRedirects: { forged: 'redirect' }
+                }
+            })
+        })
+
+        expect(response.status).toBe(200)
+        expect(received).toEqual([{ path: '/tmp/project', host: 'h' }])
+    })
+
+    it.each([
+        ['create', false],
+        ['adopt', true],
+    ] as const)('keeps a fork parent the caller can reach on session %s', async (_name, adopt) => {
+        const received: unknown[] = []
+        const capture = mock((...args: unknown[]) => {
+            received.push(args.find(arg => arg && typeof arg === 'object' && 'path' in arg))
+            return { id: sessionId }
+        })
+        const app = createApp({
+            getOrCreateSession: capture,
+            adoptPreallocatedSession: capture,
+            resolveSessionAccess: (id: string) => ({ ok: id === 'parent-session' })
+        } as never)
+
+        const response = await app.request('/cli/sessions', {
+            method: 'POST',
+            headers: { ...authHeaders(), 'content-type': 'application/json' },
+            body: JSON.stringify({
+                id: sessionId,
+                ...(adopt ? { adopt: true } : {}),
+                tag: 'fork-tag',
+                metadata: { path: '/tmp/project', host: 'h', forkedFrom: 'parent-session' }
+            })
+        })
+
+        expect(response.status).toBe(200)
+        expect(received).toEqual([{ path: '/tmp/project', host: 'h', forkedFrom: 'parent-session' }])
+    })
+
     it('rejects an embedded machine owned by another namespace', async () => {
         const getOrCreateMachine = mock(() => ({ id: 'machine-1' }))
         const getOrCreateSession = mock(() => ({ id: sessionId }))

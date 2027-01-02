@@ -25,6 +25,7 @@ import { acceptsGzip } from '../sseCompression'
 import { readOptionalJsonBody } from './guards'
 import type { Machine, Session, SyncEngine } from '../../sync/syncEngine'
 import { SessionIdentityConflictError, SessionNotAdoptableError } from '../../store/sessions'
+import { stripHubOwnedMetadata } from '../../store/hubOwnedMetadata'
 
 const bearerSchema = z.string().regex(/^Bearer\s+(.+)$/i)
 
@@ -161,15 +162,22 @@ export function createCliRoutes(
                 parsed.data.metadata,
                 readConfiguration().githubPrAwareness
             )
-            // The hub alone decides group membership (machine spawn). Dropping
-            // the key lets the store carry the stub's own value forward.
-            // #2839: strip forged archived on *create* only when the incoming
-            // state is archived. Ordinary `running` (+ since) must pass through
-            // so idle transitions still work. Adopt keeps lifecycle metadata
-            // intact for the store's transactional stripIncoming against the stub.
+            // The hub alone decides these fields, so drop them before the store
+            // sees the payload: on adopt the stub's own values then carry forward,
+            // on create nothing is left to forge (#3214). #2839: strip forged
+            // archived on *create* only when the incoming state is archived.
+            // Ordinary `running` (+ since) must pass through so idle transitions
+            // still work. Adopt keeps lifecycle metadata intact for the store's
+            // transactional stripIncoming against the stub.
             if (metadata && typeof metadata === 'object' && !Array.isArray(metadata)) {
-                const record = { ...(metadata as Record<string, unknown>) }
-                delete record.groupLeaderId
+                const requestedParent = (metadata as Record<string, unknown>).forkedFrom
+                const record = { ...(stripHubOwnedMetadata(metadata) as Record<string, unknown>) }
+                // A live Shared Codex fork names its parent when it bootstraps.
+                // Keep the link only for a session this caller can reach.
+                if (typeof requestedParent === 'string' && requestedParent !== ''
+                    && engine.resolveSessionAccess(requestedParent, namespace).ok) {
+                    record.forkedFrom = requestedParent
+                }
                 const isAdopt = parsed.data.adopt === true && Boolean(parsed.data.id)
                 metadata = !isAdopt && record.lifecycleState === 'archived'
                     ? withoutArchivedLifecycleFields(record)
