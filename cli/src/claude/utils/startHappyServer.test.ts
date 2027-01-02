@@ -1748,6 +1748,7 @@ describe('startHappyServer default tool budget', () => {
             'inspect_peer',
             'list_peers',
             'ping_peer',
+            'search_content',
             'search_peers',
             'session_job',
             'session_waiting',
@@ -1758,10 +1759,12 @@ describe('startHappyServer default tool budget', () => {
             (sum, tool) => sum + (tool.description?.length ?? 0),
             0
         )
-        // Measured 7924 at time of writing. Budget, not a floor: a materially
-        // longer description or a genuine new default tool should raise this
-        // number deliberately — bump the constant in the same commit, with a
-        // comment saying why — rather than let it drift unnoticed.
-        expect(totalDescriptionChars).toBeLessThanOrEqual(8200)
+        // Measured 7924 at #3029 (11 tools). search_content adds this PR's
+        // 12th default tool — measured 8295 with its description trimmed to
+        // 371 chars. Budget, not a floor: a materially longer description or
+        // a genuine new default tool should raise this number deliberately —
+        // bump the constant in the same commit, with a comment saying why —
+        // rather than let it drift unnoticed.
+        expect(totalDescriptionChars).toBeLessThanOrEqual(8600)
     })
 })
