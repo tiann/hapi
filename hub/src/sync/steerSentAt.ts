@@ -1,11 +1,13 @@
 /**
- * Placement memory for steered agy queue rows.
+ * Placement memory for steered queue rows whose runtime confirms only at turn
+ * end.
  *
  * `SyncEngine.steerQueuedMessage` answers `{ steered: true }` at the earliest
- * hub-observable "the CLI wrote the request to the agent" moment. For agy that
- * is the right anchor for the row's `invoked_at`: the runtime never echoes
- * steers, so the `messages-consumed` confirmation only arrives at turn end and
- * a confirmation-time stamp lands the steered bubble below the reply it caused.
+ * hub-observable "the CLI wrote the request to the agent" moment. For a flavor
+ * whose steers are confirmed only at turn end that is the right anchor for the
+ * row's `invoked_at`: the runtime never echoes steers, so the
+ * `messages-consumed` confirmation only arrives at turn end and a
+ * confirmation-time stamp lands the steered bubble below the reply it caused.
  *
  * The map is in-memory and self-healing: a lost confirmation (hub restart, CLI
  * crash) falls back to `Date.now()`, every cleanup path (requeue,

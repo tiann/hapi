@@ -1,9 +1,10 @@
-import { cleanup, fireEvent, render, screen, within } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { SessionSummary } from '@/types/api'
 import { I18nProvider } from '@/lib/i18n-context'
-import { ToastProvider } from '@/lib/toast-context'
+import { ToastProvider, useToast } from '@/lib/toast-context'
+import { queryKeys } from '@/lib/query-keys'
 import { SessionList } from './SessionList'
 
 const PROJECT_PATH = '/work/proj'
@@ -660,5 +661,198 @@ describe('SessionList session drag', () => {
             'application/x-hapi-session-mention',
             JSON.stringify({ id: 'chat', title: 'Fix login' })
         )
+    })
+})
+
+
+function openRowMenu(name: RegExp) {
+    const row = screen.getByRole('button', { name })
+    fireEvent.mouseDown(row, { button: 2, clientX: 10, clientY: 10 })
+    fireEvent.mouseUp(row, { button: 2, clientX: 10, clientY: 10 })
+    fireEvent.contextMenu(row, { clientX: 10, clientY: 10 })
+}
+
+function ToastList() {
+    const { toasts } = useToast()
+    return <>{toasts.map(toast => <div key={toast.id} role="alert">{toast.title}: {toast.body}</div>)}</>
+}
+
+function renderGroupActions(
+    sessions: SessionSummary[],
+    overrides: {
+        changeSessionGroup?: (id: string, request: unknown) => Promise<unknown>
+        getSessions?: () => Promise<{ sessions: SessionSummary[] }>
+    } = {}
+) {
+    const changeSessionGroup = vi.fn(overrides.changeSessionGroup ?? (async () => ({ ok: true })))
+    const archiveSession = vi.fn(async () => {})
+    const getSessions = vi.fn(overrides.getSessions ?? (async () => ({ sessions })))
+    const getMachines = vi.fn(async () => ({ machines: [] }))
+    const client = new QueryClient({
+        defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+    })
+    const invalidateQueries = vi.spyOn(client, 'invalidateQueries')
+    const list = (sessions: SessionSummary[]) => (
+        <QueryClientProvider client={client}>
+            <ToastProvider>
+                <I18nProvider>
+                    <SessionList
+                        sessions={sessions}
+                        selectedSessionId={null}
+                        onSelect={vi.fn()}
+                        onNewSession={vi.fn()}
+                        onRefresh={vi.fn()}
+                        isLoading={false}
+                        renderHeader={false}
+                        api={{
+                            archiveSession,
+                            changeSessionGroup,
+                            getSessions,
+                            getMachines,
+                            getReadStateScope: () => 'test',
+                        } as never}
+                    />
+                    <ToastList />
+                </I18nProvider>
+            </ToastProvider>
+        </QueryClientProvider>
+    )
+    const view = render(list(sessions))
+    return { ...view, changeSessionGroup, getSessions, invalidateQueries, setSessions: (next: SessionSummary[]) => view.rerender(list(next)) }
+}
+
+describe('SessionList group actions', () => {
+    it('offers Move and Leave on a member row and sends the chosen request', async () => {
+        const sessions = [
+            ...groupSessions(),
+            makeSession({
+                id: 'other',
+                active: false,
+                updatedAt: 50,
+                metadata: { path: PROJECT_PATH, name: 'Other work', flavor: 'claude' },
+            }),
+        ]
+        const { changeSessionGroup, invalidateQueries } = renderGroupActions(sessions)
+        fireEvent.click(screen.getByRole('button', { name: /\d+ members?\b/ }))
+
+        openRowMenu(/Fix login/)
+        expect(screen.getByRole('menuitem', { name: 'Move to group…' })).toBeInTheDocument()
+        expect(screen.getByRole('menuitem', { name: 'Leave group' })).toBeInTheDocument()
+        expect(screen.queryByRole('menuitem', { name: 'Ungroup' })).not.toBeInTheDocument()
+
+        fireEvent.click(screen.getByRole('menuitem', { name: 'Leave group' }))
+        await waitFor(() => expect(changeSessionGroup).toHaveBeenCalledWith('member-a', { action: 'leave' }))
+        expect(invalidateQueries).toHaveBeenCalledWith({ queryKey: queryKeys.sessions })
+
+        changeSessionGroup.mockClear()
+        invalidateQueries.mockClear()
+        openRowMenu(/Fix login/)
+        fireEvent.click(screen.getByRole('menuitem', { name: 'Move to group…' }))
+
+        const dialog = await screen.findByRole('dialog')
+        const target = await within(dialog).findByRole('button', { name: /Other work/ })
+        fireEvent.click(target)
+        await waitFor(() => expect(changeSessionGroup).toHaveBeenCalledWith('member-a', {
+            action: 'join',
+            leaderId: 'other',
+        }))
+        await waitFor(() => expect(invalidateQueries).toHaveBeenCalledWith({ queryKey: queryKeys.sessions }))
+    })
+
+    it('offers Ungroup and not Move on a leader whose members are all archived', () => {
+        const archived = (session: SessionSummary): SessionSummary => ({
+            ...session, active: false, metadata: { ...session.metadata!, lifecycleState: 'archived' },
+        })
+        const [leader, ...members] = groupSessions()
+        renderGroupActions([leader!, ...members.map(archived)])
+        fireEvent.click(screen.getByTitle(PROJECT_PATH))
+
+        openLeaderMenu()
+        expect(screen.getByRole('menuitem', { name: 'Ungroup' })).toBeInTheDocument()
+        expect(screen.queryByRole('menuitem', { name: 'Move to group…' })).not.toBeInTheDocument()
+        expect(screen.queryByRole('menuitem', { name: 'Leave group' })).not.toBeInTheDocument()
+    })
+
+    it('hides the group actions while a dissolve retry is owed', () => {
+        localStorage.setItem('hapi.dissolve-unconfirmed.v1:test', JSON.stringify({ leader: ['member-a'] }))
+        renderGroupActions(groupSessions())
+        fireEvent.click(screen.getByRole('button', { name: /\d+ members?\b/ }))
+
+        openRowMenu(/Fix login/)
+        expect(screen.queryByRole('menuitem', { name: 'Move to group…' })).not.toBeInTheDocument()
+        expect(screen.queryByRole('menuitem', { name: 'Leave group' })).not.toBeInTheDocument()
+
+        openLeaderMenu()
+        expect(screen.queryByRole('menuitem', { name: 'Ungroup' })).not.toBeInTheDocument()
+
+        cleanup()
+        localStorage.setItem('hapi.dissolve-unconfirmed.v1:test', JSON.stringify({ solo: ['solo'] }))
+        renderGroupActions([
+            makeSession({ id: 'solo', active: true, metadata: { path: PROJECT_PATH, name: 'Solo work', flavor: 'claude' } }),
+        ])
+        openRowMenu(/Solo work/)
+        expect(screen.queryByRole('menuitem', { name: 'Move to group…' })).not.toBeInTheDocument()
+    })
+
+    it.each(['Ungroup', 'Dissolve group'])('%s does not open again by itself after another client emptied the group', (action) => {
+        const [leader, member, other] = groupSessions()
+        const { setSessions } = renderGroupActions([leader!, member!, other!])
+        openLeaderMenu()
+        fireEvent.click(screen.getByRole('menuitem', { name: action }))
+        expect(screen.getByRole('dialog')).toBeInTheDocument()
+
+        const released = [member!, other!].map(session => ({
+            ...session, metadata: { ...session.metadata!, groupLeaderId: undefined },
+        }))
+        setSessions([leader!, ...released])
+        expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+
+        setSessions([leader!, member!, released[1]!])
+        expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    })
+
+    it('reports a refused Leave and Ungroup', async () => {
+        renderGroupActions(groupSessions(), { changeSessionGroup: async () => { throw new Error('refused') } })
+        fireEvent.click(screen.getByRole('button', { name: /\d+ members?\b/ }))
+        openRowMenu(/Fix login/)
+        fireEvent.click(screen.getByRole('menuitem', { name: 'Leave group' }))
+        await waitFor(() => expect(screen.getAllByRole('alert')).toHaveLength(1))
+        expect(screen.getByRole('alert')).toHaveTextContent('refused')
+
+        openLeaderMenu()
+        fireEvent.click(screen.getByRole('menuitem', { name: 'Ungroup' }))
+        fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Ungroup' }))
+        await waitFor(() => expect(screen.getAllByRole('alert')).toHaveLength(2))
+    })
+
+    it('confirms Ungroup with both counts, sends nothing when cancelled, then sends ungroup on confirm', async () => {
+        const sessions = groupSessions()
+        sessions[2] = {
+            ...sessions[2]!,
+            active: false,
+            metadata: { ...sessions[2]!.metadata!, lifecycleState: 'archived' },
+        }
+        const { changeSessionGroup, invalidateQueries } = renderGroupActions(sessions)
+
+        openLeaderMenu()
+        fireEvent.click(screen.getByRole('menuitem', { name: 'Ungroup' }))
+        let dialog = within(screen.getByRole('dialog'))
+        expect(dialog.getByText(/Release 2 sessions/)).toBeInTheDocument()
+        expect(dialog.getByText(/1 of them are archived/)).toBeInTheDocument()
+        expect(dialog.getByText(/Nothing is stopped/)).toBeInTheDocument()
+        expect(dialog.getByText(/cannot be undone/)).toBeInTheDocument()
+        expect(dialog.getByRole('button', { name: 'Ungroup' }).className).not.toContain('bg-red-600')
+
+        fireEvent.click(dialog.getByRole('button', { name: 'Cancel' }))
+        expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+        expect(changeSessionGroup).not.toHaveBeenCalled()
+
+        openLeaderMenu()
+        fireEvent.click(screen.getByRole('menuitem', { name: 'Ungroup' }))
+        dialog = within(screen.getByRole('dialog'))
+        fireEvent.click(dialog.getByRole('button', { name: 'Ungroup' }))
+        await waitFor(() => expect(changeSessionGroup).toHaveBeenCalledWith('leader', { action: 'ungroup' }))
+        expect(invalidateQueries).toHaveBeenCalledWith({ queryKey: queryKeys.sessions })
+        await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
     })
 })

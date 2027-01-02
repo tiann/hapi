@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { SessionSummary } from '@/types/api'
-import { layoutSessionGroups, summarizeGroupMembers } from './sessionGroups'
+import { layoutSessionGroups, listGroupTargets, summarizeGroupMembers } from './sessionGroups'
 
 function makeSession(id: string, overrides: Partial<SessionSummary> & { groupLeaderId?: string } = {}): SessionSummary {
     const { groupLeaderId, ...rest } = overrides
@@ -117,5 +117,38 @@ describe('summarizeGroupMembers', () => {
 
         expect(summarizeGroupMembers(members, session => session.id === 'unread' || session.id === 'waiting'))
             .toEqual({ waiting: 1, working: 2, unread: 2 })
+    })
+})
+
+describe('listGroupTargets', () => {
+    it('excludes itself, its leader, group members and archived sessions, and orders leaders first', () => {
+        const sessions = [
+            makeSession('me', { createdAt: 50, groupLeaderId: 'current' }),
+            makeSession('current', { createdAt: 90 }),
+            makeSession('sibling', { createdAt: 600, groupLeaderId: 'current' }),
+            makeSession('new-leader', { createdAt: 800 }),
+            makeSession('new-leader-member', { createdAt: 10, groupLeaderId: 'new-leader' }),
+            makeSession('old-leader', { createdAt: 100 }),
+            makeSession('old-leader-member', { createdAt: 900, groupLeaderId: 'old-leader' }),
+            makeSession('old-leader-archived', {
+                createdAt: 700,
+                metadata: { path: '/repo', groupLeaderId: 'old-leader', lifecycleState: 'archived' },
+            }),
+            makeSession('archived-leader', {
+                createdAt: 850,
+                metadata: { path: '/repo', lifecycleState: 'archived' },
+            }),
+            makeSession('solo-new', { createdAt: 300 }),
+            makeSession('solo-old', { createdAt: 200 }),
+        ]
+
+        const targets = listGroupTargets(sessions, sessions[0]!)
+
+        expect(targets.map(target => [target.session.id, target.memberCount])).toEqual([
+            ['new-leader', 1],
+            ['old-leader', 2],
+            ['solo-new', 0],
+            ['solo-old', 0],
+        ])
     })
 })
