@@ -38,6 +38,7 @@ import {
     resolveNewSessionCursorBaseSelectValue,
     resolveNewSessionCursorEffortSelectValue,
     resolveWireIdForBaseChange,
+    shouldDeferCursorModelReconciliation,
     shouldShowCursorModelsUnavailable
 } from './newSessionCursorModels'
 import { buildCursorEffortPickerOptions, resolveCursorVariantOptions } from '@/lib/cursorModelOptions'
@@ -562,9 +563,17 @@ export function NewSession(props: {
             setServiceTier('standard')
         }
     }, [agent, codexModelsState.isLoading, showCodexFastMode, serviceTier])
+    // Hoisted above its original declaration (just below, with the other
+    // deferred-directory-dependent hooks) so the selected workspace can be
+    // threaded into useCursorModelsForMachine here too -- see the sibling
+    // ForCwd hooks (grok/copilot/kimi) further down for the established
+    // pattern this now matches.
+    const trimmedDirectory = directory.trim()
+    const deferredDirectory = useDeferredValue(trimmedDirectory)
     const cursorModelsState = useCursorModelsForMachine({
         api: props.api,
         machineId,
+        cwd: deferredDirectory,
         enabled: agent === 'cursor' && Boolean(machineId)
     })
     const cursorPicker = useMemo(
@@ -589,6 +598,7 @@ export function NewSession(props: {
             agent !== 'cursor'
             || cursorModelsState.isLoading
             || cursorModelsState.error
+            || shouldDeferCursorModelReconciliation(cursorModelsState.availableModels, cursorModelsState.cliModelSkus)
         ) {
             return
         }
@@ -606,6 +616,8 @@ export function NewSession(props: {
     }, [
         agent,
         availableCursorCatalog,
+        cursorModelsState.availableModels,
+        cursorModelsState.cliModelSkus,
         cursorModelsState.error,
         cursorModelsState.isLoading,
         cursorSelectedBase,
@@ -706,8 +718,6 @@ export function NewSession(props: {
         [getRecentPaths, machineId]
     )
 
-    const trimmedDirectory = directory.trim()
-    const deferredDirectory = useDeferredValue(trimmedDirectory)
     const allPaths = useDirectorySuggestions(machineId, sessions, recentPaths)
 
     const pathsToCheck = useMemo(

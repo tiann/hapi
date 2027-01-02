@@ -35,6 +35,9 @@ const mocks = vi.hoisted(() => ({
     opencodeModels: [] as Array<{ modelId: string; name?: string }>,
     opencodeCurrentModelId: null as string | null,
     opencodeModelsLoading: false,
+    cursorModels: [] as Array<{ modelId: string; name?: string }>,
+    cursorCliModelSkus: [] as Array<{ modelId: string; name?: string }>,
+    cursorModelsLoading: false,
     opencodeVariants: null as Record<string, string[]> | null,
     opencodeVariantsLoading: false,
     opencodeVariantsEnabled: false,
@@ -148,10 +151,10 @@ vi.mock('@/hooks/queries/useDshModels', () => ({
 }))
 vi.mock('@/hooks/queries/useCursorModelsForMachine', () => ({
     useCursorModelsForMachine: () => ({
-        availableModels: [],
-        cliModelSkus: [],
+        availableModels: mocks.cursorModels,
+        cliModelSkus: mocks.cursorCliModelSkus,
         currentModelId: null,
-        isLoading: false,
+        isLoading: mocks.cursorModelsLoading,
         error: null,
         refetch: vi.fn()
     })
@@ -410,6 +413,9 @@ describe('NewSession launch preferences', () => {
         mocks.opencodeModels = [{ modelId: 'provider/current', name: 'Current' }]
         mocks.opencodeCurrentModelId = 'provider/current'
         mocks.opencodeModelsLoading = false
+        mocks.cursorModels = []
+        mocks.cursorCliModelSkus = []
+        mocks.cursorModelsLoading = false
         mocks.opencodeVariants = null
         mocks.opencodeVariantsLoading = false
         mocks.opencodeVariantsEnabled = false
@@ -2477,6 +2483,54 @@ describe('NewSession launch preferences', () => {
             expect(screen.getByDisplayValue('codex')).toBeChecked()
             // Hub read-only — not Cursor sticky YOLO → yolo
             expect(screen.getByTestId('permission-mode')).toHaveTextContent('read-only')
+        })
+    })
+
+    it('keeps a pending Cursor base pick across a busy-probe blip that returns no models', async () => {
+        // Dual-mode "defer a base pick while loading" case: picking a
+        // multi-variant base with no single wire resolved yet leaves
+        // model == 'auto' and cursorSelectedBase == the chosen base. A
+        // relative CURSOR_CONFIG_DIR profile switch whose probe is still
+        // busy returns an empty success (KNOWN GAP, tiann/hapi#3226) --
+        // indistinguishable in shape from "this workspace genuinely has no
+        // models" -- which must not clear the pending base pick before the
+        // real catalog (with the same base) arrives.
+        localStorage.clear()
+        const dualCatalog = [
+            { modelId: 'composer-2.5[fast=true]' },
+            { modelId: 'composer-2.5[fast=false]' }
+        ]
+        mocks.cursorModels = dualCatalog
+        mocks.nextModelValue = 'composer-2.5'
+
+        const renderNewSession = () => (
+            <NewSession
+                api={api}
+                machines={[machine]}
+                initialMachineId="machine-1"
+                initialDirectory="C:\\repo"
+                onSuccess={mocks.onSuccess}
+                onCancel={() => {}}
+            />
+        )
+        const result = renderWithQuery(renderNewSession())
+
+        fireEvent.click(screen.getByDisplayValue('cursor'))
+        await waitFor(() => expect(screen.getByTestId('model-options')).toHaveTextContent('composer-2.5'))
+        fireEvent.click(screen.getByTestId('model'))
+        await waitFor(() => expect(screen.getAllByTestId('model')[0]).toHaveTextContent('composer-2.5'))
+
+        mocks.cursorModels = []
+        result.rerender(renderNewSession())
+        await waitFor(() => expect(screen.getAllByTestId('model')).toHaveLength(1))
+
+        mocks.cursorModels = dualCatalog
+        result.rerender(renderNewSession())
+
+        await waitFor(() => {
+            const models = screen.getAllByTestId('model')
+            expect(models).toHaveLength(2)
+            expect(models[0]).toHaveTextContent('composer-2.5')
         })
     })
 

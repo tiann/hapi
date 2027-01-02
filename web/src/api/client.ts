@@ -1583,9 +1583,9 @@ export class ApiClient {
         )
     }
 
-    async getMachineCursorModels(machineId: string): Promise<CursorModelsResponse> {
+    async getMachineCursorModels(machineId: string, cwd?: string | null): Promise<CursorModelsResponse> {
         return await this.request<CursorModelsResponse>(
-            `/api/machines/${encodeURIComponent(machineId)}/cursor-models`
+            `/api/machines/${encodeURIComponent(machineId)}/cursor-models${cwd ? `?cwd=${encodeURIComponent(cwd)}` : ''}`
         )
     }
 

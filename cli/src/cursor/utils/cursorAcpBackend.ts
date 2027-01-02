@@ -5,17 +5,21 @@ import { cursorSpawnModelId } from '@hapi/protocol';
 import { SAFE_WORKTREE_NAME } from '@hapi/protocol/apiTypes';
 import type { WorktreeMetadata } from '@hapi/protocol/types';
 import { AcpSdkBackend } from '@/agent/backends/acp';
-import { getAgentLaunchCommand } from '@/agent/agentLaunchCommand';
+import {
+    absolutizeEnvPath,
+    cursorSpawnEnv,
+    filterEnv,
+    getCursorPathOverride,
+    getCursorResolveCwd,
+    resolveCursorLaunchCommand,
+} from '@/agent/agentLaunchCommand';
+import { currentCursorSelector, getCursorCatalogProfileDir } from '@/modules/common/cursorModelsSharedCache';
 
-function filterEnv(env: NodeJS.ProcessEnv): Record<string, string> {
-    const result: Record<string, string> = {};
-    for (const [key, value] of Object.entries(env)) {
-        if (value !== undefined) {
-            result[key] = value;
-        }
-    }
-    return result;
-}
+export type CursorAcpSpawnIdentity = {
+    command: string;
+    cursorConfigDir: string;
+    cursorSelector: string | null;
+};
 
 export type CursorAcpBackendOptions = {
     cwd: string;
@@ -29,6 +33,19 @@ export type CursorAcpBackendOptions = {
     worktree?: boolean | string;
     /** Extra workspace roots (`--add-dir`, repeatable). */
     addDirs?: readonly string[];
+    /**
+     * Invoked immediately before the actual process spawn (after any
+     * agent-cli spawn lease wait), with the command/profile/selector this
+     * factory already fixed -- not a fresh ambient resolve. The caller
+     * should capture catalog origin identity by fingerprinting THESE
+     * values (captureCursorCatalogIdentityForResolvedSpawn), not by
+     * independently re-resolving ambient state: the lease wait can block
+     * while another launch holds it, and PATH or the launcher override can
+     * point somewhere else entirely by the time it resolves, which a fresh
+     * ambient resolve would follow even though the command already fixed
+     * here is what actually gets spawned.
+     */
+    onBeforeSpawn?: (identity: CursorAcpSpawnIdentity) => void;
 };
 
 export const isSafeCursorWorktreeName = (name: string): boolean => SAFE_WORKTREE_NAME.test(name);
@@ -90,12 +107,44 @@ export function cursorNativeWorktreeMetadata(repoPath: string, worktree: boolean
 }
 
 export function createCursorAcpBackend(opts: CursorAcpBackendOptions): AcpSdkBackend {
+    // Resolve before the child cwd becomes the workspace. A missing binary
+    // must fail here: a sentinel path can still be spawned if that file exists.
+    const command = resolveCursorLaunchCommand();
+    if (!command) {
+        const override = getCursorPathOverride();
+        throw new Error(override.kind === 'relative'
+            ? 'HAPI_CURSOR_PATH must be an absolute path'
+            : 'Cursor Agent CLI could not be resolved');
+    }
+    const trustedCwd = getCursorResolveCwd();
+    const env = absolutizeEnvPath(filterEnv(process.env), trustedCwd);
+    // Fixed here, once, synchronously -- the same values onBeforeSpawn below
+    // reports back to the caller. This factory runs well before the agent-cli
+    // spawn lease wait inside AcpStdioTransport.create, so nothing here must
+    // be re-resolved later: the actual spawn uses exactly this command and
+    // CURSOR_CONFIG_DIR regardless of what PATH or the launcher override
+    // point to by the time the lease clears.
+    const cursorConfigDir = getCursorCatalogProfileDir({ cwd: opts.cwd });
+    const cursorSelector = currentCursorSelector();
     return new AcpSdkBackend({
-        command: getAgentLaunchCommand('cursor'),
+        command,
         args: buildCursorAcpArgs(opts),
-        env: filterEnv(process.env),
+        env: cursorSpawnEnv(command, {
+            ...env,
+            // Cursor reads CURSOR_CONFIG_DIR, not the HAPI alias.
+            CURSOR_CONFIG_DIR: cursorConfigDir,
+        }),
         flavor: 'cursor',
         textChunkMode: 'delta',
+        // Native Cursor `--worktree` reads the process cwd as the
+        // repository. Keep the session workspace as spawn cwd on every
+        // platform; helper lookup is closed separately above (PATH rewrite
+        // via absolutizeEnvPath, cwd search disable via cursorSpawnEnv's
+        // NoDefaultCurrentDirectoryInExePath on Windows), not by moving cwd.
+        spawnCwd: opts.cwd,
+        onBeforeSpawn: () => {
+            opts.onBeforeSpawn?.({ command, cursorConfigDir, cursorSelector });
+        },
     });
 }
 

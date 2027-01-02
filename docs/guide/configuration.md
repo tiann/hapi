@@ -292,6 +292,7 @@ sessions, the runner for remote spawns.
 | Variable | Agent | Default | Description |
 |----------|-------|---------|-------------|
 | `HAPI_CLAUDE_PATH` | Claude Code | `claude` on `PATH` | Path to the `claude` executable. |
+| `HAPI_CURSOR_PATH` | Cursor | `agent` on `PATH` | Absolute path to the Cursor `agent` executable. Relative values are rejected. Existing sessions resume through the runner, so set this in the runner service environment (systemd unit or `EnvironmentFile`, e.g. `~/.hapi/cursor.env`), not in an interactive shell. |
 | `CLAUDE_REMOTE_RESPAWN_BACKOFF_MS` | Claude Code | `1000` | Delay before respawning a failed remote-mode Claude process. |
 | `HAPI_CODEX_APP_SERVER_BIN` | Codex | `codex` | Command used to start `codex app-server` for remote sessions. |
 | `HAPI_CODEX_MODEL_CATALOG_JSON` | Codex | – | Absolute path (or `~/…`) to a static Codex model catalog, passed as `-c model_catalog_json=…`. |
@@ -315,3 +316,4 @@ them yourself.
 | `HAPI_SESSION_ID` | The current HAPI session id, for example for [`hapi job`](./session-jobs.md). |
 | `HAPI_API_URL` | Exported only when a non-default hub URL is configured. `CLI_API_TOKEN` from `settings.json` is not copied into agent environments. |
 | `HAPI_WORKTREE_BASE_PATH`, `HAPI_WORKTREE_BRANCH`, `HAPI_WORKTREE_NAME`, `HAPI_WORKTREE_PATH`, `HAPI_WORKTREE_CREATED_AT` | Set for sessions created as a worktree. |
+| `HAPI_CURSOR_RESOLVE_CWD` | Directory the runner pins for resolving the Cursor executable and relative `PATH` entries, so a session workspace cannot shadow them. |

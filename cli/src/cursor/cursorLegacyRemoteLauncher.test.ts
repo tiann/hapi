@@ -1,10 +1,13 @@
 import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest';
 import { PassThrough } from 'node:stream';
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { delimiter, isAbsolute, join } from 'node:path';
 
 const spawnMock = vi.hoisted(() => vi.fn());
 
-vi.mock('node:child_process', () => ({
-    spawn: spawnMock
+vi.mock('cross-spawn', () => ({
+    default: spawnMock
 }));
 
 vi.mock('@/ui/logger', () => ({
@@ -109,15 +112,32 @@ function makeSession(queue: MessageQueue2<EnhancedMode>, client: ReturnType<type
 }
 
 describe('cursorLegacyRemoteLauncher', () => {
+    let fakeAgentDir: string | undefined;
+    let previousPath: string | undefined;
+
     beforeEach(() => {
         spawnMock.mockReset();
         process.stdin.isTTY = false;
         process.stdout.isTTY = false;
         process.env.CURSOR_LEGACY_TRANSIENT_BACKOFF_MS = '0';
+        fakeAgentDir = mkdtempSync(join(tmpdir(), 'hapi-legacy-cursor-agent-'));
+        const windows = process.platform === 'win32';
+        const agentPath = join(fakeAgentDir, windows ? 'agent.cmd' : 'agent');
+        writeFileSync(agentPath, windows ? '@echo off\r\nexit /b 0\r\n' : '#!/bin/sh\nexit 0\n');
+        if (!windows) {
+            chmodSync(agentPath, 0o755);
+        }
+        previousPath = process.env.PATH;
+        process.env.PATH = `${fakeAgentDir}${delimiter}${previousPath ?? ''}`;
     });
 
     afterEach(() => {
         delete process.env.CURSOR_LEGACY_TRANSIENT_BACKOFF_MS;
+        if (previousPath === undefined) delete process.env.PATH;
+        else process.env.PATH = previousPath;
+        if (fakeAgentDir) {
+            rmSync(fakeAgentDir, { recursive: true, force: true });
+        }
     });
 
     it('spawns agent with stream-json and trust, not acp', async () => {
@@ -142,6 +162,121 @@ describe('cursorLegacyRemoteLauncher', () => {
         expect(args).toContain('--resume');
         expect(args).toContain('legacy-id');
         expect(args).not.toContain('acp');
+    });
+
+    it('launches the runner-selected HAPI_CURSOR_PATH binary on resume instead of PATH agent', async () => {
+        const selectedDir = mkdtempSync(join(tmpdir(), 'hapi-legacy-cursor-selected-'));
+        const previousSelected = process.env.HAPI_CURSOR_PATH;
+        const windows = process.platform === 'win32';
+        const selected = join(selectedDir, windows ? 'cursor-selected.cmd' : 'cursor-selected');
+        try {
+            writeFileSync(selected, windows ? '@echo off\r\nexit /b 0\r\n' : '#!/bin/sh\nexit 0\n');
+            if (!windows) {
+                chmodSync(selected, 0o755);
+            }
+            process.env.HAPI_CURSOR_PATH = selected;
+
+            const child = makeChild();
+            spawnMock.mockReturnValue(child);
+            const queue = new MessageQueue2<EnhancedMode>(() => 'm');
+            queue.push('hello', { permissionMode: 'default' });
+            queue.close();
+            const { cursorLegacyRemoteLauncher } = await import('./cursorLegacyRemoteLauncher');
+            await cursorLegacyRemoteLauncher(makeSession(queue, makeClient()));
+
+            const command = spawnMock.mock.calls[0]?.[0] as string;
+            expect(command.toLowerCase()).toBe(selected.toLowerCase());
+            expect(command.toLowerCase()).not.toBe(join(fakeAgentDir!, windows ? 'agent.cmd' : 'agent').toLowerCase());
+        } finally {
+            if (previousSelected === undefined) delete process.env.HAPI_CURSOR_PATH;
+            else process.env.HAPI_CURSOR_PATH = previousSelected;
+            rmSync(selectedDir, { recursive: true, force: true });
+        }
+    });
+
+    it('launches the PATH-resolved Cursor binary instead of a bare agent command', async () => {
+        const windows = process.platform === 'win32';
+        const agentPath = join(fakeAgentDir!, windows ? 'agent.cmd' : 'agent');
+        const child = makeChild();
+        spawnMock.mockReturnValue(child);
+        const queue = new MessageQueue2<EnhancedMode>(() => 'm');
+        queue.push('hello', { permissionMode: 'default' });
+        queue.close();
+        const session = makeSession(queue, makeClient());
+
+        const { cursorLegacyRemoteLauncher } = await import('./cursorLegacyRemoteLauncher');
+        await cursorLegacyRemoteLauncher(session);
+
+        const command = spawnMock.mock.calls[0]?.[0] as string;
+        expect(command).not.toBe('agent');
+        expect(isAbsolute(command)).toBe(true);
+        expect(command.toLowerCase()).toBe(agentPath.toLowerCase());
+    });
+
+    it('documents, rather than silently permits, the residual: legacy resume launches the runner-resolved Cursor binary even when a workspace-relative PATH entry exists', async () => {
+        const runnerRoot = mkdtempSync(join(tmpdir(), 'hapi-legacy-runner-cwd-'));
+        const workspace = mkdtempSync(join(tmpdir(), 'hapi-legacy-workspace-cwd-'));
+        const previousCwd = process.cwd();
+        const previousResolveCwd = process.env.HAPI_CURSOR_RESOLVE_CWD;
+        const windows = process.platform === 'win32';
+        try {
+            mkdirSync(join(runnerRoot, 'bin'), { recursive: true });
+            mkdirSync(join(workspace, 'bin'), { recursive: true });
+            const runnerAgent = join(runnerRoot, 'bin', windows ? 'agent.cmd' : 'agent');
+            const workspaceAgent = join(workspace, 'bin', windows ? 'agent.cmd' : 'agent');
+            writeFileSync(runnerAgent, windows ? '@echo off\r\nexit /b 0\r\n' : '#!/bin/sh\nexit 0\n');
+            writeFileSync(workspaceAgent, windows ? '@echo off\r\nexit /b 0\r\n' : '#!/bin/sh\nexit 0\n');
+            if (!windows) {
+                chmodSync(runnerAgent, 0o755);
+                chmodSync(workspaceAgent, 0o755);
+            }
+            process.env.PATH = `bin${delimiter}${fakeAgentDir ?? ''}`;
+            process.env.HAPI_CURSOR_RESOLVE_CWD = runnerRoot;
+            process.chdir(workspace);
+
+            const child = makeChild();
+            spawnMock.mockReturnValue(child);
+            const queue = new MessageQueue2<EnhancedMode>(() => 'm');
+            queue.push('hello', { permissionMode: 'default' });
+            queue.close();
+            const { cursorLegacyRemoteLauncher } = await import('./cursorLegacyRemoteLauncher');
+            await cursorLegacyRemoteLauncher(makeSession(queue, makeClient()));
+
+            const command = spawnMock.mock.calls[0]?.[0] as string;
+            expect(isAbsolute(command)).toBe(true);
+            expect(command.toLowerCase()).toBe(runnerAgent.toLowerCase());
+            expect(command.toLowerCase()).not.toBe(workspaceAgent.toLowerCase());
+        } finally {
+            process.chdir(previousCwd);
+            if (previousResolveCwd === undefined) delete process.env.HAPI_CURSOR_RESOLVE_CWD;
+            else process.env.HAPI_CURSOR_RESOLVE_CWD = previousResolveCwd;
+            rmSync(runnerRoot, { recursive: true, force: true });
+            rmSync(workspace, { recursive: true, force: true });
+        }
+    });
+
+    it('rewrites a relative PATH entry against the trusted resolve cwd, not the session workspace, before spawning the legacy resume', async () => {
+        const runnerRoot = mkdtempSync(join(tmpdir(), 'hapi-legacy-trusted-'));
+        const previousResolveCwd = process.env.HAPI_CURSOR_RESOLVE_CWD;
+        try {
+            process.env.HAPI_CURSOR_RESOLVE_CWD = runnerRoot;
+            process.env.PATH = `relative-bin${delimiter}${fakeAgentDir ?? ''}`;
+
+            const child = makeChild();
+            spawnMock.mockReturnValue(child);
+            const queue = new MessageQueue2<EnhancedMode>(() => 'm');
+            queue.push('hello', { permissionMode: 'default' });
+            queue.close();
+            const { cursorLegacyRemoteLauncher } = await import('./cursorLegacyRemoteLauncher');
+            await cursorLegacyRemoteLauncher(makeSession(queue, makeClient()));
+
+            const options = spawnMock.mock.calls[0]?.[2] as { env?: Record<string, string> };
+            expect(options?.env?.PATH?.split(delimiter)[0]).toBe(join(runnerRoot, 'relative-bin'));
+        } finally {
+            if (previousResolveCwd === undefined) delete process.env.HAPI_CURSOR_RESOLVE_CWD;
+            else process.env.HAPI_CURSOR_RESOLVE_CWD = previousResolveCwd;
+            rmSync(runnerRoot, { recursive: true, force: true });
+        }
     });
 
     it('requeues the user message and surfaces an auth banner when agent exits with auth-required stderr', async () => {

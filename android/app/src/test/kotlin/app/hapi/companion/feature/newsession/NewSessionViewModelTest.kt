@@ -118,7 +118,7 @@ private class FakeGateway : NewSessionGateway {
     // scripted results — dequeue per call, last entry repeats.
     val agyCalls = mutableListOf<Pair<String, Boolean>>()
     val piCalls = mutableListOf<String>()
-    val cursorCalls = mutableListOf<String>()
+    val cursorCalls = mutableListOf<Pair<String, String?>>()
     val opencodeModelsCalls = mutableListOf<Pair<String, String>>()
     val opencodeVariantsCalls = mutableListOf<Pair<String, String?>>()
     val grokCalls = mutableListOf<Pair<String, String>>()
@@ -136,7 +136,7 @@ private class FakeGateway : NewSessionGateway {
 
     /** Optional suspending intercepts to park a fetch in Loading. */
     var agyHandler: (suspend (String, Boolean) -> AgyModelsResponse)? = null
-    var cursorHandler: (suspend (String) -> CursorModelsResponse)? = null
+    var cursorHandler: (suspend (String, String?) -> CursorModelsResponse)? = null
     var grokHandler: (suspend (String, String) -> GrokModelsResponse)? = null
 
     private fun <T> dequeue(queue: MutableList<T>, fallback: T): T =
@@ -150,9 +150,9 @@ private class FakeGateway : NewSessionGateway {
         return dequeue(agyResults, AgyModelsResponse(success = true))
     }
 
-    override suspend fun cursorModels(machineId: String): CursorModelsResponse {
-        cursorCalls.add(machineId)
-        cursorHandler?.let { return it(machineId) }
+    override suspend fun cursorModels(machineId: String, cwd: String?): CursorModelsResponse {
+        cursorCalls.add(machineId to cwd)
+        cursorHandler?.let { return it(machineId, cwd) }
         return dequeue(cursorResults, CursorModelsResponse(success = true))
     }
 
@@ -1762,7 +1762,7 @@ class NewSessionViewModelTest {
     fun `cursor dual picker defers a base pick while loading, flushes it and guards create`() = runTest {
         val gateway = FakeGateway()
         var parked: Continuation<CursorModelsResponse>? = null
-        gateway.cursorHandler = { _ -> suspendCoroutine { parked = it } }
+        gateway.cursorHandler = { _, _ -> suspendCoroutine { parked = it } }
         val vm = buildViewModel(gateway, FakeMachineStore(listOf(machine("m1"))), FakePrefs())
         advanceUntilIdle()
         vm.setAgent("cursor")
@@ -1851,9 +1851,78 @@ class NewSessionViewModelTest {
         )
         vm.setMachine("m2")
         advanceUntilIdle()
-        assertEquals(listOf("m1", "m2"), gateway.cursorCalls)
+        assertEquals(listOf<Pair<String, String?>>("m1" to null, "m2" to null), gateway.cursorCalls)
         assertEquals("auto", vm.uiState.value.form.model)
         assertEquals("auto", vm.uiState.value.form.cursorSelectedBase)
+    }
+
+    @Test
+    fun `cursor model fetch does not re-key on an unconfirmed directory edit`() = runTest {
+        // Dimension: distinct from the machine-switch test above, which
+        // varies machineId. This varies cwd instead -- typing in the
+        // directory field before it is confirmed to exist must not
+        // refetch on every keystroke, which would reset an already-loaded
+        // catalog (and any pending model/variant selection) back to
+        // Loading mid-interaction, as the dual-picker defer test above
+        // depends on NOT happening.
+        val gateway = FakeGateway().apply { existsAnswer = { false } }
+        val vm = buildViewModel(gateway, FakeMachineStore(listOf(machine("m1"))), FakePrefs())
+        advanceUntilIdle()
+        vm.setDirectory("/workspace/a")
+        vm.setAgent("cursor")
+        advanceUntilIdle()
+
+        assertEquals(listOf<Pair<String, String?>>("m1" to "/workspace/a"), gateway.cursorCalls)
+
+        vm.setDirectory("/workspace/b")
+        advanceUntilIdle()
+
+        assertEquals(listOf<Pair<String, String?>>("m1" to "/workspace/a"), gateway.cursorCalls)
+    }
+
+    @Test
+    fun `cursor model fetch re-keys once a different workspace is confirmed to exist`() = runTest {
+        // With a relative CURSOR_CONFIG_DIR, a different confirmed
+        // workspace can have a different Cursor profile -- switching to it
+        // must re-fetch rather than silently keeping the first catalog
+        // (tiann/hapi#1753 review). The catalog shown (and any current
+        // selection) is preserved until the new workspace's response
+        // arrives, instead of resetting to Loading mid-interaction.
+        val gateway = FakeGateway().apply {
+            cursorResults = mutableListOf(
+                CursorModelsResponse(
+                    success = true,
+                    availableModels = listOf(CursorModelSummary(modelId = "alpha-2", name = null)),
+                    cliModelSkus = emptyList(),
+                ),
+                CursorModelsResponse(
+                    success = true,
+                    availableModels = listOf(CursorModelSummary(modelId = "beta-1", name = null)),
+                    cliModelSkus = emptyList(),
+                ),
+            )
+        }
+        val vm = buildViewModel(gateway, FakeMachineStore(listOf(machine("m1"))), FakePrefs())
+        advanceUntilIdle()
+        vm.setDirectory("/workspace/a")
+        vm.setAgent("cursor")
+        advanceUntilIdle()
+
+        val first = vm.uiState.value.cursor
+        assertTrue(first is CursorUi.Ready)
+        assertEquals(listOf("auto", "alpha-2"), first.modelOptions.map { it.value })
+        vm.setModel("alpha-2")
+        runCurrent()
+
+        vm.setDirectory("/workspace/b")
+        advanceUntilIdle()
+
+        assertTrue(gateway.cursorCalls.any { it == "m1" to "/workspace/b" })
+        val second = vm.uiState.value.cursor
+        assertTrue(second is CursorUi.Ready)
+        assertEquals(listOf("auto", "beta-1"), second.modelOptions.map { it.value })
+        // alpha-2 no longer exists in workspace b's catalog -> reconciled to auto.
+        assertEquals("auto", vm.uiState.value.form.model)
     }
 
     @Test

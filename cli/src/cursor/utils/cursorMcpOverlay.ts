@@ -22,9 +22,16 @@ import {
 import { homedir } from 'node:os';
 import { join, resolve as resolvePath } from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { spawnSync } from 'node:child_process';
+import spawn from 'cross-spawn';
 import { logger } from '@/ui/logger';
 import { resolveHapiHomeDir } from '@/configuration';
+import {
+    absolutizeEnvPath,
+    cursorSpawnEnv,
+    filterEnv,
+    getCursorResolveCwd,
+    resolveCursorLaunchCommand,
+} from '@/agent/agentLaunchCommand';
 import { HAPI_MCP_OVERLAY_HOME_ENV, readProcessStartTime } from './cursorOverlayOwner';
 
 export { HAPI_MCP_OVERLAY_HOME_ENV };
@@ -147,16 +154,32 @@ const MAX_LOCK_ATTEMPTS = 100;
  * Enable against the exact install path — do not re-resolve/trim
  * {@link resolveCursorMcpConfigDir} (symlink targets with trailing whitespace
  * would miss the mcp.json just written).
+ *
+ * Keep cwd at the session workspace on every platform, same as
+ * createCursorAcpBackend -- helper lookup is closed separately, by
+ * cursorSpawnEnv's NoDefaultCurrentDirectoryInExePath (Windows) and
+ * absolutizeEnvPath's PATH rewrite (both platforms), not by moving where
+ * this process starts. A second, cwd-based mechanism for the same hazard
+ * class this one already closes is duplicated work, not defense in depth.
  */
 function defaultEnableCursorMcp(cwd: string, id: string, cursorDir: string): EnableCursorMcpResult {
-    return spawnSync('agent', ['mcp', 'enable', id], {
+    const command = resolveCursorLaunchCommand();
+    if (!command) {
+        return {
+            status: 1,
+            stderr: 'Cursor executable could not be resolved for MCP enable',
+        };
+    }
+    const trustedCwd = getCursorResolveCwd();
+    const env = cursorSpawnEnv(command, absolutizeEnvPath(filterEnv({
+        ...process.env,
+        CURSOR_CONFIG_DIR: cursorDir,
+    }), trustedCwd));
+    return spawn.sync(command, ['mcp', 'enable', id], {
         cwd,
         encoding: 'utf-8',
         timeout: 30_000,
-        env: {
-            ...process.env,
-            CURSOR_CONFIG_DIR: cursorDir,
-        },
+        env,
     });
 }
 

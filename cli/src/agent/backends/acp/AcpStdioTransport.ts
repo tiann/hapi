@@ -1,4 +1,6 @@
-import { spawn, type ChildProcessWithoutNullStreams, type SpawnOptions } from 'node:child_process';
+import spawn from 'cross-spawn';
+import type { ChildProcess, ChildProcessWithoutNullStreams, SpawnOptions } from 'node:child_process';
+import { basename } from 'node:path';
 import {
     acquireAgentCliSpawnLease,
     releaseAgentCliSpawnLeaseFromAcpRegisterSync
@@ -65,13 +67,20 @@ export type AcpStderrError = {
     raw: string;
 };
 
+/** Cursor ACP may be launched as `agent` or as the resolved absolute binary. */
+export function isCursorAgentCliCommand(command: string): boolean {
+    const base = basename(command).toLowerCase().replace(/\.(?:exe|cmd|bat|com)$/i, '');
+    return base === 'agent' || base === 'cursor-agent';
+}
+
 /** @internal Exported for regression tests. */
 export function buildAcpStdioSpawnOptions(env?: Record<string, string>, cwd?: string): SpawnOptions {
     return {
         env,
         cwd,
         stdio: ['pipe', 'pipe', 'pipe'],
-        shell: process.platform === 'win32',
+        // cross-spawn quotes Windows .cmd paths; shell:true splits on spaces.
+        shell: false,
         windowsHide: process.platform === 'win32'
     };
 }
@@ -123,12 +132,49 @@ export class AcpStdioTransport {
         args?: string[];
         env?: Record<string, string>;
         cwd?: string;
-        spawnProcess?: typeof spawn;
+        flavor?: string;
+        // Not `typeof spawn`: cross-spawn's own type declares `.sync`/`.spawn`
+        // static members alongside the callable signature (a namespace+function
+        // merge), which only cross-spawn's own export actually has. This file's
+        // own `spawn` import was switched from node:child_process to cross-spawn
+        // for Windows .cmd/.bat quoting (see buildAcpStdioSpawnOptions above),
+        // but callers injecting an override (grokSubprocess) can legitimately
+        // supply a plain node:child_process.spawn-shaped function with neither
+        // static member -- the call site below only ever invokes this as a
+        // function, so the narrower structural signature is both correct and
+        // sufficient. `args`/`options` are required, not optional, matching
+        // exactly how the call site always invokes it (3 args) -- making them
+        // optional reintroduces TS's overload-matching ambiguity against
+        // node:child_process.spawn's own 2-arg `(command, options)` overload.
+        spawnProcess?: (command: string, args: readonly string[], options: SpawnOptions) => ChildProcess;
+        /**
+         * Invoked immediately before the actual spawn() call, after the
+         * agent-cli spawn lease (below) has been acquired when this
+         * command is lease-guarded. A caller that needs to stamp which
+         * executable identity produced this process (Cursor's catalog
+         * capture) must snapshot it here, not before calling create() --
+         * the lease wait can block for an arbitrary time while another
+         * process holds it, during which the on-disk executable can be
+         * upgraded. Capturing before the wait stamps the pre-upgrade
+         * identity on a process that is actually the post-upgrade binary.
+         */
+        onBeforeSpawn?: () => void;
     }): Promise<AcpStdioTransport> {
-        const shouldGuardAgentCli = options.command === 'agent';
+        // An explicit flavor is authoritative, not just an additional
+        // signal: Grok can resolve to a command whose basename is literally
+        // `agent` (a supported alias), which isCursorAgentCliCommand cannot
+        // tell apart from Cursor's own binary. Falling through to the
+        // basename heuristic whenever flavor disagrees with it would
+        // register a Grok session as a Cursor ACP transport, blocking a
+        // separate Cursor install's own discovery. The heuristic stays for
+        // callers that pass no flavor at all (untyped/legacy).
+        const shouldGuardAgentCli = options.flavor
+            ? options.flavor === 'cursor'
+            : isCursorAgentCliCommand(options.command);
         if (shouldGuardAgentCli) {
             await acquireAgentCliSpawnLease(resolveHapiHomeDir());
             try {
+                options.onBeforeSpawn?.();
                 registerActiveAcpTransport();
                 try {
                     const process = spawn(
@@ -148,6 +194,7 @@ export class AcpStdioTransport {
 
         const spawnOptions = buildAcpStdioSpawnOptions(options.env, options.cwd);
         if (options.spawnProcess) spawnOptions.shell = false;
+        options.onBeforeSpawn?.();
         const process = (options.spawnProcess ?? spawn)(
             options.command,
             options.args ?? [],

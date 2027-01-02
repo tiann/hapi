@@ -125,7 +125,12 @@ vi.mock('./cursorLegacyRemoteLauncher', () => ({
 
 vi.mock('./utils/cursorAcpBackend', () => ({
     CURSOR_ACP_REQUIRED_MESSAGE: 'Cursor ACP mode is required for new Cursor remote sessions.',
-    createCursorAcpBackend: vi.fn((opts?: { model?: string | null; autoReview?: boolean }) => {
+    createCursorAcpBackend: vi.fn((opts?: {
+        cwd?: string
+        model?: string | null
+        autoReview?: boolean
+        onBeforeSpawn?: (identity: { command: string; cursorConfigDir: string; cursorSelector: string | null }) => void
+    }) => {
         const args = ['acp'];
         const model = opts?.model?.trim();
         const spawn = !model
@@ -141,6 +146,15 @@ vi.mock('./utils/cursorAcpBackend', () => ({
         harness.backendArgs = { command: 'agent', args };
         return {
             initialize: vi.fn(async () => {
+                // Real AcpStdioTransport.create() invokes onBeforeSpawn right
+                // before the actual spawn, inside backend.initialize() -- this
+                // mock fires it at the same point so tests asserting capture
+                // timing see the same ordering as production.
+                opts?.onBeforeSpawn?.({
+                    command: '/fake/cursor-agent',
+                    cursorConfigDir: opts?.cwd ?? '/tmp/project',
+                    cursorSelector: null
+                });
                 harness.initializeAttempts += 1;
                 if (harness.emitStderrOnInitialize && harness.stderrErrorHandler) {
                     harness.stderrErrorHandler(harness.emitStderrOnInitialize);
@@ -421,10 +435,13 @@ import {
 } from '@/modules/common/sessionSummaryInstruction';
 import {
     _resetSharedCursorModelsCacheForTests,
+    readSharedCursorModelsCache,
     writeSharedCursorModelsCache
 } from '@/modules/common/cursorModelsSharedCache';
+import * as cursorModelsSharedCache from '@/modules/common/cursorModelsSharedCache';
 import { setAutoBridgeTransientModelErrors } from './cursorModelErrorBridgePrefs';
 import { enqueueCursorUserMessage } from './cursorUserMessageQueue';
+import { _syncCursorModelsFromAcpForTests } from './cursorAcpRemoteLauncher';
 
 function makeSession(sessionId: string | null, opts?: { keepQueueOpen?: boolean }): CursorSession {
     const queue = new MessageQueue2<EnhancedMode>(() => 'mode');
@@ -7904,5 +7921,79 @@ describe('cursorAcpRemoteLauncher', () => {
             return Boolean(updater({}).lastModelError);
         });
         expect(wroteLastModelError).toBe(false);
+    });
+});
+
+describe('syncCursorModelsFromAcp cross-profile SKU gating', () => {
+    afterEach(() => {
+        _resetSharedCursorModelsCacheForTests();
+    });
+
+    it('does not seed a foreign profile\'s confirmed SKU variant into a reseed that legitimately shares its wire base', () => {
+        // envelopeMatchesThisCapture already gates liveDiscoveredFamilyBases
+        // against a foreign profile's envelope; the `shared` response passed
+        // into buildCursorModelsSeedPayload had no equivalent gate, so a
+        // foreign profile's own confirmed variant could ride in under a
+        // family base this reseed's own snapshot legitimately shares with it
+        // (gpt-5.5-high shares cursorCliSkuBaseId's base with the gpt-5.5
+        // wire below -- a real suffix, not a tautological fixture).
+        writeSharedCursorModelsCache({
+            success: true,
+            availableModels: [{ modelId: 'gpt-5.5[context=272k,reasoning=medium,fast=false]', name: 'gpt-5.5' }],
+            currentModelId: 'gpt-5.5[context=272k,reasoning=medium,fast=false]',
+            cliModelSkus: [{ modelId: 'gpt-5.5-high', name: 'GPT-5.5 High' }]
+        }, {
+            capture: { capturedAt: Date.now(), cursorExecutable: null, cursorProfile: '/some/other/profile/.cursor' }
+        });
+
+        const fakeBackend = {
+            getSessionModelsMetadata: () => ({
+                availableModels: [{ modelId: 'gpt-5.5[context=272k,reasoning=medium,fast=false]', name: 'gpt-5.5' }],
+                currentModelId: 'gpt-5.5[context=272k,reasoning=medium,fast=false]'
+            }),
+            getConfigOptionByCategory: () => undefined
+        } as unknown as Parameters<typeof _syncCursorModelsFromAcpForTests>[0];
+
+        _syncCursorModelsFromAcpForTests(fakeBackend, 'session-1', {
+            capturedAt: Date.now(),
+            cursorExecutable: null,
+            cursorProfile: '/this/seed/own/.cursor'
+        });
+
+        expect(readSharedCursorModelsCache()?.cliModelSkus?.map((row) => row.modelId) ?? []).not.toContain('gpt-5.5-high');
+    });
+});
+
+describe('launchedCatalogCapture is session.path-aware, not ambient', () => {
+    // Originally: snapshotLiveCatalogCapture used to resolve its own
+    // cursorProfile ambiently (no cwd) even when called immediately after
+    // captureCursorCatalogOriginIdentity({ cwd: session.path }) -- the same
+    // bug class fixed on the listCursorModels() live-discovery path (#1753).
+    // That pair of calls was later replaced by
+    // captureCursorCatalogIdentityForResolvedSpawn(command, cursorConfigDir,
+    // cursorSelector), fingerprinting the EXACT command/profile
+    // createCursorAcpBackend already fixed rather than re-resolving ambient
+    // state -- this test now asserts THAT call receives session.path's own
+    // profile (via the mocked createCursorAcpBackend's onBeforeSpawn, which
+    // mirrors opts.cwd into cursorConfigDir the same way the real factory
+    // derives it from opts.cwd), not an ambient one. Spy on the call
+    // argument directly rather than driving a full connect and inspecting
+    // the shared-cache envelope end-to-end: this is the mechanical
+    // substitution that was actually made at each of the 4 launcher call
+    // sites, and asserting the argument is both a narrower, more direct test
+    // of that change and avoids needing real filesystem state at
+    // session.path ('/tmp/project', shared by ~20 other tests in this file)
+    // or additional cleanup that could leak into them.
+    afterEach(() => {
+        vi.restoreAllMocks();
+    });
+
+    it('passes session.path-derived cursorConfigDir to captureCursorCatalogIdentityForResolvedSpawn on initial connect', async () => {
+        const spy = vi.spyOn(cursorModelsSharedCache, 'captureCursorCatalogIdentityForResolvedSpawn');
+        const session = makeSession(null);
+
+        await cursorAcpRemoteLauncher(session);
+
+        expect(spy).toHaveBeenCalledWith(expect.any(String), session.path, null);
     });
 });

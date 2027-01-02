@@ -922,9 +922,12 @@ class HapiApi internal constructor(
     suspend fun getMachinePiModels(machineId: String): PiModelsResponse =
         request("GET", url("api", "machines", machineId, "pi-models").build())
 
-    /** `GET /api/machines/:id/cursor-models` — also merged into the session cursor catalog. */
-    override suspend fun getMachineCursorModels(machineId: String): CursorModelsResponse =
-        request("GET", url("api", "machines", machineId, "cursor-models").build())
+    /** `GET /api/machines/:id/cursor-models?cwd=` — also merged into the session cursor catalog. Null [cwd] omits the query, falling back to the runner's own directory. */
+    override suspend fun getMachineCursorModels(machineId: String, cwd: String?): CursorModelsResponse {
+        val target = url("api", "machines", machineId, "cursor-models")
+        cwd?.let { target.addQueryParameter("cwd", it) }
+        return request("GET", target.build())
+    }
 
     /** `GET /api/machines/:id/opencode-models?cwd=` — catalog is cwd-scoped. */
     suspend fun getMachineOpencodeModels(machineId: String, cwd: String): OpencodeModelsResponse {

@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, test, vi } from 'vitest';
+import type { ChildProcess } from 'node:child_process';
 
 const guard = vi.hoisted(() => ({
     register: vi.fn(),
@@ -42,6 +43,76 @@ vi.mock('./agentCliGuard', () => ({
 
 vi.mock('@/utils/process', () => ({
     killProcessByChildProcess: vi.fn(async () => undefined)
+}));
+
+const leaseState = vi.hoisted(() => ({
+    /** When set, overrides the real (fast, uncontended) lease acquire with a
+     * caller-controlled promise, so a test can hold the lease wait open to
+     * assert onBeforeSpawn only fires after it resolves. */
+    acquireOverride: null as (() => Promise<void>) | null
+}));
+
+vi.mock('@hapi/protocol/agentCliSpawnLease', async (importOriginal) => {
+    const actual = await importOriginal<typeof import('@hapi/protocol/agentCliSpawnLease')>();
+    return {
+        ...actual,
+        acquireAgentCliSpawnLease: (...args: Parameters<typeof actual.acquireAgentCliSpawnLease>) =>
+            leaseState.acquireOverride ? leaseState.acquireOverride() : actual.acquireAgentCliSpawnLease(...args)
+    };
+});
+
+const spawnMock = vi.hoisted(() => vi.fn(() => {
+        spawnState.spawnCallOrder.push('spawn');
+        spawnState.exitHandlers = [];
+        spawnState.closeHandlers = [];
+        spawnState.stdoutDataHandlers = [];
+        spawnState.stdinErrorHandlers = [];
+        const handlers = new Map<string, Array<(...args: unknown[]) => void>>();
+        const proc = {
+            get pid() {
+                return spawnState.pid;
+            },
+            get exitCode() {
+                return spawnState.exitCode;
+            },
+            stdout: {
+                setEncoding: vi.fn(),
+                on: vi.fn((event: string, handler: (...args: unknown[]) => void) => {
+                    if (event === 'data') {
+                        spawnState.stdoutDataHandlers.push(handler as (chunk: string) => void);
+                    }
+                    handlers.set(`stdout:${event}`, [...(handlers.get(`stdout:${event}`) ?? []), handler]);
+                })
+            },
+            stderr: {
+                setEncoding: vi.fn(),
+                on: vi.fn((event: string, handler: (...args: unknown[]) => void) => {
+                    handlers.set(`stderr:${event}`, [...(handlers.get(`stderr:${event}`) ?? []), handler]);
+                })
+            },
+            stdin: {
+                on: vi.fn((event: string, handler: (error: Error) => void) => {
+                    if (event === 'error') spawnState.stdinErrorHandlers.push(handler);
+                }),
+                end: (...args: unknown[]) => spawnState.stdinEnd(...args),
+                write: (chunk: string) => spawnState.stdinWrite(chunk)
+            },
+            on: vi.fn((event: string, handler: (...args: unknown[]) => void) => {
+                if (event === 'exit') {
+                    spawnState.exitHandlers.push(handler as (code: number | null, signal: NodeJS.Signals | null) => void);
+                }
+                if (event === 'close') {
+                    spawnState.closeHandlers.push(handler as (code: number | null, signal: NodeJS.Signals | null) => void);
+                }
+                handlers.set(`proc:${event}`, [...(handlers.get(`proc:${event}`) ?? []), handler]);
+            }),
+            kill: (...args: unknown[]) => spawnState.kill(...args)
+        };
+        return proc;
+    }));
+
+vi.mock('cross-spawn', () => ({
+    default: spawnMock
 }));
 
 vi.mock('node:child_process', () => ({
@@ -127,6 +198,7 @@ describe('AcpStdioTransport agent CLI guard', () => {
         spawnState.stdinEnd.mockClear();
         spawnState.kill.mockClear();
         vi.mocked(killProcessByChildProcess).mockClear();
+        leaseState.acquireOverride = null;
         spawnState.exitCode = null;
         spawnState.pid = 424242;
         spawnState.spawnCallOrder = [];
@@ -179,6 +251,98 @@ describe('AcpStdioTransport agent CLI guard', () => {
             expect(guard.recordChildPid).not.toHaveBeenCalled();
             expect(guard.unregister).not.toHaveBeenCalled();
         }
+    });
+
+    test('registers the ACP guard for a resolved Windows Cursor batch shim', async () => {
+        const transport = await AcpStdioTransport.create({
+            command: process.platform === 'win32'
+                ? 'C:\\Program Files\\cursor\\agent.bat'
+                : '/opt/cursor/agent.bat',
+            args: ['acp']
+        });
+        expect(guard.register).toHaveBeenCalledTimes(1);
+        await transport.close();
+        expect(guard.unregister).toHaveBeenCalledTimes(1);
+    });
+
+    test('registers the ACP guard for Cursor flavor even when the basename is unexpected', async () => {
+        const transport = await AcpStdioTransport.create({
+            command: '/opt/cursor/cursor-agent-bin',
+            args: ['acp'],
+            flavor: 'cursor'
+        });
+        expect(guard.register).toHaveBeenCalledTimes(1);
+        await transport.close();
+        expect(guard.unregister).toHaveBeenCalledTimes(1);
+    });
+
+    test('fires onBeforeSpawn only after a held spawn lease resolves, not before', async () => {
+        // Dimension: the caller's identity capture (passed as onBeforeSpawn)
+        // must reflect whatever is true AFTER the lease wait, not before it
+        // -- a queued launch that starts only once another process releases
+        // the lease could otherwise stamp a pre-wait capture onto a process
+        // that is actually the post-wait (potentially upgraded) executable.
+        // A lease that resolves instantly (the default in every other test
+        // here) cannot distinguish "called after the wait" from "called
+        // before create() even runs" -- both look identical when there is no
+        // wait to hold open. Held via a controllable deferred so the test
+        // asserts the call has NOT happened while the lease is still
+        // pending, not merely that it eventually happens.
+        let releaseLease: (() => void) | undefined;
+        const leaseHeld = new Promise<void>((resolve) => {
+            releaseLease = resolve;
+        });
+        leaseState.acquireOverride = () => leaseHeld;
+
+        const onBeforeSpawn = vi.fn();
+        const createPromise = AcpStdioTransport.create({
+            command: 'agent',
+            args: ['acp'],
+            onBeforeSpawn
+        });
+
+        await Promise.resolve();
+        await Promise.resolve();
+        expect(onBeforeSpawn).not.toHaveBeenCalled();
+        expect(spawnState.spawnCallOrder).not.toContain('spawn');
+
+        releaseLease?.();
+        await createPromise;
+
+        expect(onBeforeSpawn).toHaveBeenCalledTimes(1);
+        expect(spawnState.spawnCallOrder).toContain('spawn');
+    });
+
+    test('fires onBeforeSpawn before spawn on the unguarded (non-Cursor) path too', async () => {
+        const onBeforeSpawn = vi.fn(() => {
+            expect(spawnState.spawnCallOrder).not.toContain('spawn');
+        });
+        await AcpStdioTransport.create({ command: 'gemini', args: [], onBeforeSpawn });
+        expect(onBeforeSpawn).toHaveBeenCalledTimes(1);
+        expect(spawnState.spawnCallOrder).toContain('spawn');
+    });
+
+    test('does not register the Cursor ACP guard for Grok resolving to a bare-agent alias', async () => {
+        // Grok can resolve to a command whose basename is literally `agent`
+        // (a supported alias) or `cursor-agent` -- isCursorAgentCliCommand
+        // cannot tell that apart from Cursor's own binary by basename
+        // alone. An explicit flavor other than 'cursor' must be
+        // authoritative over the basename heuristic, or a Grok session
+        // registers as a Cursor ACP transport and blocks a separate Cursor
+        // install's own discovery.
+        guard.register.mockClear();
+        const customSpawn = vi.fn(() => spawnMock() as unknown as ChildProcess);
+        await AcpStdioTransport.create({
+            command: 'agent',
+            args: ['--cwd', '/work', 'agent', 'stdio'],
+            flavor: 'grok',
+            spawnProcess: customSpawn
+        });
+        expect(guard.register).not.toHaveBeenCalled();
+        // The guarded branch bypasses spawnProcess entirely and calls the
+        // module-level spawn directly -- confirms this took the UNguarded
+        // branch, which honors the caller's own spawn override.
+        expect(customSpawn).toHaveBeenCalledTimes(1);
     });
 });
 

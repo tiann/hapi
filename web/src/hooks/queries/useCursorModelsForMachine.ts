@@ -6,6 +6,8 @@ import { queryKeys } from '@/lib/query-keys'
 export function useCursorModelsForMachine(args: {
     api: ApiClient | null
     machineId?: string | null
+    /** Selected workspace (New Session's target directory) -- optional: this must still work with none, falling back to the runner's own directory. */
+    cwd?: string | null
     enabled?: boolean
 }): {
     availableModels: CursorModelSummary[]
@@ -15,13 +17,13 @@ export function useCursorModelsForMachine(args: {
     error: string | null
     refetch: () => void
 } {
-    const { api, machineId } = args
+    const { api, machineId, cwd } = args
     const enabled = Boolean(args.enabled && api && machineId)
 
     const query = useQuery({
         queryKey: machineId
-            ? queryKeys.machineCursorModels(machineId)
-            : ['machine-cursor-models', 'unknown'] as const,
+            ? [...queryKeys.machineCursorModels(machineId), cwd ?? null]
+            : ['machine-cursor-models', 'unknown', cwd ?? null] as const,
         queryFn: async () => {
             if (!api) {
                 throw new Error('API unavailable')
@@ -29,7 +31,7 @@ export function useCursorModelsForMachine(args: {
             if (!machineId) {
                 throw new Error('Cursor models target unavailable')
             }
-            return await api.getMachineCursorModels(machineId)
+            return await api.getMachineCursorModels(machineId, cwd)
         },
         enabled,
         staleTime: 60_000,

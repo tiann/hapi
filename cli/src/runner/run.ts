@@ -51,6 +51,8 @@ import { readRuntimes, runtimeMayBeAlive, runtimeAuthHash } from '@/codex/shared
 import { readWindowsProcessTable } from '@/utils/windowsProcessStop';
 import { coalesceStopRequests } from './stopSessionRequests';
 import { scheduleCursorModelsPrewarm } from '@/modules/common/cursorModelsPrewarm';
+import { pinCursorResolveCwdToProcess } from '@/agent/agentLaunchCommand';
+import { getCursorCatalogProfileDir } from '@/modules/common/cursorModelsSharedCache';
 import { isLinkedGitWorktree } from '@/utils/isLinkedGitWorktree';
 import { agentUnavailableMessage, getAgentAvailability } from '@/agent/agentAvailability';
 import { identifyGrokAliases } from '@/agent/grokCommand';
@@ -173,6 +175,7 @@ export function drainChildStdout(child: ChildProcess): void {
 }
 
 export async function startRunner(options: { workspaceRoots?: string[] } = {}): Promise<void> {
+  pinCursorResolveCwdToProcess();
   // We don't have cleanup function at the time of server construction
   // Control flow is:
   // 1. Create promise that will resolve when shutdown is requested
@@ -662,6 +665,7 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
       const { directory, sessionId, machineId, approvedNewDirectoryCreation = true } = options;
       const agent = options.agent ?? 'claude';
       if (agent === 'grok') await identifyGrokAliases();
+      const cursorResolveCwd = pinCursorResolveCwdToProcess();
       const availability = getAgentAvailability(agent);
       if (!availability.available) {
         const errorMessage = agentUnavailableMessage(availability);
@@ -824,6 +828,34 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
 
       try {
 
+        // Resolved against spawnDirectory (final, post-creation/worktree),
+        // not the original `directory` -- for BOTH a fresh spawn and a
+        // reopen/resume (tiann/hapi#3217's original fix, since corrected:
+        // that framing claimed no single static rule could make both
+        // directions correct, which overstated it). The only reason
+        // fresh-spawn once used the runner's own cwd was to match
+        // scheduleCursorModelsPrewarm's in-memory warm cache, which (having
+        // no session to reference at machine-connect time) necessarily
+        // resolves a relative CURSOR_CONFIG_DIR against the runner's own
+        // cwd. A profile-key miss there is not a correctness bug -- the
+        // catalog cache is a plain Map keyed by profile string, and a miss
+        // just runs its own correct, independent discovery -- so the
+        // workspace-based rule is safe for both directions. Reopening an
+        // EXISTING session still requires this: that session's Cursor
+        // process already stored its data under a profile resolved against
+        // ITS OWN workspace, and resolving anything else on resume points
+        // Cursor at a different session store than the one this session's
+        // data actually lives in.
+        //
+        // Resolved AFTER workspace creation/validation above, not at this
+        // function's own entry: a relative CURSOR_CONFIG_DIR resolves
+        // through realpath, which fails (and falls back to the unresolved,
+        // symlink spelling) while the directory does not exist yet on a
+        // fresh spawn beneath a symlink -- then succeeds and resolves
+        // through the symlink's real target once the directory exists on
+        // reopen, pinning two different profiles for the same session.
+        const cursorCatalogProfileDir = getCursorCatalogProfileDir({ cwd: spawnDirectory });
+
         // Resolve authentication token if provided
         let extraEnv: Record<string, string> = {};
         if (options.token) {
@@ -859,6 +891,33 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
             HAPI_WORKTREE_CREATED_AT: String(worktreeInfo.createdAt)
           };
         }
+
+        // Only the alias (HAPI_CURSOR_MCP_CONFIG_DIR), not the native
+        // CURSOR_CONFIG_DIR itself: the legacy stream-json launcher reads
+        // CURSOR_CONFIG_DIR verbatim and has no concept of the alias, so
+        // stamping an alias-resolved value here points its native --resume
+        // at a directory that chat was never stored under -- a user with
+        // only the alias configured silently loses resumed chat history
+        // (a chat stored under Cursor's default profile gets looked up in
+        // the alternate profile on the first --resume). Leaving
+        // CURSOR_CONFIG_DIR out of extraEnv entirely in that case preserves
+        // the pre-PR behavior the legacy launcher already relies on.
+        const onlyMcpAliasConfigured = !((process.env.CURSOR_CONFIG_DIR?.length ?? 0) > 0)
+          && (process.env.HAPI_CURSOR_MCP_CONFIG_DIR?.length ?? 0) > 0;
+        extraEnv = {
+          ...extraEnv,
+          // Keep relative PATH lookup on the runner cwd after the child enters the workspace.
+          HAPI_CURSOR_RESOLVE_CWD: cursorResolveCwd,
+          // Only when the runner is actually launching Cursor: with a
+          // relative value, a NON-Cursor (e.g. Claude) child that later
+          // changes into another workspace and invokes Cursor itself would
+          // otherwise inherit THIS session's pinned profile instead of
+          // resolving fresh from its own new workspace. Keep the Cursor
+          // catalog profile the same one machine-level discovery already
+          // resolved, regardless of a relative CURSOR_CONFIG_DIR resolving
+          // differently against the session's own workspace cwd.
+          ...(agent === 'cursor' && !onlyMcpAliasConfigured ? { CURSOR_CONFIG_DIR: cursorCatalogProfileDir } : {})
+        };
 
         // --cursor-worktree only when Cursor itself creates the worktree.
         const args = buildCliArgs(agent, cursorNativeWorktree ? options : { ...options, sessionType: 'simple' }, yolo);

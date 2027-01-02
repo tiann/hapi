@@ -753,8 +753,13 @@ export function createMachinesRoutes(
             return machine
         }
 
+        // Optional, unlike Grok/Copilot/Kimi's mandatory cwd -- Cursor must
+        // still work with no selected workspace at all, falling back to the
+        // runner's own directory (see registerCursorModelHandlers).
+        const cwd = (c.req.query('cwd') ?? '').trim()
+
         try {
-            const result = await engine.listCursorModelsForMachine(machineId)
+            const result = await engine.listCursorModelsForMachine(machineId, cwd || undefined)
             return c.json(result)
         } catch (error) {
             return c.json({

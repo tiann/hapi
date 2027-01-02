@@ -9,6 +9,7 @@ import {
     resolveNewSessionCursorBaseSelectValue,
     resolveNewSessionCursorEffortSelectValue,
     resolveWireIdForBaseChange,
+    shouldDeferCursorModelReconciliation,
     shouldShowCursorModelsUnavailable,
     shouldShowNewSessionCursorVariantPicker
 } from './newSessionCursorModels'
@@ -245,5 +246,32 @@ describe('new session cursor model options', () => {
             'context=200k',
             'context=300k'
         ])
+    })
+})
+
+describe('shouldDeferCursorModelReconciliation', () => {
+    it('defers when both sources are empty -- a busy-probe blocked response (tiann/hapi#3226) is indistinguishable in shape from a genuinely empty workspace', () => {
+        expect(shouldDeferCursorModelReconciliation([], [])).toBe(true)
+        expect(shouldDeferCursorModelReconciliation([])).toBe(true)
+    })
+
+    it('does not defer once either source has data', () => {
+        expect(shouldDeferCursorModelReconciliation([...acpModels], [])).toBe(false)
+        expect(shouldDeferCursorModelReconciliation([], [{ modelId: 'composer-2.5-fast' }])).toBe(false)
+    })
+
+    it('demonstrates the ambiguity this guards against: with no model picked yet, an empty catalog forgets a pending dual-mode base pick', () => {
+        // model is still 'auto' here (the dual-picker "defer a base pick
+        // while loading" case) -- buildNewSessionCursorModelCatalog only
+        // self-injects the CURRENT wire id, so with model == 'auto' there
+        // is no injection to fall back on, and an empty catalog looks
+        // identical whether blocked (tiann/hapi#3226) or genuinely empty.
+        const blockedCatalog = buildNewSessionCursorModelCatalog([], 'auto', [])
+        expect(blockedCatalog.variantsByBase.has('composer-2.5')).toBe(false)
+        expect(shouldDeferCursorModelReconciliation([], [])).toBe(true)
+
+        const realCatalog = buildNewSessionCursorModelCatalog([...acpModels], 'auto', [])
+        expect(realCatalog.variantsByBase.has('composer-2.5')).toBe(true)
+        expect(shouldDeferCursorModelReconciliation([...acpModels], [])).toBe(false)
     })
 })

@@ -9,7 +9,7 @@ import {
 import { getDefaultClaudeCodePath } from '@/claude/sdk/utils'
 import { resolveCodexCommand } from '@/codex/utils/codexExecutable'
 import { resolveDshAcpCommand } from '@/dsh/utils/dshBackend'
-import { getAgentLaunchCommand, resolveExecutable } from './agentLaunchCommand'
+import { getAgentLaunchCommand, getCursorPathOverride, resolveCursorLaunchCommand, resolveExecutable } from './agentLaunchCommand'
 import { isGrokAvailable } from './grokCommand'
 
 type LaunchEnvironment = Record<string, string | undefined>
@@ -36,6 +36,21 @@ function resolveLaunchSpec(agent: AgentFlavor, env: LaunchEnvironment, context: 
     if (agent === 'dsh') {
         return resolveDshAcpCommand(env)
     }
+    if (agent === 'cursor') {
+        const override = getCursorPathOverride(env)
+        if (override.kind === 'relative') {
+            throw new Error('HAPI_CURSOR_PATH must be an absolute path')
+        }
+        const resolved = resolveCursorLaunchCommand(env)
+        // Not `resolved ?? getAgentLaunchCommand(agent, env)`: that bare
+        // fallback command gets re-resolved below by hasResolvableCommand's
+        // own PATH lookup, which defaults to process.cwd() -- silently
+        // reintroducing the workspace-relative PATH resolution
+        // resolveCursorLaunchCommand's ACCEPTED RESIDUAL deliberately
+        // declines. A null `resolved` must report unavailable here, not
+        // fall through to a second, more permissive lookup.
+        return { command: resolved ?? '', args: [] }
+    }
     return { command: getAgentLaunchCommand(agent, env), args: [] }
 }
 
@@ -51,9 +66,11 @@ function hasValidDshConfiguration(env: LaunchEnvironment): boolean {
 }
 
 function hasResolvableCommand(spec: AgentLaunchSpec, env: LaunchEnvironment): boolean {
+    if (!spec.command) return false
     const executable = resolveExecutable(spec.command, {
         pathValue: env.PATH,
         pathExt: env.PATHEXT,
+        env,
     })
     if (!executable) return false
 
@@ -103,7 +120,10 @@ export function getAgentAvailability(
     return {
         agent,
         available: false,
-        reason: context === 'runner' && agent === 'codex' && Boolean(env.HAPI_CODEX_APP_SERVER_BIN)
+        reason: (
+            (context === 'runner' && agent === 'codex' && Boolean(env.HAPI_CODEX_APP_SERVER_BIN))
+            || (agent === 'cursor' && getCursorPathOverride(env).kind !== 'unset')
+        )
             ? 'invalid_configuration'
             : 'not_found',
     }

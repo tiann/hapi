@@ -43,6 +43,18 @@ export function resolveCursorSpawnModel(
     }
     const trimmed = pinned;
 
+    // KNOWN GAP (tiann/hapi#3125, declined on #1753): defect at cursorStaleModelRemap.ts --
+    // readSharedCursorModelsCache returns only the response, with no identity check against the calling
+    // session's own executable/profile -- the write side this reads
+    // (cursorModelsSharedCache.ts's retention logic) already gates retained
+    // CLI SKUs on existingIdentityMatches, but this read does not. A reseed
+    // can retain a same-family SKU confirmed under a DIFFERENT Cursor
+    // profile sharing this cache file; on resume, that retained SKU can
+    // replace a valid saved wire this session's own install never actually
+    // offered. Closing it needs this cycle's own executable/profile (the
+    // caller only has `session.path`, not plumbed to either call site of
+    // this function today) threaded through and checked the same way
+    // cursorModels.ts gates every other shared-cache read.
     const cached = catalogEntriesFromCursorModelsResponse(readSharedCursorModelsCache());
     if (cached.length === 0) {
         return model;

@@ -387,7 +387,7 @@ export class RpcGateway {
         | {
             type: 'error'
             message: string
-            code?: 'agent_unavailable' | 'outside_workspace_roots' | 'directory_creation_required'
+            code?: 'agent_unavailable' | 'model_unavailable' | 'outside_workspace_roots' | 'directory_creation_required'
             agent?: AgentFlavor
             /** Explicit false = no OS child; stub safe to delete (#1911 B3). */
             childStarted?: boolean
@@ -769,8 +769,8 @@ export class RpcGateway {
         return await this.sessionRpc(sessionId, RPC_METHODS.ListCursorModels, {}, MODEL_LIST_RPC_TIMEOUT_MS) as RpcListCursorModelsResponse
     }
 
-    async listCursorModelsForMachine(machineId: string): Promise<RpcListCursorModelsResponse> {
-        return await this.machineRpc(machineId, RPC_METHODS.ListCursorModels, {}, MODEL_LIST_RPC_TIMEOUT_MS) as RpcListCursorModelsResponse
+    async listCursorModelsForMachine(machineId: string, cwd?: string): Promise<RpcListCursorModelsResponse> {
+        return await this.machineRpc(machineId, RPC_METHODS.ListCursorModels, cwd ? { cwd } : {}, MODEL_LIST_RPC_TIMEOUT_MS) as RpcListCursorModelsResponse
     }
 
     async listOpencodeModelsForSession(sessionId: string): Promise<RpcListOpencodeModelsResponse> {

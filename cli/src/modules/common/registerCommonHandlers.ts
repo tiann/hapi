@@ -3,7 +3,7 @@ import { registerAgyModelHandlers } from './handlers/agyModels'
 import { registerBashHandlers } from './handlers/bash'
 import { registerClaudeModelHandlers } from './handlers/claudeModels'
 import { registerCodexModelHandlers } from './handlers/codexModels'
-import { registerCursorModelHandlers } from './handlers/cursorModels'
+import { registerCursorModelHandlers, type CursorModelsWorkspacePolicy } from './handlers/cursorModels'
 import { registerOpencodeModelHandlers } from './handlers/opencodeModels'
 import { registerOpencodeModelVariantsHandlers } from './handlers/opencodeModelVariants'
 import { registerPiModelHandlers } from './handlers/piModels'
@@ -19,12 +19,16 @@ import { registerSlashCommandHandlers } from './handlers/slashCommands'
 import { registerSkillsHandlers } from './handlers/skills'
 import { registerUploadHandlers } from './handlers/uploads'
 
-export function registerCommonHandlers(rpcHandlerManager: RpcHandlerManager, workingDirectory: string): void {
+export function registerCommonHandlers(
+    rpcHandlerManager: RpcHandlerManager,
+    workingDirectory: string,
+    cursorWorkspacePolicy?: CursorModelsWorkspacePolicy
+): void {
     registerAgyModelHandlers(rpcHandlerManager)
     registerBashHandlers(rpcHandlerManager, workingDirectory)
     registerClaudeModelHandlers(rpcHandlerManager)
     registerCodexModelHandlers(rpcHandlerManager)
-    registerCursorModelHandlers(rpcHandlerManager)
+    registerCursorModelHandlers(rpcHandlerManager, workingDirectory, cursorWorkspacePolicy)
     registerOpencodeModelHandlers(rpcHandlerManager)
     registerOpencodeModelVariantsHandlers(rpcHandlerManager)
     registerPiModelHandlers(rpcHandlerManager)
